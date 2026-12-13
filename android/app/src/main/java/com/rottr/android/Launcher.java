@@ -784,26 +784,26 @@ public class Launcher extends Activity {
         menuCol.addView(title);
 
         java.util.function.BiFunction<String, Boolean, Button> menuButton = (label, highlighted) -> {
-            Button b = new Button(this);
-            b.setText(label);
-            b.setAllCaps(false);
-            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-            b.setPadding(dp(18), 0, dp(14), 0);
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
+            Button btn = new Button(this);
+            btn.setText(label);
+            btn.setAllCaps(false);
+            btn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            btn.setPadding(dp(18), 0, dp(14), 0);
+            btn.setMinHeight(0);
+            btn.setMinimumHeight(0);
             if (highlighted) {
-                b.setTextColor(Color.WHITE);
-                b.setBackground(rounded(Color.argb(150, 24, 42, 60), Color.argb(255, 232, 190, 105), 22));
+                btn.setTextColor(Color.WHITE);
+                btn.setBackground(rounded(Color.argb(150, 24, 42, 60), Color.argb(255, 232, 190, 105), 22));
             } else {
-                b.setTextColor(Color.rgb(22, 30, 38));
-                b.setBackground(rounded(Color.argb(238, 232, 238, 242), Color.argb(120, 255, 255, 255), 22));
+                btn.setTextColor(Color.rgb(22, 30, 38));
+                btn.setBackground(rounded(Color.argb(238, 232, 238, 242), Color.argb(120, 255, 255, 255), 22));
             }
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
             lp.bottomMargin = dp(6);
-            menuCol.addView(b, lp);
-            return b;
+            menuCol.addView(btn, lp);
+            return btn;
         };
         continueBtn = menuButton.apply(getString(R.string.menu_continue), true);
         continueBtn.setEnabled(false);
