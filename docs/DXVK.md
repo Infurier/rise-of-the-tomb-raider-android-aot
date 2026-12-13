@@ -11,7 +11,15 @@ APK contents. `dxvk_available()` is still honestly false until
 resolves `D3D11CreateDevice`; the launcher hands the
 ANativeWindow via `dxvk_set_native_window()` and
 `DXVK_WSI_DRIVER=Android` is set in the bridge environment.
-Nothing renders yet; no FPS claim.
+The launcher now runs a device execution gate
+(`nativeExecutionGate`): census + harvest + HLE coverage, then
+`dxvk_probe_device_swapchain()` dlopens the staged library from
+the APK native lib dir, hands the SurfaceView ANativeWindow to
+the WSI backend, calls D3D11CreateDeviceAndSwapChain, clears the
+back buffer and Presents 60 frames, releasing everything. The
+gate report names the failing stage + HRESULT; guest code is not
+entered while blockers remain. Device verification of the probe
+is the next step (screenshot of the gate report); no FPS claim.
 
 ## Route
 

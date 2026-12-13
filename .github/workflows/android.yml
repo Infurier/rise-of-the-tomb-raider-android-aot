@@ -43,6 +43,18 @@ jobs:
           grep -q "lib/arm64-v8a/libdxvk_d3d11.so" /tmp/apk.txt
           grep -q "lib/arm64-v8a/libdxvk_dxgi.so" /tmp/apk.txt
           grep -q "lib/arm64-v8a/librottr_aot.so" /tmp/apk.txt
+          python3 - <<'PYEOF'
+          import zipfile
+          z = zipfile.ZipFile("app/build/outputs/apk/debug/app-debug.apk")
+          dex = b"".join(z.read(n) for n in z.namelist()
+                         if n.endswith(".dex"))
+          assert b"nativeExecutionGate" in dex, "gate JNI missing"
+          assert b"nativeCensus" in dex, "census JNI missing"
+          lib = z.read("lib/arm64-v8a/librottr_aot.so")
+          assert b"D3D11CreateDeviceAndSwapChain" in lib
+          assert b"execution gate" in lib
+          print("APK gate verification OK")
+          PYEOF
       - uses: actions/upload-artifact@v4
         with:
           name: rottr-aot-apk

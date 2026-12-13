@@ -106,6 +106,28 @@ struct PresentStats {
 // time, never at runtime during play.
 std::vector<uint32_t> generate_com_thunk(const ComMethod& method);
 
+// Device execution gate probe: dlopen DXVK, hand it the
+// ANativeWindow, D3D11CreateDeviceAndSwapChain, clear + Present
+// `frames` real frames through the COM vtables (AAPCS64 host
+// side), release everything. Every stage is reported honestly;
+// a failure names the stage + HRESULT instead of faking a device.
+struct DxvkProbeResult {
+    bool library_loaded = false;
+    bool window_set = false;
+    bool device_created = false;
+    bool swapchain_created = false;
+    bool render_target_created = false;
+    uint64_t presents = 0;
+    int32_t hresult = 0;
+    uint32_t feature_level = 0;
+    std::string stage = "not run";
+    std::string error;
+};
+DxvkProbeResult dxvk_probe_device_swapchain(
+    void* native_window, uint32_t width, uint32_t height,
+    uint32_t frames, const std::string& library_path,
+    const std::string& cache_dir);
+
 PresentStats& present_stats();
 void note_real_present(int64_t now_ns);
 

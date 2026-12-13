@@ -33,6 +33,16 @@ bool hle_implemented(const std::string& dll_name,
 HleCallResult hle_call(const std::string& dll_name,
                        const std::string& symbol, const uint64_t args[12],
                        uint64_t& return_value);
+// FP-aware form: xmm_args[0..3] are the low 64 bits of guest
+// xmm0..xmm3 (Win64 FP argument positions), xmm_return is written
+// back to guest xmm0. The import-stub dispatcher must use this
+// form so CRT math/convert results land in xmm0, not rax.
+HleCallResult hle_call_fp(const std::string& dll_name,
+                          const std::string& symbol,
+                          const uint64_t args[12],
+                          const uint64_t xmm_args[4],
+                          uint64_t& return_value,
+                          uint64_t& xmm_return);
 
 // ---- runtime configuration (launcher / Android layer) ------------
 // Guest file paths (C:\ROTTR\...) map under this host directory.

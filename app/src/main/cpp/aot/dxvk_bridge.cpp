@@ -1,5 +1,6 @@
 #include "dxvk_bridge.h"
 
+#include <cstdlib>
 #include <unordered_map>
 
 #include "translator.h"
@@ -231,6 +232,174 @@ void note_real_present(int64_t now_ns) {
     PresentStats& s = present_stats();
     ++s.real_presents;
     s.last_present_ns = now_ns;
+}
+
+
+namespace {
+// Minimal DXGI/D3D11 ABI structs (layout identical Win64/AAPCS64
+// for these integer/pointer-only descriptors).
+struct DxgiRational { uint32_t numerator, denominator; };
+struct DxgiModeDesc {
+    uint32_t width, height;
+    DxgiRational refresh;
+    uint32_t format, scanline_ordering, scaling;
+};
+struct DxgiSampleDesc { uint32_t count, quality; };
+struct DxgiSwapChainDesc {
+    DxgiModeDesc buffer_desc;
+    DxgiSampleDesc sample_desc;
+    uint32_t buffer_usage;
+    uint32_t buffer_count;
+    void* output_window;
+    int32_t windowed;
+    uint32_t swap_effect;
+    uint32_t flags;
+};
+struct Guid {
+    uint32_t data1; uint16_t data2, data3; uint8_t data4[8];
+};
+using ComReleaseFn = uint32_t (*)(void*);
+uint32_t com_release(void* obj) {
+    if (!obj) return 0;
+    auto* vtable = *reinterpret_cast<void***>(obj);
+    return reinterpret_cast<ComReleaseFn>(vtable[2])(obj);
+}
+template <typename Fn>
+Fn com_method(void* obj, int index) {
+    auto* vtable = *reinterpret_cast<void***>(obj);
+    return reinterpret_cast<Fn>(vtable[index]);
+}
+}  // namespace
+
+DxvkProbeResult dxvk_probe_device_swapchain(
+    void* native_window, uint32_t width, uint32_t height,
+    uint32_t frames, const std::string& library_path,
+    const std::string& cache_dir) {
+    DxvkProbeResult result;
+    if (!native_window) {
+        result.stage = "no ANativeWindow (surface not created)";
+        return result;
+    }
+    if (width == 0) width = 1280;
+    if (height == 0) height = 720;
+    if (frames == 0) frames = 30;
+    // Environment must be set before DXVK initializes its WSI.
+    PerfConfig perf;
+    DxvkConfig cfg = dxvk_config_for(perf, cache_dir);
+    for (auto& [key, value] : dxvk_environment(cfg))
+        setenv(key.c_str(), value.c_str(), 1);
+    setenv("ROTTR_DISPLAY_WIDTH", std::to_string(width).c_str(), 1);
+    setenv("ROTTR_DISPLAY_HEIGHT", std::to_string(height).c_str(), 1);
+    setenv("ROTTR_DISPLAY_REFRESH", "120", 1);
+    if (!cache_dir.empty()) {
+        setenv("DXVK_LOG_PATH", cache_dir.c_str(), 1);
+        setenv("DXVK_STATE_CACHE_PATH", cache_dir.c_str(), 1);
+    }
+    result.stage = "dlopen DXVK";
+    if (!dxvk_available()) {
+        std::string error;
+        if (!dxvk_load_library(library_path, error)) {
+            result.error = error;
+            return result;
+        }
+    }
+    result.library_loaded = true;
+    result.stage = "set ANativeWindow";
+    result.window_set = dxvk_set_native_window(native_window);
+    if (!result.window_set) {
+        result.error = "rottr_dxvk_set_native_window not exported";
+        return result;
+    }
+    using CreateFn = int32_t (*)(void*, int32_t, void*, uint32_t,
+                                 const uint32_t*, uint32_t, uint32_t,
+                                 const DxgiSwapChainDesc*, void**,
+                                 void**, uint32_t*, void**);
+    auto create = reinterpret_cast<CreateFn>(uintptr_t(
+        dxvk_entry_address("D3D11CreateDeviceAndSwapChain")));
+    if (!create) {
+        result.stage = "resolve D3D11CreateDeviceAndSwapChain";
+        result.error = "symbol missing from DXVK library";
+        return result;
+    }
+    DxgiSwapChainDesc desc = {};
+    desc.buffer_desc.width = width;
+    desc.buffer_desc.height = height;
+    desc.buffer_desc.refresh = {120, 1};
+    desc.buffer_desc.format = 28;  // DXGI_FORMAT_R8G8B8A8_UNORM
+    desc.sample_desc = {1, 0};
+    desc.buffer_usage = 0x20;  // DXGI_USAGE_RENDER_TARGET_OUTPUT
+    desc.buffer_count = 3;
+    desc.output_window = reinterpret_cast<void*>(uintptr_t(1));
+    desc.windowed = 1;
+    desc.swap_effect = 0;  // DXGI_SWAP_EFFECT_DISCARD
+    const uint32_t levels[] = {0xB100, 0xB000, 0xA100, 0xA000};
+    void* swapchain = nullptr;
+    void* device = nullptr;
+    void* context = nullptr;
+    uint32_t feature_level = 0;
+    result.stage = "D3D11CreateDeviceAndSwapChain";
+    int32_t hr = create(nullptr, 1 /*D3D_DRIVER_TYPE_HARDWARE*/,
+                        nullptr, 0, levels, 4, 7 /*D3D11_SDK_VERSION*/,
+                        &desc, &swapchain, &device, &feature_level,
+                        &context);
+    result.hresult = hr;
+    result.feature_level = feature_level;
+    if (hr < 0 || !device || !swapchain || !context) {
+        result.error = "device/swapchain creation failed";
+        com_release(context);
+        com_release(swapchain);
+        com_release(device);
+        return result;
+    }
+    result.device_created = true;
+    result.swapchain_created = true;
+    // Back buffer -> render target view -> clear -> Present.
+    static const Guid kTexture2dIid = {
+        0x6f15aaf2, 0xd208, 0x4e89,
+        {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
+    void* back_buffer = nullptr;
+    result.stage = "IDXGISwapChain::GetBuffer";
+    using GetBufferFn = int32_t (*)(void*, uint32_t, const Guid*,
+                                    void**);
+    hr = com_method<GetBufferFn>(swapchain, 9)(
+        swapchain, 0, &kTexture2dIid, &back_buffer);
+    result.hresult = hr;
+    void* rtv = nullptr;
+    if (hr >= 0 && back_buffer) {
+        result.stage = "ID3D11Device::CreateRenderTargetView";
+        using CreateRtvFn = int32_t (*)(void*, void*, const void*,
+                                        void**);
+        hr = com_method<CreateRtvFn>(device, 9)(device, back_buffer,
+                                                nullptr, &rtv);
+        result.hresult = hr;
+        result.render_target_created = hr >= 0 && rtv != nullptr;
+    }
+    if (result.render_target_created) {
+        using ClearFn = void (*)(void*, void*, const float*);
+        using PresentFn = int32_t (*)(void*, uint32_t, uint32_t);
+        auto clear = com_method<ClearFn>(context, 50);
+        auto present = com_method<PresentFn>(swapchain, 8);
+        result.stage = "Present";
+        for (uint32_t i = 0; i < frames; ++i) {
+            // Jungle green -> gold pulse: visible proof on panel.
+            float t = frames > 1 ? float(i) / float(frames - 1) : 0;
+            float color[4] = {0.05f + 0.75f * t, 0.25f + 0.45f * t,
+                              0.12f, 1.0f};
+            clear(context, rtv, color);
+            hr = present(swapchain, 1, 0);
+            result.hresult = hr;
+            if (hr < 0) break;
+            ++result.presents;
+            note_real_present(0);
+        }
+        if (result.presents == frames) result.stage = "complete";
+    }
+    com_release(rtv);
+    com_release(back_buffer);
+    com_release(context);
+    com_release(swapchain);
+    com_release(device);
+    return result;
 }
 
 }  // namespace rottr::aot

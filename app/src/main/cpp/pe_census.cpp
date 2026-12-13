@@ -119,3 +119,120 @@ Java_com_rottr_android_MainActivity_nativeCensus(JNIEnv* env, jobject, jstring j
     env->ReleaseStringUTFChars(jpath, path);
     return env->NewStringUTF(out.c_str());
 }
+
+// Device execution gate: the honest pre-boot checklist run on the
+// phone. Parses the owner's exe, measures harvest + HLE coverage,
+// then probes DXVK device/swapchain/Present on the real surface.
+// Guest code is NOT entered while any blocker remains; the report
+// names every blocker instead of crashing into a coverage miss.
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
+#include "aot/dxvk_bridge.h"
+#include "aot/hle_runtime.h"
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_rottr_android_MainActivity_nativeExecutionGate(
+    JNIEnv* env, jobject, jstring jexe, jobject jsurface,
+    jstring jlib_dir, jstring jfiles_dir) {
+    auto to_std = [&](jstring s) {
+        if (!s) return std::string();
+        const char* c = env->GetStringUTFChars(s, nullptr);
+        std::string out = c ? c : "";
+        if (c) env->ReleaseStringUTFChars(s, c);
+        return out;
+    };
+    std::string exe_path = to_std(jexe);
+    std::string lib_dir = to_std(jlib_dir);
+    std::string files_dir = to_std(jfiles_dir);
+    std::string report = "ROTTR AOT execution gate\n";
+    char buf[1024];
+    // 1. Exe census + harvest + HLE coverage.
+    size_t unimplemented = SIZE_MAX;
+    bool exe_ok = false;
+    FILE* f = fopen(exe_path.c_str(), "rb");
+    if (!f) {
+        report += "[FAIL] ROTTR.exe not imported yet\n";
+    } else {
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        std::vector<uint8_t> bytes(size_t(sz));
+        bool read_ok = fread(bytes.data(), 1, bytes.size(), f) ==
+                       bytes.size();
+        fclose(f);
+        rottr::aot::PeImage img;
+        std::string perr;
+        if (!read_ok || !rottr::aot::parse_pe(bytes, img, perr)) {
+            report += "[FAIL] exe parse: " + perr + "\n";
+        } else {
+            exe_ok = true;
+            auto dh = rottr::aot::decoder_harvest(bytes, img);
+            auto cov = rottr::aot::hle_coverage(img);
+            unimplemented = cov.unimplemented;
+            snprintf(buf, sizeof buf,
+                     "[OK] exe: %zu pdata functions, harvest %zu "
+                     "entries, -nolauncher %s, Denuvo %s\n"
+                     "[%s] HLE: %zu/%zu implemented, %zu honest "
+                     "failure, %zu UNIMPLEMENTED\n",
+                     img.pdata_functions.size(), dh.entries.size(),
+                     img.has_nolauncher ? "present" : "MISSING",
+                     img.has_denuvo_section ? "FOUND" : "none",
+                     cov.unimplemented ? "BLOCK" : "OK",
+                     cov.implemented, cov.total, cov.honest_failure,
+                     cov.unimplemented);
+            report += buf;
+            rottr::aot::hle_set_game_root(files_dir);
+        }
+    }
+    // 2. DXVK device / swapchain / Present on the real surface.
+    ANativeWindow* window = jsurface
+        ? ANativeWindow_fromSurface(env, jsurface) : nullptr;
+    if (!window) {
+        report += "[FAIL] no surface (wait for surface, retry)\n";
+    } else {
+        int32_t w = ANativeWindow_getWidth(window);
+        int32_t h = ANativeWindow_getHeight(window);
+        std::string lib = lib_dir + "/libdxvk_d3d11.so";
+        auto probe = rottr::aot::dxvk_probe_device_swapchain(
+            window, uint32_t(w > 0 ? w : 1280),
+            uint32_t(h > 0 ? h : 720), 60, lib, files_dir);
+        snprintf(buf, sizeof buf,
+                 "[%s] DXVK library dlopen (%s)\n"
+                 "[%s] ANativeWindow handed to WSI\n"
+                 "[%s] D3D11 device + swapchain %dx%d "
+                 "(feature level 0x%x, hr 0x%08x)\n"
+                 "[%s] Present: %llu/60 frames (stage: %s%s%s)\n",
+                 probe.library_loaded ? "OK" : "FAIL", lib.c_str(),
+                 probe.window_set ? "OK" : "FAIL",
+                 probe.device_created && probe.swapchain_created
+                     ? "OK" : "FAIL",
+                 w, h, probe.feature_level,
+                 uint32_t(probe.hresult),
+                 probe.presents == 60 ? "OK" : "FAIL",
+                 (unsigned long long)probe.presents,
+                 probe.stage.c_str(),
+                 probe.error.empty() ? "" : ", ",
+                 probe.error.c_str());
+        report += buf;
+        ANativeWindow_release(window);
+        // 3. Verdict.
+        bool dxvk_ok = probe.presents == 60;
+        if (exe_ok && dxvk_ok && unimplemented == 0)
+            report += "VERDICT: READY to enter guest entry\n";
+        else {
+            report += "VERDICT: BLOCKED — ";
+            if (!exe_ok) report += "import ROTTR.exe; ";
+            if (!dxvk_ok) report += "DXVK probe failed (see stage); ";
+            if (unimplemented != 0 && unimplemented != SIZE_MAX) {
+                snprintf(buf, sizeof buf,
+                         "%zu HLE imports still unimplemented; ",
+                         unimplemented);
+                report += buf;
+            }
+            report += "guest code not entered (no JIT, no fake "
+                      "success).\n";
+        }
+    }
+    __android_log_print(ANDROID_LOG_INFO, TAG, "%s", report.c_str());
+    return env->NewStringUTF(report.c_str());
+}

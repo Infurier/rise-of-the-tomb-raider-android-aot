@@ -16,6 +16,7 @@
 #include <unordered_set>
 
 #include "bundle.h"
+#include "hle_crt.h"
 #include "hle_extra.h"
 #include "hle_stubs.h"
 
@@ -451,14 +452,18 @@ const std::unordered_set<std::string>& implemented_set() {
 bool hle_implemented(const std::string& dll_name,
                      const std::string& symbol) {
     return implemented_set().count(lower(symbol)) != 0 ||
-           hle_extra_implemented(dll_name, symbol);
+           hle_extra_implemented(dll_name, symbol) ||
+           hle_crt_implemented(dll_name, symbol);
 }
 
 uint32_t hle_last_error() { return g_last_error; }
 const std::string& hle_last_debug_string() { return g_debug_string; }
 void hle_set_game_root(const std::string& host_dir) {
-    std::lock_guard<std::mutex> lock(g_state_mutex);
-    g_game_root = host_dir;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        g_game_root = host_dir;
+    }
+    hle_crt_set_game_root(host_dir);
 }
 void hle_set_screen_size(int width, int height) {
     g_screen_w = width;
@@ -538,12 +543,28 @@ void hle_reset_state_for_tests() {
 HleCallResult hle_call(const std::string& dll_name,
                        const std::string& symbol, const uint64_t args[12],
                        uint64_t& return_value) {
+    uint64_t xmm_args[4] = {};
+    uint64_t xmm_return = 0;
+    return hle_call_fp(dll_name, symbol, args, xmm_args,
+                       return_value, xmm_return);
+}
+
+HleCallResult hle_call_fp(const std::string& dll_name,
+                          const std::string& symbol,
+                          const uint64_t args[12],
+                          const uint64_t xmm_args[4],
+                          uint64_t& return_value,
+                          uint64_t& xmm_return) {
     return_value = 0;
     const std::string sym = lower(symbol);
     HleStub stub = resolve_hle(dll_name, symbol);
     if (stub.disposition == HleDisposition::kHonestFailure) {
         return_value = stub.return_value;
         return HleCallResult::kHonestFailure;
+    }
+    if (hle_crt_implemented(dll_name, symbol)) {
+        return hle_crt_call_fp(dll_name, symbol, args, xmm_args,
+                               return_value, xmm_return);
     }
     if (hle_extra_implemented(dll_name, symbol)) {
         return hle_extra_call(dll_name, symbol, args, return_value);

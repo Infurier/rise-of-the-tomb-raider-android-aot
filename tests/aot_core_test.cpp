@@ -5,6 +5,7 @@
 #include "../app/src/main/cpp/aot/guest_loader.h"
 #include "../app/src/main/cpp/aot/decoder_harvest.h"
 #include "../app/src/main/cpp/aot/dxvk_bridge.h"
+#include "../app/src/main/cpp/aot/hle_crt.h"
 #include "../app/src/main/cpp/aot/hle_extra.h"
 #include "../app/src/main/cpp/aot/hle_runtime.h"
 #include "../app/src/main/cpp/aot/trampoline.h"
@@ -869,6 +870,169 @@ int main(int argc, char** argv) {
                    "?id@?$ctype@D@std@@2V0locale@2@A") != 0);
         assert(hle_data_object_address("MSVCP140.dll", "_Mtx_lock") ==
                0);
+    }
+
+
+    // DXVK probe: honest failure stages, never a fake device.
+    {
+        auto probe = dxvk_probe_device_swapchain(
+            nullptr, 1280, 720, 30, "/nonexistent/libdxvk_d3d11.so",
+            "/tmp");
+        assert(!probe.library_loaded && probe.presents == 0);
+        int fake_window = 0;
+        probe = dxvk_probe_device_swapchain(
+            &fake_window, 1280, 720, 30,
+            "/nonexistent/libdxvk_d3d11.so", "/tmp");
+        assert(!probe.library_loaded && probe.stage == "dlopen DXVK");
+        assert(!probe.error.empty());
+    }
+
+    // CRT / MSVCP HLE: FP math, printf/scanf va_list, streams.
+    {
+        uint64_t args[12] = {};
+        uint64_t xmm[4] = {};
+        uint64_t ret = 0, xmm_ret = 0;
+        auto d2b = [](double d) {
+            uint64_t u; std::memcpy(&u, &d, 8); return u;
+        };
+        auto b2d = [](uint64_t u) {
+            double d; std::memcpy(&d, &u, 8); return d;
+        };
+        // sqrt(144) = 12 via xmm0, not rax.
+        xmm[0] = d2b(144.0);
+        assert(hle_call_fp("api-ms-win-crt-math-l1-1-0.dll", "sqrt",
+                           args, xmm, ret, xmm_ret) ==
+               HleCallResult::kOk);
+        assert(b2d(xmm_ret) == 12.0);
+        // atan2(1,1) = pi/4; powf(2,10) = 1024.
+        xmm[0] = d2b(1.0); xmm[1] = d2b(1.0);
+        assert(hle_call_fp("api-ms-win-crt-math-l1-1-0.dll", "atan2",
+                           args, xmm, ret, xmm_ret) ==
+               HleCallResult::kOk);
+        assert(b2d(xmm_ret) > 0.7853 && b2d(xmm_ret) < 0.7855);
+        float two = 2.0f, ten = 10.0f;
+        std::memcpy(&xmm[0], &two, 4);
+        std::memcpy(&xmm[1], &ten, 4);
+        assert(hle_call_fp("api-ms-win-crt-math-l1-1-0.dll", "powf",
+                           args, xmm, ret, xmm_ret) ==
+               HleCallResult::kOk);
+        float pf; uint32_t pu = uint32_t(xmm_ret);
+        std::memcpy(&pf, &pu, 4);
+        assert(pf == 1024.0f);
+        // Exception family stays an honest miss.
+        assert(!hle_implemented("VCRUNTIME140.dll",
+                                "__CxxFrameHandler3"));
+        assert(hle_implemented("MSVCP140.dll",
+            "?xsgetn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JPEAD_J@Z"));
+        // __stdio_common_vsprintf_s with guest va_list slots.
+        char out[128] = {};
+        const char* fmt = "hp=%d name=%s f=%.1f hex=%x";
+        uint64_t slots[4];
+        slots[0] = 42;
+        slots[1] = uint64_t(uintptr_t("Lara"));
+        slots[2] = d2b(2.5);
+        slots[3] = 0xAB;
+        args[0] = 0;
+        args[1] = uint64_t(uintptr_t(out));
+        args[2] = sizeof out;
+        args[3] = uint64_t(uintptr_t(fmt));
+        args[4] = 0;
+        args[5] = uint64_t(uintptr_t(slots));
+        assert(hle_call("api-ms-win-crt-stdio-l1-1-0.dll",
+                        "__stdio_common_vsprintf_s", args, ret) ==
+               HleCallResult::kOk);
+        assert(std::strcmp(out, "hp=42 name=Lara f=2.5 hex=ab") == 0);
+        // __stdio_common_vsscanf.
+        int hp = 0; char name[32] = {}; double fv = 0;
+        uint64_t scan_slots[3] = {uint64_t(uintptr_t(&hp)),
+                                  uint64_t(uintptr_t(name)),
+                                  uint64_t(uintptr_t(&fv))};
+        args[0] = 0;
+        args[1] = uint64_t(uintptr_t("7 Croft 1.5"));
+        args[2] = 11;
+        args[3] = uint64_t(uintptr_t("%d %s %lf"));
+        args[4] = 0;
+        args[5] = uint64_t(uintptr_t(scan_slots));
+        assert(hle_call("api-ms-win-crt-stdio-l1-1-0.dll",
+                        "__stdio_common_vsscanf", args, ret) ==
+               HleCallResult::kOk);
+        assert(ret == 3 && hp == 7 &&
+               std::strcmp(name, "Croft") == 0 && fv == 1.5);
+        // MSVCP streambuf: ctor zeroes fields, xsgetn pulls from
+        // the get area, empty area is EOF only after uflow.
+        alignas(16) uint8_t sb[128] = {};
+        args[0] = uint64_t(uintptr_t(sb));
+        assert(hle_call("MSVCP140.dll",
+            "??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAA@XZ",
+            args, ret) == HleCallResult::kOk);
+        char getbuf[] = "hello";
+        // setg inline equivalent: _Gfirst/_Gnext/_Gcount fields.
+        uint64_t gptr_addr = uint64_t(uintptr_t(getbuf));
+        std::memcpy(sb + 8, &gptr_addr, 8);
+        std::memcpy(sb + 16, &gptr_addr, 8);
+        int32_t gcount = 5;
+        std::memcpy(sb + 24, &gcount, 4);
+        char readback[8] = {};
+        args[0] = uint64_t(uintptr_t(sb));
+        args[1] = uint64_t(uintptr_t(readback));
+        args[2] = 5;
+        assert(hle_call("MSVCP140.dll",
+            "?xsgetn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JPEAD_J@Z",
+            args, ret) == HleCallResult::kOk);
+        assert(ret == 5 && std::memcmp(readback, "hello", 5) == 0);
+        // ostream << int writes through the put area.
+        alignas(16) uint8_t os[128] = {};
+        char putbuf[64] = {};
+        uint64_t pptr_addr = uint64_t(uintptr_t(putbuf));
+        std::memcpy(sb + 32, &pptr_addr, 8);
+        std::memcpy(sb + 40, &pptr_addr, 8);
+        int32_t pcount = 64;
+        std::memcpy(sb + 48, &pcount, 4);
+        args[0] = uint64_t(uintptr_t(os));
+        args[1] = uint64_t(uintptr_t(sb));
+        args[2] = 0;
+        assert(hle_call("MSVCP140.dll",
+            "??0?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z",
+            args, ret) == HleCallResult::kOk);
+        args[0] = uint64_t(uintptr_t(os));
+        args[1] = uint64_t(int64_t(-123));
+        assert(hle_call("MSVCP140.dll",
+            "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@H@Z",
+            args, ret) == HleCallResult::kOk);
+        assert(std::memcmp(putbuf, "-123", 4) == 0);
+        // _Fiopen + fread round-trip under the game root.
+        hle_set_game_root("/tmp");
+        uint16_t wname[] = {'r','o','t','t','r','_','c','r','t',
+                            '_','t','e','s','t','.','t','x','t',0};
+        args[0] = uint64_t(uintptr_t(wname));
+        args[1] = 2 | 16 | 32;  // out|trunc|binary
+        args[2] = 0;
+        assert(hle_call("MSVCP140.dll", "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z",
+                        args, ret) == HleCallResult::kOk);
+        assert(ret != 0);
+        uint64_t file_handle = ret;
+        args[0] = uint64_t(uintptr_t("tiger"));
+        args[1] = 1; args[2] = 5; args[3] = file_handle;
+        assert(hle_call("api-ms-win-crt-stdio-l1-1-0.dll", "fwrite",
+                        args, ret) == HleCallResult::kOk && ret == 5);
+        args[0] = file_handle;
+        assert(hle_call("api-ms-win-crt-stdio-l1-1-0.dll", "fclose",
+                        args, ret) == HleCallResult::kOk);
+        args[0] = uint64_t(uintptr_t(wname));
+        args[1] = 1 | 32;  // in|binary
+        args[2] = 0;
+        assert(hle_call("MSVCP140.dll", "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z",
+                        args, ret) == HleCallResult::kOk && ret != 0);
+        file_handle = ret;
+        char file_read[8] = {};
+        args[0] = uint64_t(uintptr_t(file_read));
+        args[1] = 1; args[2] = 5; args[3] = file_handle;
+        assert(hle_call("api-ms-win-crt-stdio-l1-1-0.dll", "fread",
+                        args, ret) == HleCallResult::kOk && ret == 5);
+        assert(std::memcmp(file_read, "tiger", 5) == 0);
+        args[0] = file_handle;
+        hle_call("api-ms-win-crt-stdio-l1-1-0.dll", "fclose", args,
+                 ret);
     }
 
     // Optional: verify against the owner's real exe (parse-only).

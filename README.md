@@ -4,9 +4,10 @@ Unofficial native Android port project for the **PC version** of
 *Rise of the Tomb Raider*, built from scratch.
 
 > Status: **census done; decoder harvest, translator, AOT bundle
-> builder, guest loader, dispatch resolver, HLE files/threads/
-> window, DXVK fetch + COM thunks landed** (package
-> `com.rottr.android`).
+> builder, guest loader, dispatch resolver, HLE (526/912 imports
+> implemented incl. full CRT + MSVCP140), DXVK-Native Android
+> ARM64 in APK, device execution gate (DXVK device/swapchain/
+> Present probe) landed** (package `com.rottr.android`).
 > Nothing boots yet. Performance target is the owner's GameHub
 > benchmark — 80–100 FPS stable, 120 peak — see
 > [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md). No FPS claim is made
@@ -52,8 +53,9 @@ Unofficial native Android port project for the **PC version** of
    SSE2/XMM core (**99.8% of guest instructions covered** on the
    owner's exe; remaining misses are BRK traps, mostly parity/
    string/x87 forms), indirect dispatch relocations, HLE runtime
-   (137 implemented / 1 skeleton / 131 honest-failure / 643
-   unimplemented of 912 imports), bundle builder verified on the
+   (526 implemented / 131 honest-failure / 255
+   unimplemented of 912 imports; CRT 178 + MSVCP140 134 complete
+   except VCRUNTIME exception unwinding), bundle builder verified on the
    owner's exe (92,060 entries, 32.7 MB bundle, 24 unresolved
    targets), guest loader + dispatch resolver, DXVK pinned fetch
    (v2.6.2) + COM thunk generator
