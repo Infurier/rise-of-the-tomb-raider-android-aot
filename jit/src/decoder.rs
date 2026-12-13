@@ -516,7 +516,13 @@ impl MappedPe {
                         break;
                     }
                 }
-                let Some(lea) = lea_target else { continue };
+                // No lea: base_reg holds the image base (MSVC keeps it in
+                // r15 in ROTTR: `mov ecx,[r15+rax*4+0x19c8b8]; add rcx,r15;
+                // jmp rcx`, case 0x14019c44b, device log 2026-12-13 22:51).
+                // Displacement is then the table RVA and entries are RVAs
+                // from the image base; the in-logical-function entry
+                // validation below rejects non-image-base bases.
+                let lea = lea_target.unwrap_or(self.base);
                 // RVA/offset tables add the base back after the load.
                 let has_add = insns[j + 1..i].iter().any(|a| {
                     a.mnemonic() == Mnemonic::Add
