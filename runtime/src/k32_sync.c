@@ -5,6 +5,7 @@
  */
 #define _GNU_SOURCE
 #include "w64.h"
+#include "sem_logic.h"
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
@@ -950,23 +951,22 @@ static inline void wobj_wake_unlock(wobj_t *o, int32_t count, int all)
     }
 }
 
-static inline int32_t sem_post_fast(wobj_t *o, int32_t add)
+static inline int sem_post_fast(wobj_t *o, int32_t add, int32_t *prev_out)
 {
-    wobj_note_op(o, 1, add);
     int32_t prev, next;
     do {
         prev = atomic_load_explicit(&o->count, memory_order_relaxed);
-        next = prev + add;
-        if (o->max && next > o->max) next = o->max;
+        if (!w64_sem_post_next(prev, o->max, add, &next)) return 0;
     } while (!atomic_compare_exchange_weak_explicit(&o->count, &prev, next,
                                                     memory_order_acq_rel, memory_order_relaxed));
+    wobj_note_op(o, 1, add);
+    if (prev_out) *prev_out = prev;
     atomic_thread_fence(memory_order_seq_cst);
     if (__builtin_expect(atomic_load_explicit(&o->waiters, memory_order_relaxed) != 0, 0))
         syscall(SYS_futex, (int32_t *)&o->count, FUTEX_WAKE_PRIVATE, add, NULL, NULL, 0);
-    if (__builtin_expect(atomic_load_explicit(&o->multi_waiters, memory_order_relaxed) != 0, 0)) {
+    if (__builtin_expect(atomic_load_explicit(&o->multi_waiters, memory_order_relaxed) != 0, 0))
         multi_wake();
-    }
-    return prev;
+    return 1;
 }
 
 static inline int w64_low_power_mode(void)
@@ -1024,7 +1024,7 @@ static inline uint32_t sem_wait_fast(wobj_t *x, uint32_t ms)
             ts.tv_nsec = (long)(rem % 1000000000ull);
             tsp = &ts;
         }
-        syscall(SYS_futex, (int32_t *)&x->count, FUTEX_WAIT_PRIVATE, 0, tsp, NULL, 0);
+        syscall(SYS_futex, (int32_t *)&x->count, FUTEX_WAIT_PRIVATE, v, tsp, NULL, 0);
     }
 }
 
@@ -1173,14 +1173,14 @@ static void SetEvent_(CPU *c)
       if (ev_logged < 100) { ev_logged++;
         w64_log("[event] SetEvent h=%#llx ok=%d from %#llx",
                 (unsigned long long)A(0), o != NULL, (unsigned long long)rd64(c->rsp)); } }
-    if (!o) RET(0);
+    if (!o || o->kind != H_EVENT) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
     event_set_fast(o);
     RET(1);
 }
 void w64_signal_event(uint64_t h)
 {
     wobj_t *o = wobj(h);
-    if (o) event_set_fast(o);
+    if (o && o->kind == H_EVENT) event_set_fast(o);
 }
 int w64_pulse_event(uint64_t h)
 {
@@ -1194,7 +1194,7 @@ static void ResetEvent_(CPU *c)
 {
     t_sync_caller = rd64(c->rsp);
     wobj_t *o = wobj(A(0));
-    if (!o) RET(0);
+    if (!o || o->kind != H_EVENT) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
     event_reset_fast(o);
     RET(1);
 }
@@ -1231,36 +1231,50 @@ static void ReleaseMutex_(CPU *c)
         if (--o->rec == 0) {
             o->owner = 0;
             wobj_wake_unlock(o, 1, 0);
-            RET(1);
-        }
+        } else pthread_mutex_unlock(&o->mu);
+        RET(1);
     }
     pthread_mutex_unlock(&o->mu);
-    RET(1);
+    w64_set_last_error(288 /* ERROR_NOT_OWNER */);
+    RET(0);
+}
+static uint64_t sem_create_validated(int32_t initial, int32_t max)
+{
+    if (!w64_sem_args_valid(initial, max)) {
+        /* Sparse and decisive: ROTTR has two such queues. Windows returns
+         * NULL; the guest stores it unchecked and polls ready flags. */
+        static _Atomic int logged;
+        if (atomic_fetch_add_explicit(&logged, 1, memory_order_relaxed) < 16)
+            w64_log_error("[sync] hang-v2 reject semaphore initial=%d max=%d caller=%#llx tid=%#llx (Windows ERROR_INVALID_PARAMETER, NULL handle)",
+                          initial, max, (unsigned long long)t_sync_caller,
+                          (unsigned long long)w64_thread_id());
+        w64_set_last_error(87 /* ERROR_INVALID_PARAMETER */);
+        return 0;
+    }
+    wobj_t *o = wobj_alloc(H_SEM);
+    atomic_store_explicit(&o->count, initial, memory_order_relaxed);
+    o->max = max;
+    return w64_handle_new(H_SEM, o);
 }
 static void CreateSemaphoreW_(CPU *c)
 {
     t_sync_caller = rd64(c->rsp);
-    wobj_t *o = wobj_alloc(H_SEM);
-    atomic_store_explicit(&o->count, AI(1), memory_order_relaxed);
-    o->max = AI(2);
-    RET(w64_handle_new(H_SEM, o));
+    RET(sem_create_validated(AI(1), AI(2)));
 }
 static void CreateSemaphoreExW_(CPU *c)  /* (sa, initial, max, name, flags, access) */
 {
     t_sync_caller = rd64(c->rsp);
-    wobj_t *o = wobj_alloc(H_SEM);
-    atomic_store_explicit(&o->count, AI(1), memory_order_relaxed);
-    o->max = AI(2);
-    RET(w64_handle_new(H_SEM, o));
+    RET(sem_create_validated(AI(1), AI(2)));
 }
 static void ReleaseSemaphore_(CPU *c)
 {
     t_sync_caller = rd64(c->rsp);
     wobj_t *o = wobj(A(0));
-    if (!o || o->kind != H_SEM) RET(0);
+    if (!o || o->kind != H_SEM) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
     int32_t add = AI(1);
-    if (add <= 0) RET(0);
-    int32_t prev = sem_post_fast(o, add);
+    if (add <= 0) { w64_set_last_error(87 /* ERROR_INVALID_PARAMETER */); RET(0); }
+    int32_t prev;
+    if (!sem_post_fast(o, add, &prev)) { w64_set_last_error(298 /* ERROR_TOO_MANY_POSTS */); RET(0); }
     if (A(2)) wr32(A(2), (uint32_t)prev);
     RET(1);
 }
@@ -1268,16 +1282,13 @@ static void ReleaseSemaphore_(CPU *c)
 /* Host-side waitable objects (DXVK's frame latency semaphore, Flush1 events): guest handles. */
 uint64_t w64_sem_create(int32_t initial, int32_t max)
 {
-    wobj_t *o = wobj_alloc(H_SEM);
-    atomic_store_explicit(&o->count, initial, memory_order_relaxed);
-    o->max = max;
-    return w64_handle_new(H_SEM, o);
+    return sem_create_validated(initial, max);
 }
 void w64_sem_release(uint64_t h)
 {
     wobj_t *o = wobj(h);
     if (!o) return;
-    if (o->kind == H_SEM) { sem_post_fast(o, 1); return; }
+    if (o->kind == H_SEM) { sem_post_fast(o, 1, NULL); return; }
     if (o->kind == H_EVENT) { event_set_fast(o); return; }
     pthread_mutex_lock(&o->mu);
     wobj_wake_unlock(o, 1, 0);
@@ -1397,8 +1408,9 @@ static uint32_t w64_wait_objs_inner(int n, const uint64_t *hs, int all, uint32_t
                 for (int i = 0; i < n; i++) {
                     if (!w_try_take_p(o[i], me, pulse0[i])) {
                         for (int j = 0; j < taken; j++) {
-                            if (o[j]->kind == H_SEM) sem_post_fast(o[j], 1);
+                            if (o[j]->kind == H_SEM) sem_post_fast(o[j], 1, NULL);
                             else if (o[j]->kind == H_EVENT && !o[j]->manual) event_set_fast(o[j]);
+                            else if (o[j]->kind == H_MUTEX && o[j]->owner == me && o[j]->rec > 0 && --o[j]->rec == 0) o[j]->owner = 0;
                         }
                         ok = 0;
                         break;
@@ -1483,7 +1495,7 @@ void w64_sync_dump(void)
     uint64_t now = w64_now_ns();
     int locked = pthread_mutex_trylock(&g_multi_mu) != 0;
     if (!locked) pthread_mutex_unlock(&g_multi_mu);
-    w64_log_error("[sync] hang-v1 multi_mu=%s (lastop 1=ReleaseSem 2=Set 3=Reset 4=Pulse)", locked ? "LOCKED" : "free");
+    w64_log_error("[sync] hang-v2 multi_mu=%s (lastop 1=ReleaseSem 2=Set 3=Reset 4=Pulse)", locked ? "LOCKED" : "free");
     for (int i = 0; i < 256; i++) {
         wait_diag_t *d = &g_wait_diag[i];
         if (!atomic_load_explicit(&d->active, memory_order_acquire)) continue;
@@ -1506,7 +1518,7 @@ void w64_sync_dump(void)
 static void WaitForSingleObject_(CPU *c) { uint64_t h = A(0); t_sync_caller = rd64(c->rsp);
     /* Sampled: per-frame INFINITE waits flooded runtime.log (13k lines in
      * one export tail) and truncated away the input/dispatch lines. */
-    if (AU(1) == 0xFFFFFFFFu) { static unsigned nlog; if (nlog < 50 || nlog % 5000 == 0) w64_log("[wait] WaitForSingleObject h=%#llx INFINITE from %#llx (#%u)", (unsigned long long)h, (unsigned long long)rd64(c->rsp), nlog); nlog++; }
+    if (h && AU(1) == 0xFFFFFFFFu) { static unsigned nlog; if (nlog < 50 || nlog % 5000 == 0) w64_log("[wait] WaitForSingleObject h=%#llx INFINITE from %#llx (#%u)", (unsigned long long)h, (unsigned long long)rd64(c->rsp), nlog); nlog++; }
     RET(w64_wait_objs(1, &h, 0, AU(1))); }
 static void WaitForSingleObjectEx_(CPU *c) { uint64_t h = A(0); t_sync_caller = rd64(c->rsp); RET(w64_wait_objs(1, &h, 0, AU(1))); }
 static void WaitForMultipleObjects_(CPU *c)
@@ -1985,7 +1997,9 @@ static void w64_yield_backoff(void)
 static void Sleep_(CPU *c)
 {
     uint32_t ms = AU(0);
-    if (ms == 0) w64_yield_backoff(); else usleep((useconds_t)ms * 1000);
+    if (ms == INFINITE_) for (;;) sleep(1000);
+    else if (ms == 0) w64_yield_backoff();
+    else { struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L }; nanosleep(&ts, NULL); }
     RETV();
 }
 
@@ -2057,7 +2071,7 @@ static void InterlockedFlushSList_(CPU *c)
 static void QueryDepthSList_(CPU *c) { RET(rd16(A(0) + 8)); }
 
 /* ------------------------------------------------------------------ more waiting */
-static void SleepEx_(CPU *c) { uint32_t ms = AU(0); if (ms == INFINITE_) for (;;) sleep(1000); if (ms == 0) w64_yield_backoff(); else usleep((useconds_t)ms * 1000u); RET(0); }
+static void SleepEx_(CPU *c) { uint32_t ms = AU(0); if (ms == INFINITE_) for (;;) sleep(1000); if (ms == 0) w64_yield_backoff(); else { struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L }; nanosleep(&ts, NULL); } RET(0); }
 static void SwitchToThread_(CPU *c) { w64_yield_backoff(); RET(1); }
 static void WaitForMultipleObjectsEx_(CPU *c)
 {
@@ -2073,14 +2087,18 @@ static void ReleaseSemaphore_(CPU *c);
 static void SignalObjectAndWait_(CPU *c)                  /* (signal, wait, ms, alertable) */
 {
     wobj_t *o = wobj(A(0));
-    if (o) {
+    if (!o) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(WAIT_FAILED); }
+    {
         if (o->kind == H_SEM) {
-            sem_post_fast(o, 1);
+            if (!sem_post_fast(o, 1, NULL)) { w64_set_last_error(298); RET(WAIT_FAILED); }
         } else if (o->kind == H_EVENT) {
             event_set_fast(o);
         } else {
             pthread_mutex_lock(&o->mu);
-            if (o->kind == H_MUTEX && o->rec > 0 && --o->rec == 0) o->owner = 0;
+            if (o->kind != H_MUTEX || o->owner != w64_thread_id() || o->rec <= 0) {
+                pthread_mutex_unlock(&o->mu); w64_set_last_error(288); RET(WAIT_FAILED);
+            }
+            if (--o->rec == 0) o->owner = 0;
             wobj_wake_unlock(o, 1, 0);
         }
     }
