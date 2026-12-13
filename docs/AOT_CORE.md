@@ -138,13 +138,53 @@ applicationId, Java package, JNI symbol).
   assembler); `dxvk_load_library()` dlopens and resolves
   D3D11CreateDevice — `dxvk_available()` stays false until then.
 
+## Entry trampoline + stub binding + HLE audio/sockets/MSVCP
+
+- **Entry trampoline** (`aot/trampoline.*`): naked ARM64 entry
+  saves host callee-saved regs, loads pinned guest regs/XMM,
+  blr to translated entry, stores final state. Guest stack +
+  fake TEB/PEB prepared with non-null LoaderLock/FastPebLock,
+  TLS array, process parameters, `-nolauncher` command line.
+- **Stub binding**: one generated import stub per binding
+  (imports + 256 GetProcAddress tokens + 64 DXVK entries) in a
+  memfd executable stub area; preserves x12-x15/q0-q15/x30,
+  marshals Win64 args + xmm0-3, returns rax/xmm0. Dispatch stub
+  resolves guest VA -> translated code / import stub / proc /
+  DXVK stub / counted BRK miss. Div128 stubs trap on #DE.
+  `HostStubs` addresses feed `patch_stub_relocations` directly.
+- **HLE audio** (`aot/hle_extra.*`): WINMM waveOut/waveIn silent
+  sink with real position clock (buffers complete, position
+  advances in real time), mixer honest MMSYSERR_NODRIVER, MSACM
+  honest ACMERR_NOTPOSSIBLE. No speaker output yet (AAudio next).
+- **HLE sockets**: WS2_32 ordinal imports (29) resolve to names;
+  POSIX-backed socket/bind/connect/send/recv/select/options with
+  WSA error translation. DNS honest failure (no invented results).
+- **HLE MSVCP140 subset**: _Mtx/_Cnd/_Lockit, facet refcounts,
+  ctype/codecvt identity, _X* throw helpers (honest failure, no
+  guest unwinding yet), data imports (locale::id, _BADOFF,
+  vftables) bound to real storage in the loader. iostream
+  object-layout methods deliberately not guessed.
+- Coverage on the owner's exe: **912 imports = 244 implemented +
+  1 skeleton + 131 honest failure + 536 unimplemented** (was 137
+  implemented). Host tests cover stub encodings, TEB/PEB fields,
+  dispatch resolution, waveOut write/position, UDP loopback
+  (sandbox-tolerant), MSVCP mutex/data imports.
+- **DXVK ARM64 CI**: `tools/build_dxvk_android.sh` cross-builds
+  pinned DXVK v2.6.2 with NDK clang + custom Android WSI backend
+  (`tools/dxvk-android/wsi_android.cpp`: ANativeWindow surface,
+  env display mode, `rottr_dxvk_set_native_window` setter bound
+  via `dxvk_set_native_window()`), stages
+  `libdxvk_d3d11.so`/`libdxvk_dxgi.so` into jniLibs, CI verifies
+  AArch64 + exports + APK contents. First CI run is the proof;
+  until it is green this is wiring, not a verified library.
+
 ## Not yet
 
-- Dispatch/HLE/COM stub assembly binding + guest entry trampoline
-  (register pinning entry, stack/TEB setup) — nothing executes yet
-- DXVK-Native ARM64 cross-build in CI + Android surface/WSI glue
-- Remaining HLE surface (643 unimplemented: audio, sockets,
-  MSVCP140/CRT bulk, SetupAPI, HID/XInput)
-- Indirect-target coverage gate on device
+- Guest execution on device (entry trampoline is host-tested
+  encodings + ARM64 asm; nothing has run the game yet)
+- DXVK device creation / swapchain / first Present on device
+- Remaining HLE surface (536 unimplemented: CRT bulk, MSVCP
+  iostream layout, SetupAPI, HID/XInput, GDI32, Bink)
+- AAudio output, indirect-target coverage gate on device
 - Nothing boots yet; no FPS claim. Performance target and design:
   `docs/PERFORMANCE.md` (GameHub benchmark 80-100 stable, 120 peak).

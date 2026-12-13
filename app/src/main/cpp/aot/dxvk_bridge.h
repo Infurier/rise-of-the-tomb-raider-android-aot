@@ -65,6 +65,11 @@ bool dxvk_available();
 bool dxvk_load_library(const std::string& path, std::string& error);
 // Resolved host entry points (0 until loaded), for the thunk layer.
 uint64_t dxvk_entry_address(const std::string& symbol);
+// Hand the launcher ANativeWindow to the DXVK Android WSI backend
+// (rottr_dxvk_set_native_window in the built library). Call after
+// dxvk_load_library, before the game creates a swapchain. Returns
+// false when the library/WSI setter is absent.
+bool dxvk_set_native_window(void* native_window);
 
 // COM thunk signature classes for the AOT thunk generator.
 enum class ComArgClass {

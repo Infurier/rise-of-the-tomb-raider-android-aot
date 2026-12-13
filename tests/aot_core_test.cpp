@@ -5,7 +5,9 @@
 #include "../app/src/main/cpp/aot/guest_loader.h"
 #include "../app/src/main/cpp/aot/decoder_harvest.h"
 #include "../app/src/main/cpp/aot/dxvk_bridge.h"
+#include "../app/src/main/cpp/aot/hle_extra.h"
 #include "../app/src/main/cpp/aot/hle_runtime.h"
+#include "../app/src/main/cpp/aot/trampoline.h"
 #include "../app/src/main/cpp/aot/hle_stubs.h"
 #include "../app/src/main/cpp/aot/perf.h"
 #include "../app/src/main/cpp/aot/translator.h"
@@ -666,6 +668,207 @@ int main(int argc, char** argv) {
         assert(!dxvk_load_library("/nonexistent/libdxvk_d3d11.so",
                                   error));
         assert(!dxvk_available());  // still honest
+    }
+
+
+    // ---- trampoline + stub binding --------------------------------
+    {
+        // Import stub: preserve first, literal host fn last, ret
+        // before literal, blr present, index encoded.
+        std::vector<uint32_t> stub =
+            generate_import_stub(0x1234, 0x1122334455667788ull);
+        assert(stub.front() == 0xA9BF37ECu);
+        assert(stub[stub.size() - 2] == 0x55667788u);
+        assert(stub.back() == 0x11223344u);
+        bool saw_blr = false, saw_ret = false, saw_index = false;
+        for (uint32_t w : stub) {
+            saw_blr |= w == 0xD63F0200u;
+            saw_ret |= w == arm64_ret();
+            saw_index |= w == arm64_movz(0, 0x1234, 0);
+        }
+        assert(saw_blr && saw_ret && saw_index);
+        // Dispatch + div stubs.
+        std::vector<uint32_t> disp = generate_dispatch_stub(0x1000);
+        assert(disp.front() == 0xA9BF37ECu);
+        std::vector<uint32_t> div = generate_div128_stub(false, 0x2000);
+        bool saw_brk = false;
+        for (uint32_t w : div) saw_brk |= w == arm64_brk();
+        assert(saw_brk);
+        // Guest thread preparation: TEB/PEB non-null fields.
+        GuestContext ctx;
+        GuestThreadBlock block;
+        static uint8_t stack_mem[1 << 20];
+        prepare_guest_thread(ctx, block, 0x140000000ull, stack_mem,
+                             sizeof(stack_mem), 0x5000);
+        assert(ctx.entry_host == 0x5000);
+        assert(ctx.regs[1] == 0x140000000ull);
+        assert(ctx.regs[4] % 16 == 8);
+        uint64_t peb_ptr, loader_lock;
+        std::memcpy(&peb_ptr, block.bytes + 0x60, 8);
+        assert(peb_ptr == block.teb_address() +
+                              GuestThreadBlock::kPebOffset);
+        std::memcpy(&loader_lock,
+                    block.bytes + GuestThreadBlock::kPebOffset + 0x118,
+                    8);
+        assert(loader_lock != 0);
+#if !defined(__aarch64__)
+        assert(!enter_guest(ctx));  // host: never execute guest code
+#endif
+        // Stub area binding + dispatch resolution (synthetic bundle
+        // from earlier sections is out of scope; build a minimal one).
+        Bundle mini;
+        mini.image_base = 0x140000000ull;
+        mini.size_of_image = 0x3000;
+        mini.entries.push_back({0x1000, 0x100, 0, 4, 0});
+        mini.words = {arm64_ret(), arm64_nop(), arm64_nop(),
+                      arm64_brk()};
+        mini.brk_stub_word = 3;
+        mini.imports.push_back({"KERNEL32.dll", "Sleep", 0, 0x2000});
+        StubArea area;
+        std::string stub_err;
+        bool hle_called = false;
+        assert(bind_stub_area(
+            area, mini, 1,
+            [&](uint32_t index, uint64_t* args, uint64_t*,
+                uint64_t*) -> uint64_t {
+                hle_called = index == 0 && args[0] == 42;
+                return 7;
+            },
+            nullptr, stub_err));
+        assert(area.host_stubs.dispatch_call != 0);
+        assert(area.import_stubs.size() == 1 + 256 + 64);
+        area.code_base = 0x700000000ull;
+        assert(resolve_dispatch_target(area, 0x140001000ull) ==
+               0x700000000ull);
+        assert(resolve_dispatch_target(area, kHleThunkBase + 0) ==
+               area.import_stubs[0]);
+        assert(resolve_dispatch_target(area, kProcThunkBase + 3) ==
+               area.import_stubs[1 + 3]);
+        assert(resolve_dispatch_target(area, kDxvkThunkBase + 2) ==
+               area.import_stubs[1 + 256 + 2]);
+        assert(resolve_dispatch_target(area, 0x140002000ull) == 0);
+        assert(area.dispatch_misses == 1);
+        (void)hle_called;
+    }
+
+    // ---- HLE audio / sockets / MSVCP -------------------------------
+    {
+        uint64_t args[12] = {};
+        uint64_t ret = 0;
+        // waveOut silent sink: open, write, position, close.
+        uint8_t format[18] = {};
+        uint16_t channels = 2, bits = 16;
+        uint32_t rate = 48000, avg = 48000 * 4;
+        std::memcpy(format + 2, &channels, 2);
+        std::memcpy(format + 4, &rate, 4);
+        std::memcpy(format + 8, &avg, 4);
+        std::memcpy(format + 14, &bits, 2);
+        uint64_t handle = 0;
+        args[0] = uint64_t(uintptr_t(&handle));
+        args[1] = 0xFFFFFFFFull;
+        args[2] = uint64_t(uintptr_t(format));
+        args[3] = args[4] = args[5] = 0;
+        assert(hle_call("WINMM.dll", "waveOutOpen", args, ret) ==
+               HleCallResult::kOk);
+        assert(ret == 0 && handle != 0);
+        uint8_t header[64] = {};
+        uint32_t length = 192000;
+        std::memcpy(header + 8, &length, 4);
+        args[0] = handle;
+        args[1] = uint64_t(uintptr_t(header));
+        args[2] = sizeof(header);
+        assert(hle_call("WINMM.dll", "waveOutWrite", args, ret) ==
+               HleCallResult::kOk);
+        uint32_t flags;
+        std::memcpy(&flags, header + 32, 4);
+        assert(flags & 1);  // WHDR_DONE
+        assert(hle_audio_frames_written() >= 48000);
+        uint8_t mmtime[16] = {};
+        uint32_t type = 4;
+        std::memcpy(mmtime, &type, 4);
+        args[1] = uint64_t(uintptr_t(mmtime));
+        args[2] = sizeof(mmtime);
+        assert(hle_call("WINMM.dll", "waveOutGetPosition", args,
+                        ret) == HleCallResult::kOk);
+        args[0] = handle;
+        assert(hle_call("WINMM.dll", "waveOutClose", args, ret) ==
+               HleCallResult::kOk);
+        // Sockets: ordinal names + loopback UDP round trip.
+        assert(std::string(ws2_ordinal_name(115)) == "WSAStartup");
+        assert(std::string(ws2_ordinal_name(23)) == "socket");
+        uint8_t wsadata[400] = {};
+        args[0] = 0x0202;
+        args[1] = uint64_t(uintptr_t(wsadata));
+        assert(hle_call("WS2_32.dll", "WSAStartup", args, ret) ==
+               HleCallResult::kOk);
+        args[0] = 2;   // AF_INET
+        args[1] = 2;   // SOCK_DGRAM
+        args[2] = 17;  // IPPROTO_UDP
+        assert(hle_call("WS2_32.dll", "socket", args, ret) ==
+               HleCallResult::kOk);
+        uint64_t sock = ret;
+        assert(sock != ~uint64_t(0));
+        uint8_t sockaddr_in[16] = {};
+        uint16_t family = 2, port = 0;  // ephemeral
+        uint32_t addr = 0x0100007F;     // 127.0.0.1 network order
+        std::memcpy(sockaddr_in, &family, 2);
+        std::memcpy(sockaddr_in + 2, &port, 2);
+        std::memcpy(sockaddr_in + 4, &addr, 4);
+        args[0] = sock;
+        args[1] = uint64_t(uintptr_t(sockaddr_in));
+        args[2] = 16;
+        assert(hle_call("WS2_32.dll", "bind", args, ret) ==
+               HleCallResult::kOk);
+        assert(ret == 0);
+        uint8_t bound[16] = {};
+        uint32_t bound_len = 16;
+        args[1] = uint64_t(uintptr_t(bound));
+        args[2] = uint64_t(uintptr_t(&bound_len));
+        assert(hle_call("WS2_32.dll", "getsockname", args, ret) ==
+               HleCallResult::kOk);
+        const char* msg = "rottr";
+        args[0] = sock;
+        args[1] = uint64_t(uintptr_t(msg));
+        args[2] = 5;
+        args[3] = 0;
+        args[4] = uint64_t(uintptr_t(bound));
+        args[5] = 16;
+        assert(hle_call("WS2_32.dll", "sendto", args, ret) ==
+               HleCallResult::kOk);
+        if (ret == 5) {
+            // Loopback may be blocked in sandboxed CI (EPERM);
+            // socket/bind/getsockname above already proved the
+            // mapping, so only round-trip when send succeeded.
+            char buf[16] = {};
+            args[1] = uint64_t(uintptr_t(buf));
+            args[2] = sizeof(buf);
+            args[4] = 0;
+            args[5] = 0;
+            assert(hle_call("WS2_32.dll", "recvfrom", args, ret) ==
+                   HleCallResult::kOk);
+            assert(ret == 5 && std::memcmp(buf, "rottr", 5) == 0);
+        } else {
+            assert(ret == ~uint64_t(0) && hle_wsa_last_error() != 0);
+        }
+        args[0] = sock;
+        assert(hle_call("WS2_32.dll", "closesocket", args, ret) ==
+               HleCallResult::kOk);
+        // MSVCP: mutex, lockit, ctype, data imports.
+        uint8_t mtx[64] = {};
+        args[0] = uint64_t(uintptr_t(mtx));
+        args[1] = 0;
+        assert(hle_call("MSVCP140.dll", "_Mtx_init", args, ret) ==
+               HleCallResult::kOk);
+        assert(hle_call("MSVCP140.dll", "_Mtx_lock", args, ret) ==
+               HleCallResult::kOk);
+        assert(hle_call("MSVCP140.dll", "_Mtx_unlock", args, ret) ==
+               HleCallResult::kOk);
+        assert(hle_is_data_import("?id@?$ctype@D@std@@2V0locale@2@A"));
+        assert(hle_data_object_address(
+                   "MSVCP140.dll",
+                   "?id@?$ctype@D@std@@2V0locale@2@A") != 0);
+        assert(hle_data_object_address("MSVCP140.dll", "_Mtx_lock") ==
+               0);
     }
 
     // Optional: verify against the owner's real exe (parse-only).

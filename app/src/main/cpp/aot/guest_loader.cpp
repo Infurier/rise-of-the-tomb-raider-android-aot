@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "hle_extra.h"
 #include "translator.h"
 
 #if defined(__linux__) || defined(__ANDROID__)
@@ -110,14 +111,23 @@ bool load_image_buffer(const std::vector<uint8_t>& exe_bytes,
         binding.symbol = imp.symbol;
         binding.ordinal = imp.ordinal;
         binding.iat_rva = imp.iat_rva;
+        if (binding.symbol.empty()) {
+            if (const char* mapped = ws2_ordinal_name(imp.ordinal))
+                binding.symbol = mapped;
+        }
         binding.disposition =
-            imp.symbol.empty()
+            binding.symbol.empty()
                 ? HleDisposition::kUnimplemented
-                : resolve_hle(imp.dll, imp.symbol).disposition;
-        binding.token = (is_dx11_entry_point(imp.symbol)
-                             ? kDxvkThunkBase
-                             : kHleThunkBase) +
-                        index;
+                : resolve_hle(imp.dll, binding.symbol).disposition;
+        // Data imports bind to real storage, never a call token.
+        uint64_t data_addr =
+            hle_data_object_address(imp.dll, binding.symbol);
+        binding.token = data_addr
+                            ? data_addr
+                            : (is_dx11_entry_point(binding.symbol)
+                                   ? kDxvkThunkBase
+                                   : kHleThunkBase) +
+                                  index;
         ++index;
         if (imp.iat_rva)
             write_at(out.image_buffer, imp.iat_rva, binding.token, 8);

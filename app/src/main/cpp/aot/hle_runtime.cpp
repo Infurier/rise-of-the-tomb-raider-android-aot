@@ -16,6 +16,7 @@
 #include <unordered_set>
 
 #include "bundle.h"
+#include "hle_extra.h"
 #include "hle_stubs.h"
 
 #if defined(__linux__) || defined(__ANDROID__)
@@ -449,8 +450,8 @@ const std::unordered_set<std::string>& implemented_set() {
 
 bool hle_implemented(const std::string& dll_name,
                      const std::string& symbol) {
-    (void)dll_name;
-    return implemented_set().count(lower(symbol)) != 0;
+    return implemented_set().count(lower(symbol)) != 0 ||
+           hle_extra_implemented(dll_name, symbol);
 }
 
 uint32_t hle_last_error() { return g_last_error; }
@@ -543,6 +544,9 @@ HleCallResult hle_call(const std::string& dll_name,
     if (stub.disposition == HleDisposition::kHonestFailure) {
         return_value = stub.return_value;
         return HleCallResult::kHonestFailure;
+    }
+    if (hle_extra_implemented(dll_name, symbol)) {
+        return hle_extra_call(dll_name, symbol, args, return_value);
     }
     if (!hle_implemented(dll_name, symbol)) {
         if (stub.disposition == HleDisposition::kSkeleton) {

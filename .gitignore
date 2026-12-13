@@ -24,3 +24,6 @@ build/
 *.raot
 # Fetched third-party source (tools/fetch_dxvk.sh)
 third_party/
+
+# Staged DXVK build output (tools/build_dxvk_android.sh)
+app/src/main/jniLibs/

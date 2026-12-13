@@ -1,5 +1,6 @@
 #include "hle_stubs.h"
 
+#include "hle_extra.h"
 #include "hle_runtime.h"
 
 #include <algorithm>
@@ -128,12 +129,18 @@ HleCoverage hle_coverage(const PeImage& image) {
     for (const ImportDll& dll : image.imports) {
         for (const ImportFunction& fn : dll.symbols) {
             ++cov.total;
-            if (fn.name.empty()) {
+            std::string name = fn.name;
+            if (name.empty()) {
                 ++cov.ordinal_imports;
-                ++cov.unimplemented;
-                continue;
+                // WS2_32 ordinal imports resolve to real names.
+                if (const char* mapped = ws2_ordinal_name(fn.ordinal))
+                    name = mapped;
+                else {
+                    ++cov.unimplemented;
+                    continue;
+                }
             }
-            switch (resolve_hle(dll.name, fn.name).disposition) {
+            switch (resolve_hle(dll.name, name).disposition) {
                 case HleDisposition::kImplemented:
                     ++cov.implemented;
                     break;

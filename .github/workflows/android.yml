@@ -26,8 +26,23 @@ jobs:
           key: dxvk-v2.6.2-9d6f54a1ade20d1d27dd421024717a636f3d8c68
       - name: Fetch DXVK-Native (pinned v2.6.2, never committed)
         run: sh tools/fetch_dxvk.sh third_party/dxvk
+      - name: Install DXVK build tools (meson/ninja/glslang)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq meson ninja-build glslang-tools pkg-config
+          meson --version; glslangValidator --version | head -1
+      - name: Cross-build DXVK-Native Android ARM64 (Android WSI)
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
+          sh tools/build_dxvk_android.sh third_party/dxvk "$ANDROID_NDK_HOME"
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
+      - name: Verify APK contains DXVK + AOT libraries
+        run: |
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | tee /tmp/apk.txt
+          grep -q "lib/arm64-v8a/libdxvk_d3d11.so" /tmp/apk.txt
+          grep -q "lib/arm64-v8a/libdxvk_dxgi.so" /tmp/apk.txt
+          grep -q "lib/arm64-v8a/librottr_aot.so" /tmp/apk.txt
       - uses: actions/upload-artifact@v4
         with:
           name: rottr-aot-apk

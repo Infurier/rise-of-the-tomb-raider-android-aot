@@ -32,6 +32,7 @@ std::vector<std::pair<std::string, std::string>> dxvk_environment(
         {"DXVK_STATE_CACHE", cfg.state_cache ? "1" : "0"},
         {"DXVK_LOG_LEVEL", cfg.log_level},
         {"DXVK_HUD", cfg.hud ? "fps" : "0"},
+        {"DXVK_WSI_DRIVER", "Android"},
     };
     if (!cfg.cache_dir.empty())
         env.push_back({"DXVK_STATE_CACHE_PATH", cfg.cache_dir});
@@ -58,6 +59,10 @@ std::unordered_map<std::string, uint64_t>& dxvk_entries() {
     static std::unordered_map<std::string, uint64_t> entries;
     return entries;
 }
+void*& dxvk_handle() {
+    static void* handle = nullptr;
+    return handle;
+}
 }  // namespace
 
 bool dxvk_available() {
@@ -67,6 +72,7 @@ bool dxvk_available() {
 bool dxvk_load_library(const std::string& path, std::string& error) {
 #if defined(__linux__) || defined(__ANDROID__)
     void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    dxvk_handle() = handle;
     if (!handle) {
         const char* dl_error = dlerror();
         error = dl_error ? dl_error : "dlopen failed";
@@ -88,6 +94,21 @@ bool dxvk_load_library(const std::string& path, std::string& error) {
 #else
     (void)path;
     error = "DXVK loading requires Linux/Android";
+    return false;
+#endif
+}
+
+bool dxvk_set_native_window(void* native_window) {
+#if defined(__linux__) || defined(__ANDROID__)
+    if (!dxvk_handle()) return false;
+    using Setter = void (*)(void*);
+    auto setter = reinterpret_cast<Setter>(
+        dlsym(dxvk_handle(), "rottr_dxvk_set_native_window"));
+    if (!setter) return false;
+    setter(native_window);
+    return true;
+#else
+    (void)native_window;
     return false;
 #endif
 }

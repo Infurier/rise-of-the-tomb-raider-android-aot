@@ -1,21 +1,24 @@
 # DX11 → Vulkan (DXVK-Native) integration plan
 
 Status 2026-12-13: bridge config/binding layer, COM thunk
-generator, and pinned source fetch landed
-(`app/src/main/cpp/aot/dxvk_bridge.*`, `tools/fetch_dxvk.sh`:
-doitsujin/dxvk **v2.6.2**, commit
-`9d6f54a1ade20d1d27dd421024717a636f3d8c68`, fetched in CI with
-cache, never committed). The ARM64 cross-build + Android WSI glue
-are not done, so `dxvk_available()` is honestly false until
-`dxvk_load_library()` dlopens a built `libdxvk_d3d11.so` and
-resolves `D3D11CreateDevice`. Nothing renders yet; no FPS claim.
+generator, pinned source fetch, Android WSI backend, and ARM64
+cross-build in CI landed (`tools/build_dxvk_android.sh`,
+`tools/dxvk-android/wsi_android.cpp`). CI cross-builds pinned
+DXVK v2.6.2 with NDK clang, stages `libdxvk_d3d11.so` /
+`libdxvk_dxgi.so` into the APK, and verifies AArch64 + exports +
+APK contents. `dxvk_available()` is still honestly false until
+`dxvk_load_library()` dlopens the built library on device and
+resolves `D3D11CreateDevice`; the launcher hands the
+ANativeWindow via `dxvk_set_native_window()` and
+`DXVK_WSI_DRIVER=Android` is set in the bridge environment.
+Nothing renders yet; no FPS claim.
 
 ## Route
 
-1. ~~**Fetch pinned at build time**~~ done: `tools/fetch_dxvk.sh`
-   (v2.6.2, commit-verified, CI-cached). Next: meson cross-build
-   for Android ARM64; verify the APK contains
-   `libdxvk_d3d11.so` / `libdxvk_dxgi.so` before packaging.
+1. ~~**Fetch pinned at build time**~~ done. ~~**Meson cross-build
+   for Android ARM64**~~ wired in CI with custom Android WSI
+   (ANativeWindow surface, env display mode); APK library
+   contents verified in CI. Device dlopen is the next gate.
 2. **Module binding**: the game dynamically loads `d3d11.dll` /
    `dxgi.dll`. HLE `GetModuleHandle` already returns the bridge
    token for those names; `GetProcAddress` for
