@@ -232,24 +232,26 @@ static void create_window(CPU *c, int wide)
         if (!parent) activate_window(c, wn);
         else { wn->visible = 1; call_proc(c, wn, 0x0018 /* WM_SHOWWINDOW */, 1, 0); send_size(c, wn); }
     }
-    /* ROTTR's NxApp launcher (class TR11NxApp) is a GDI window this runtime
-     * cannot draw, and its message loop only exits when the selected item is
-     * activated (Enter) or the window is closed (state 3 = Init failure).
-     * -nolauncher does not skip it. Auto-press Enter so the default item
-     * (Play) activates and boot proceeds to renderer creation. */
-    if (cls && !strcasecmp(cls->name, "TR11NxApp")) {
-        /* Only the FIRST TR11NxApp window is the NxApp launcher; the game
-         * reuses the same class for its main window (created after renderer
-         * init, swapchain on it). Auto-Enter there would inject a spurious
+    /* ROTTR's NxApp launcher (class TR2NxApp in ROTTR.exe; TR11NxApp was
+     * SOTTR's class and never matches here -- device log 2026-12-13 23:34:
+     * TR2NxApp window created, pump dispatched activation, then WaitMessage
+     * forever, 0 presents) is a GDI window this runtime cannot draw, and
+     * its message loop only exits when the selected item is activated
+     * (Enter) or the window is closed. -nolauncher does not skip it.
+     * Auto-press Enter so the default item (Play) activates. */
+    if (cls && (!strcasecmp(cls->name, "TR2NxApp") || !strcasecmp(cls->name, "TR11NxApp"))) {
+        /* Only the FIRST NxApp window is the launcher; the game reuses the
+         * same class for its main window (created after renderer init,
+         * swapchain on it). Auto-Enter there would inject a spurious
          * Return into the game/menu input. */
         static int launcher_enter_sent;
         if (!launcher_enter_sent) {
             launcher_enter_sent = 1;
-            w64_log("[user32] TR11NxApp launcher window: auto Enter (Play)");
-            q_post(hwnd, 0x0100 /* WM_KEYDOWN */, 0x0D /* VK_RETURN */, 0);
-            q_post(hwnd, 0x0101 /* WM_KEYUP */, 0x0D, 0);
+            w64_log("[user32] %s launcher window: auto Enter (Play) pulses", cls->name);
+            extern void w64_user32_launcher_enter_start(uint64_t);
+            w64_user32_launcher_enter_start(hwnd);
         } else {
-            w64_log("[user32] TR11NxApp game window (profile auto-Enter armed)");
+            w64_log("[user32] %s game window (profile auto-Enter armed)", cls->name);
             extern void w64_user32_auto_enter_start(void);
             w64_user32_auto_enter_start();
         }
@@ -1558,6 +1560,35 @@ void w64_user32_key(int vk, int down)
     uint64_t lp = 1 | ((uint64_t)(vk_to_sc(vk) & 0xFF) << 16) | ((vk_to_sc(vk) & 0xE000) ? (1ull << 24) : 0) | (down ? 0 : (3ull << 30));
     w64_user32_post_input(down ? 0x0100 : 0x0101, (uint64_t)vk, lp);
     if (down) { int ch = vk_char(vk, (g_keys[0x10] | g_keys[0xA0]) & 0x80); if (ch) w64_user32_post_input(0x0102, (uint64_t)ch, lp); }
+}
+
+/* ---- NxApp launcher auto-Enter pulses ----
+ * One Enter queued at CreateWindow can land before ShowWindow/paint and
+ * be ignored by the launcher; pulse until the launcher window is gone
+ * (Play accepted / game window created) or frames present. */
+static void *launcher_enter_thread(void *arg)
+{
+    uint64_t hwnd = (uint64_t)(uintptr_t)arg;
+    for (int pulse = 0; pulse < 60; pulse++) {
+        usleep(pulse ? 1000000 : 300000);
+        if (!wnd(hwnd) || hp_present_count() > 0) {
+            w64_log("[user32] launcher auto-Enter: done after %d pulses (presents=%lu)",
+                    pulse, hp_present_count());
+            return NULL;
+        }
+        w64_log("[user32] launcher auto-Enter pulse %d -> %#llx", pulse, (unsigned long long)hwnd);
+        post_activation(hwnd, "launcher-enter");
+        q_post(hwnd, 0x0100 /* WM_KEYDOWN */, 0x0D /* VK_RETURN */, 0x001C0001ull);
+        q_post(hwnd, 0x0102 /* WM_CHAR */, 0x0D, 0x001C0001ull);
+        q_post(hwnd, 0x0101 /* WM_KEYUP */, 0x0D, 0xC01C0001ull);
+    }
+    w64_log("[user32] launcher auto-Enter: gave up after 60 pulses");
+    return NULL;
+}
+void w64_user32_launcher_enter_start(uint64_t hwnd)
+{
+    pthread_t th;
+    if (!pthread_create(&th, NULL, launcher_enter_thread, (void *)(uintptr_t)hwnd)) pthread_detach(th);
 }
 
 /* ---- ROTTR profile-create dialog auto-Enter ----
