@@ -35,10 +35,50 @@ by expanding the harvest).
   The decoder pass (real x86-64 length decoding, jump tables,
   vtable/callback discovery) is the next harvest step.
 
+## Decoder harvest + translator skeleton + HLE stubs (2026-12-13)
+
+Package is **`com.rottr.android`** everywhere (namespace,
+applicationId, Java package, JNI symbol).
+
+- **x86-64 decoder** (`aot/x86_decoder.*`) — from-scratch length/
+  branch/RIP-relative decoder. VEX/EVEX flagged unsupported.
+- **Decoder harvest** (`aot/decoder_harvest.*`) — recursive-descent
+  sweep of every .pdata function (linear sweep is wrong: .pdata
+  ranges embed switch jump tables), jump-table seeding (runs of
+  >=4 dwords into the same function), leaf-entry recursion, and
+  code-pointer candidates from data sections.
+- **Translator skeleton** (`aot/translator.*`) — ARM64 encoders +
+  hot integer core; uncovered instructions are recorded misses
+  emitted as BRK traps. Direct call/jmp/jcc become relocations.
+- **HLE stub registry** (`aot/hle_stubs.*`) — per-symbol binding:
+  skeleton / honest failure (Steam/EOS/VR/Tobii) / unimplemented.
+  Import symbols (incl. ordinals) are now parsed by name.
+- **Perf model** (`aot/perf.*`) — see `docs/PERFORMANCE.md`:
+  120 Hz grid pacing, graphics switches + presets, ZeroFG
+  optional/off-by-default with recommendation logic.
+
+### Verified against the owner's ROTTR.exe (parse-only, not committed)
+
+- Decoder harvest: 72,050 functions swept, 3,114,265 instructions,
+  **16 decode failures, VEX 2** (the census's stray decodes),
+  185,648 direct call sites, 47,438 indirect calls, 2,398 indirect
+  jumps; call/jmp targets outside .pdata 4,922 + 418; 17,887 code-
+  pointer candidates, 6,008 added as entry candidates;
+  **83,102 entry candidates** total. (Census byte-scan floor was
+  78,483 including table/data false positives; pointer candidates
+  are not swept as code, so the set is candidates for the coverage
+  gate to confirm, not proven functions.)
+- HLE coverage: **912 imports = 34 skeleton + 131 honest failure +
+  747 unimplemented** (29 by ordinal).
+- Translator skeleton over all .pdata functions: 3,111,955 guest
+  instructions, **1,580,366 misses** (~49% covered) after the
+  hot-core expansion (was 2,299,640). SSE2/XMM is the next block.
+
 ## Not yet
 
-- x86-64 → ARM64 AOT translator (SSE2/XMM only, zero AVX per census)
-- HLE implementations behind the routes (912 imports)
+- SSE2/XMM translator coverage; full guest memory/flags model
+- HLE implementations behind the routes (747 unimplemented)
 - DX11 → Vulkan layer behind the hook point
 - Indirect-target coverage gate on device
-- Nothing boots yet; no FPS claim.
+- Nothing boots yet; no FPS claim. Performance target and design:
+  `docs/PERFORMANCE.md` (GameHub benchmark 80-100 stable, 120 peak).

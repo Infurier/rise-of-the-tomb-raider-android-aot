@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 #include "aot/aot_core.h"
+#include "aot/decoder_harvest.h"
+#include "aot/hle_stubs.h"
 #define TAG "ROTTR_AOT"
 static uint16_t u16(const std::vector<uint8_t>& d, size_t o) {
     return o + 2 <= d.size() ? d[o] | (d[o+1] << 8) : 0;
@@ -20,7 +22,7 @@ static uint32_t u32(const std::vector<uint8_t>& d, size_t o) {
         (uint32_t(d[o+3]) << 24) : 0;
 }
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_rottr_aot_MainActivity_nativeCensus(JNIEnv* env, jobject, jstring jpath) {
+Java_com_rottr_android_MainActivity_nativeCensus(JNIEnv* env, jobject, jstring jpath) {
     const char* path = env->GetStringUTFChars(jpath, nullptr);
     std::string out;
     FILE* f = fopen(path, "rb");
@@ -89,6 +91,26 @@ Java_com_rottr_aot_MainActivity_nativeCensus(JNIEnv* env, jobject, jstring jpath
                         hv.minimum_entries, imports, img.imports.size(),
                         unrouted);
                     out += extra;
+                    auto dh = rottr::aot::decoder_harvest(d, img);
+                    auto cov = rottr::aot::hle_coverage(img);
+                    char extra2[640];
+                    snprintf(extra2, sizeof extra2,
+                        "\nDecoder harvest: %zu entries (%zu call + %zu "
+                        "jmp outside .pdata, %zu pointer entries), "
+                        "%zu insns, %zu decode failures, VEX %zu, "
+                        "indirect call/jmp %zu/%zu"
+                        "\nHLE: %zu imports, %zu skeleton, %zu honest "
+                        "failure, %zu unimplemented"
+                        "\nPackage com.rottr.android. AOT only, no JIT.",
+                        dh.entries.size(),
+                        dh.call_targets_outside_pdata,
+                        dh.jmp_targets_outside_pdata,
+                        dh.pointer_entries_added, dh.instructions,
+                        dh.decode_failures, dh.vex_seen,
+                        dh.indirect_call_sites, dh.indirect_jmp_sites,
+                        cov.total, cov.skeleton, cov.honest_failure,
+                        cov.unimplemented);
+                    out += extra2;
                 }
             }
         }

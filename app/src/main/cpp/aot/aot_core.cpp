@@ -125,6 +125,16 @@ bool parse_pe(const std::vector<uint8_t>& d, PeImage& out,
         for (uint32_t t = thunk_rva; t; t += 8) {
             int64_t to = out.rva_to_offset(t);
             if (to < 0 || rd64(d, size_t(to)) == 0) break;
+            uint64_t thunk = rd64(d, size_t(to));
+            ImportFunction fn;
+            if (thunk >> 63) {
+                fn.ordinal = uint16_t(thunk & 0xFFFF);
+            } else {
+                // Hint/name: u16 hint followed by the symbol name.
+                int64_t no = out.rva_to_offset(uint32_t(thunk & 0x7FFFFFFF));
+                fn.name = cstr_at(d, no < 0 ? -1 : no + 2);
+            }
+            dll.symbols.push_back(std::move(fn));
             ++dll.functions;
         }
         if (!dll.name.empty()) out.imports.push_back(std::move(dll));

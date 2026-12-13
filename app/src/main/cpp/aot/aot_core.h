@@ -21,9 +21,15 @@ struct Section {
     bool executable() const { return characteristics & 0x20000000u; }
 };
 
+struct ImportFunction {
+    std::string name;      // empty when imported by ordinal
+    uint16_t ordinal = 0;  // valid when name is empty
+};
+
 struct ImportDll {
     std::string name;
     uint32_t functions = 0;
+    std::vector<ImportFunction> symbols;  // same order as the IAT
 };
 
 struct FunctionRange {

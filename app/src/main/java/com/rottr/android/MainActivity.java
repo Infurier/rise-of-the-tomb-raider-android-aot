@@ -1,4 +1,4 @@
-package com.rottr.aot;
+package com.rottr.android;
 
 import android.app.Activity;
 import android.content.Intent;

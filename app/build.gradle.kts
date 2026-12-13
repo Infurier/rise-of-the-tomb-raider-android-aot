@@ -1,9 +1,9 @@
 plugins { id("com.android.application") }
 android {
-    namespace = "com.rottr.aot"
+    namespace = "com.rottr.android"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.rottr.aot"
+        applicationId = "com.rottr.android"
         minSdk = 29
         targetSdk = 35
         versionCode = 1

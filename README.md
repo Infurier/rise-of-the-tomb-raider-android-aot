@@ -3,8 +3,12 @@
 Unofficial native Android port project for the **PC version** of
 *Rise of the Tomb Raider*, built from scratch.
 
-> Status: **census done, AOT core landed (PE parser, harvest floor, HLE routing, DX11 hook point).** Nothing boots yet. No FPS claim is
-> made until a device log and HUD screenshot prove it.
+> Status: **census done; decoder harvest, translator skeleton, HLE
+> stub registry and perf model landed** (package `com.rottr.android`).
+> Nothing boots yet. Performance target is the owner's GameHub
+> benchmark — 80–100 FPS stable, 120 peak — see
+> [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md). No FPS claim is made
+> until a device log and HUD screenshot prove it.
 
 ## Direction
 
@@ -41,10 +45,13 @@ Unofficial native Android port project for the **PC version** of
    `-nolauncher` present, no Denuvo. Harvester: `tools/aot_harvest.py`.
    The APK imports your exe and re-verifies the census on device.
 2. **AOT core** — in progress ([`docs/AOT_CORE.md`](docs/AOT_CORE.md)):
-   PE parser + harvest floor (77,643 entries byte-scan; census floor
-   78,483) + HLE routing for all 912 imports / 37 DLLs + DX11 hook
-   point landed and host-tested in CI. Next: decoder harvest pass,
-   x86-64→ARM64 translator, HLE implementations, DX11→Vulkan layer.
+   PE parser, decoder harvest (83,102 entry candidates verified
+   against the owner's exe), translator skeleton (~49% of guest
+   instructions covered, misses are BRK traps), HLE stub registry
+   (34 skeleton / 131 honest-failure / 747 unimplemented of 912
+   imports), DX11 hook point, frame pacing + graphics switches +
+   optional ZeroFG (off by default). Next: SSE2/XMM translator
+   coverage, HLE implementations, DX11→Vulkan layer.
 3. **Coverage gate** — log every AOT miss boot → menu → gameplay on
    device; expand the harvest until misses are zero.
 4. **Device proof before any claim** — log + HUD screenshot for
