@@ -25,9 +25,10 @@ Adreno 825, 12/256 GB.
 - DirectX 11 by default (DX12 optional toggle).
 - Minimum spec: i3-2100, 6 GB RAM, GTX 650 2 GB, 25 GB storage. Much
   lighter than Shadow of the Tomb Raider.
-- Unknown until census: `ROTTR.exe` size, `.pdata` function count,
-  AVX/YMM usage, import list, `-nolauncher` string, Steam/EOS/Bink DLL
-  set.
+- Census done 2026-12-13 (`docs/CENSUS.md`): 27,582,000 bytes,
+  72,050 `.pdata` functions, 6,433 direct targets outside `.pdata`
+  (78,483 minimum harvest entries), zero AVX/YMM (417,352 XMM),
+  912 imports / 37 DLLs, `-nolauncher` present, no Denuvo.
 
 ## AOT coverage risk
 
@@ -42,8 +43,8 @@ settings confirm it.
 
 ## Steps
 
-1. **Census `ROTTR.exe`** (needs owner): size/sections, `.pdata`
-   function count, AVX/YMM scan, imports, `-nolauncher` string, DLL set.
+1. ~~Census `ROTTR.exe`~~ done — see `docs/CENSUS.md`. APK scaffold
+   (launcher, exe import, native on-device census) + CI in place.
 2. **Estimate from census** — boot timeline only after census.
 3. **AOT core from scratch**: DX11 forced, `-nolauncher`, native ARM64.
 4. **Coverage gate**: log every AOT miss boot → menu → gameplay;

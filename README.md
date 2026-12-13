@@ -3,7 +3,7 @@
 Unofficial native Android port project for the **PC version** of
 *Rise of the Tomb Raider*, built from scratch.
 
-> Status: **planning / census stage.** Nothing boots yet. No FPS claim is
+> Status: **census done, AOT scaffold building.** Nothing boots yet. No FPS claim is
 > made until a device log and HUD screenshot prove it.
 
 ## Direction
@@ -35,9 +35,11 @@ Unofficial native Android port project for the **PC version** of
 
 ## Plan
 
-1. **Census `ROTTR.exe`** — size/sections, `.pdata` function count,
-   AVX/YMM scan, import list, `-nolauncher` string, DLL set.
-   Boot timeline is estimated only after the census.
+1. ~~Census `ROTTR.exe`~~ — **done 2026-12-13** ([`docs/CENSUS.md`](docs/CENSUS.md)):
+   26.3 MiB, 72,050 `.pdata` functions (+6,433 leaf targets outside
+   `.pdata`), **zero AVX/YMM, SSE2 only**, 912 imports / 37 DLLs,
+   `-nolauncher` present, no Denuvo. Harvester: `tools/aot_harvest.py`.
+   The APK imports your exe and re-verifies the census on device.
 2. **AOT core** — harvest all reachable functions ahead of time,
    DX11 forced, launcher skipped, native ARM64 output.
 3. **Coverage gate** — log every AOT miss boot → menu → gameplay on
