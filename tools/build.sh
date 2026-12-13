@@ -11,8 +11,10 @@ GAME=""
 EXTRA_AOT_ARGS=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --lazy)
+    --aot-only)
       MODE="aotonly"; shift ;;
+    --lazy)
+      echo "ERROR: lazy JIT mode removed (AOT-only port)" >&2; exit 2 ;;
     --aot)
       MODE="aot"; GAME=${2:?--aot requires a path to your ROTTR folder, ZIP, or ROTTR.exe}; shift 2 ;;
     --caps|--tso|--limit|--jobs)
