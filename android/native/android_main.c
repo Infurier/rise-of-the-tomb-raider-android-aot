@@ -748,7 +748,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Boot stage (no first Present yet): DXVK info log on, so a stuck
      * Vulkan/device init is visible in the exported log instead of silence.
      * Revisit errors-only once menu/gameplay are device-verified. */
-    setenv("DXVK_LOG_LEVEL", "info", 0);
+    setenv("DXVK_LOG_LEVEL", "warn", 0); /* load-v1: info flushed shader lines during loading */
     {
         const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -770,7 +770,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
          * log: two launches, only the second one's marker survived). */
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
-    fprintf(stderr, "===== launch =====\n[core] core-only-v1 (no ZeroFG, no gfx/perf switches)\n");
+    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 (save cache central, IO fast)\n");
     fflush(stderr);
     /* Boot verbose until first Present (core.c); freeze watchdog stays armed after. */
     {

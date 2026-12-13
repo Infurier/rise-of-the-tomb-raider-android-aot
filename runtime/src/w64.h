@@ -131,6 +131,10 @@ uint16_t *utf8_to_w16_dup(const char *s);
 extern char w64_gamedir[1024];       /* host directory holding resources.gpak */
 extern char w64_userdir[1024];       /* host directory for saves/config (C:\ maps here) */
 void w64_host_path(const char *win, char *out, size_t cap);   /* Windows path -> host path */
+int w64_save_absent(const char *host); /* cached FUSE save listing: 1 = known save name, absent */
+void w64_save_cache_invalidate(void);
+FILE *w64_fopen_host(const char *host, const char *mode); /* fopen with save-probe cache */
+void w64_io_stats(unsigned long long *reads, unsigned long long *read_mb, unsigned long long *dat, unsigned long long *dat_absent);
 
 /* ---- handles ---- */
 enum { H_FREE, H_FILE, H_EVENT, H_MUTEX, H_SEM, H_THREAD, H_FIND, H_MAPPING, H_HEAP, H_MODULE, H_OTHER };

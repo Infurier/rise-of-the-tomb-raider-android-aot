@@ -813,12 +813,30 @@ int w64_load(const char *gamedir)
 static pthread_mutex_t g_io_mu = PTHREAD_MUTEX_INITIALIZER;
 static char g_last_io[1200] = "(none)";
 static uint64_t g_last_io_ns;
+static unsigned long long g_io_reads, g_io_bytes;
 void w64_note_io(const char *op, const char *path, long long n)
 {
-    pthread_mutex_lock(&g_io_mu);
+    /* core-only-v1 took a mutex + 1200-byte snprintf + clock on EVERY
+     * ReadFile -- tiger loading is thousands of reads from several guest
+     * threads, so the freeze diagnostic itself serialized loading. Now
+     * atomic counters only; the path string updates at most 4x/s. */
+    if (op[0] == 'r') {
+        __atomic_add_fetch(&g_io_reads, 1, __ATOMIC_RELAXED);
+        if (n > 0) __atomic_add_fetch(&g_io_bytes, (unsigned long long)n, __ATOMIC_RELAXED);
+    }
+    uint64_t now = w64_now_ns();
+    if (now - __atomic_load_n(&g_last_io_ns, __ATOMIC_RELAXED) < 250000000ull) return;
+    if (pthread_mutex_trylock(&g_io_mu)) return;
     snprintf(g_last_io, sizeof g_last_io, "%s %s (%lld)", op, path ? path : "?", n);
-    g_last_io_ns = w64_now_ns();
+    g_last_io_ns = now;
     pthread_mutex_unlock(&g_io_mu);
+}
+void w64_io_stats(unsigned long long *reads, unsigned long long *read_mb, unsigned long long *dat, unsigned long long *dat_absent)
+{
+    extern void w64_dat_stats(unsigned long long *, unsigned long long *);
+    *reads = __atomic_load_n(&g_io_reads, __ATOMIC_RELAXED);
+    *read_mb = __atomic_load_n(&g_io_bytes, __ATOMIC_RELAXED) >> 20;
+    w64_dat_stats(dat, dat_absent);
 }
 
 static void dump_threads(const char *why, unsigned long presents, uint64_t stalled_s)
@@ -830,8 +848,11 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
     w64_log_error("[freeze] %s: presents=%lu unchanged %llus, %d threads, last IO %llus ago: %s",
                   why, presents, (unsigned long long)stalled_s, g_live_threads,
                   (unsigned long long)(io_ns ? (w64_now_ns() - io_ns) / 1000000000ull : 0), io);
+    /* Snapshot under lock, log after: logging flushes, and g_slot_mu blocks
+     * guest thread attach/detach during legit loading. */
+    static char lines[256][640]; int nl = 0;
     pthread_mutex_lock(&g_slot_mu);
-    for (int i = 0; i < g_nthreads; i++) {
+    for (int i = 0; i < g_nthreads && nl < 256; i++) {
         treg_t *t = &g_threads[i];
         CPU *c = t->c;
         if (!c) continue;
@@ -846,10 +867,11 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
             }
         }
         buf[o] = 0;
-        w64_log_error("[freeze] tid %#llx rip %#llx in %s |%s", (unsigned long long)t->tid, (unsigned long long)c->rip,
+        snprintf(lines[nl++], 640, "[freeze] tid %#llx rip %#llx in %s |%s", (unsigned long long)t->tid, (unsigned long long)c->rip,
                 t->slot >= 0 ? (g_slots[t->slot].name ? g_slots[t->slot].name : "?") : "-", buf);
     }
     pthread_mutex_unlock(&g_slot_mu);
+    for (int i = 0; i < nl; i++) w64_log_error("%s", lines[i]);
 }
 
 /* Boot + freeze watchdog. The old one exited at first Present, so the
@@ -864,11 +886,17 @@ static void *watchdog(void *arg)
     if (!threshold_s) threshold_s = 5;
     unsigned long last = 0;
     uint64_t since = w64_now_ns(), last_dump = 0;
-    int stalled = 0;
+    int stalled = 0; uint64_t t0 = w64_now_ns(), last_load = 0;
     for (;;) {
         sleep(1);
         unsigned long now_p = hp_present_count ? hp_present_count() : 0;
         uint64_t now = w64_now_ns();
+        if (now - last_load >= 10ull * 1000000000ull) { /* sparse loading timeline */
+            last_load = now;
+            unsigned long long rd, mb, dat, ab; w64_io_stats(&rd, &mb, &dat, &ab);
+            w64_log_error("[load] load-v1 t=+%llus presents=%lu reads=%llu read=%lluMB save-lookups=%llu absent=%llu",
+                (unsigned long long)((now - t0) / 1000000000ull), now_p, rd, mb, dat, ab);
+        }
         if (now_p != last) {
             if (stalled) w64_log_error("[freeze] recovered: presents %lu -> %lu", last, now_p);
             last = now_p; since = now; stalled = 0; last_dump = 0;

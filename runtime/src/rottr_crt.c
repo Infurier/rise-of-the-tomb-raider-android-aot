@@ -259,7 +259,7 @@ static void wfsopen_(CPU *c)
     for (int i = 0; mu[i] && mu[i] != ',' && j < 14; i++)
         if (!strchr("tSRcne", mu[i])) hm[j++] = mu[i];   /* strip MS-only mode flags */
     hm[j] = 0;
-    FILE *f = fopen(p, hm[0] ? hm : "rb");              /* shflag (A(2)) ignored: no share locks */
+    FILE *f = w64_fopen_host(p, hm[0] ? hm : "rb");              /* shflag (A(2)) ignored: no share locks */
     free(u); free(mu);
     RET((uint64_t)(uintptr_t)f);
 }

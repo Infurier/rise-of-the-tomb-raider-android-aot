@@ -52,6 +52,90 @@ static int ieq_prefix(const char *s, const char *p)
     return 1;
 }
 
+
+/* ---- Android/media (FUSE) save listing cache, CENTRAL ----
+ * 2026-12-14 slow loading: core-only-v1 finally routed saves to
+ * Android/media, but the old SOTTR listing cache only ran inside MSVCP
+ * _Fiopen AFTER w64_host_path(). ci_resolve() had already lstat()ed every
+ * path component and opendir()ed the FUSE save dir for each missing
+ * saveN.dat probe; CreateFile/GetFileAttributes/CRT fopen had no cache at
+ * all, only saveN/profile were covered, and save_listing_invalidate() was
+ * a no-op. Now: known ROTTR save names under W64_SAVEDIR resolve from one
+ * cached listing per directory (SteamID subfolders included), absent
+ * probes fail in memory, present names get their real case, refresh 30 s
+ * or on any write/create/delete through these paths. */
+static unsigned long long g_dat_probes, g_dat_absent;
+static int is_save_name(const char *b)
+{
+    static const char *const names[] = { "profile.dat", "lastauto.dat", "lastcamp.dat",
+        "lastbackup.dat", "replay.dat", "colddarkness.dat", "croftmanor.dat" };
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (!strcasecmp(b, names[i])) return 1;
+    if (strncasecmp(b, "save", 4) || !isdigit((unsigned char)b[4])) return 0;
+    const char *q = b + 4; while (isdigit((unsigned char)*q)) q++;
+    return !strcasecmp(q, ".dat");
+}
+typedef struct { char dir[1024]; char names[512][64]; int n; int64_t stamp_ms; } savelist_t;
+static savelist_t g_savelists[8];
+static pthread_mutex_t g_savelist_mu = PTHREAD_MUTEX_INITIALIZER;
+void w64_save_cache_invalidate(void)
+{
+    pthread_mutex_lock(&g_savelist_mu);
+    for (int i = 0; i < 8; i++) g_savelists[i].stamp_ms = 0;
+    pthread_mutex_unlock(&g_savelist_mu);
+}
+/* 1 = save file present (basename rewritten to real case), 0 = absent,
+ * -1 = not a known save under W64_SAVEDIR. */
+static int save_lookup(char *path)
+{
+    const char *sd = getenv("W64_SAVEDIR");
+    if (!sd || !*sd) return -1;
+    size_t sl = strlen(sd);
+    if (strncmp(path, sd, sl) || (path[sl] != '/' && path[sl])) return -1;
+    char *b = strrchr(path, '/'); if (!b) return -1; b++;
+    if (!is_save_name(b)) return -1;
+    char dir[1024]; size_t dl = (size_t)(b - path - 1);
+    if (dl >= sizeof dir) return -1;
+    memcpy(dir, path, dl); dir[dl] = 0;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    pthread_mutex_lock(&g_savelist_mu);
+    savelist_t *L = NULL;
+    for (int i = 0; i < 8; i++) if (!strcmp(g_savelists[i].dir, dir)) { L = &g_savelists[i]; break; }
+    if (!L) for (int i = 0; i < 8; i++) if (!g_savelists[i].dir[0]) { L = &g_savelists[i]; snprintf(L->dir, sizeof L->dir, "%s", dir); break; }
+    if (!L) { pthread_mutex_unlock(&g_savelist_mu); return -1; }
+    if (!L->stamp_ms || now - L->stamp_ms > 30000) {
+        L->n = 0; L->stamp_ms = now;
+        DIR *dp = opendir(dir);
+        if (dp) { struct dirent *e;
+            while ((e = readdir(dp)) && L->n < 512) snprintf(L->names[L->n++], 64, "%s", e->d_name);
+            closedir(dp);
+        }
+        w64_log_error("[load] save listing cached %s: %d entries", dir, L->n);
+    }
+    int present = 0;
+    for (int i = 0; i < L->n; i++)
+        if (!strcasecmp(L->names[i], b)) { snprintf(b, 64, "%s", L->names[i]); present = 1; break; }
+    pthread_mutex_unlock(&g_savelist_mu);
+    __atomic_add_fetch(&g_dat_probes, 1, __ATOMIC_RELAXED);
+    if (!present) __atomic_add_fetch(&g_dat_absent, 1, __ATOMIC_RELAXED);
+    return present;
+}
+int w64_save_absent(const char *host)
+{
+    char tmp[1400]; snprintf(tmp, sizeof tmp, "%s", host);
+    return save_lookup(tmp) == 0;
+}
+FILE *w64_fopen_host(const char *host, const char *mode)
+{
+    if (mode[0] == 'r' && !strchr(mode, '+') && w64_save_absent(host)) { errno = ENOENT; return NULL; }
+    FILE *f = fopen(host, mode);
+    if (f && mode[0] != 'r') w64_save_cache_invalidate();
+    return f;
+}
+void w64_dat_stats(unsigned long long *d, unsigned long long *a)
+{ *d = __atomic_load_n(&g_dat_probes, __ATOMIC_RELAXED); *a = __atomic_load_n(&g_dat_absent, __ATOMIC_RELAXED); }
+
 /* resolve each component case-insensitively when the exact path does not exist */
 static void ci_resolve(char *p)
 {
@@ -127,6 +211,7 @@ void w64_host_path(const char *win, char *out, size_t cap)
         *w++ = *r++;
     }
     *w = 0;
+    if (save_lookup(tmp) >= 0) { snprintf(out, cap, "%s", tmp); return; } /* FUSE saves: no ci walk */
     ci_resolve(tmp);
     /* Overlay check: any file previously written under C:\Game\... lives in <userdir>/game_overlay/ */
     if (w64_userdir[0] && w64_gamedir[0]) {
@@ -261,6 +346,7 @@ static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint
         fobj_t *o = calloc(1, sizeof *o); o->fd = fd;
         return w64_handle_new(H_FILE, o);
     }
+    if ((disp == 3 || disp == 5) && w64_save_absent(path)) { w64_set_last_error(ERROR_FILE_NOT_FOUND); return INVALID_HANDLE; }
     struct stat st;
     int exists = stat(path, &st) == 0;
     if (exists && S_ISDIR(st.st_mode)) {
@@ -306,6 +392,7 @@ static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint
     int fd = open(path, of | O_CLOEXEC, 0666);
     if (fd < 0 && (of & O_ACCMODE) == O_RDWR && errno == EACCES) fd = open(path, (of & ~O_ACCMODE) | O_RDONLY | O_CLOEXEC, 0666);
     if (fd < 0) { w64_set_last_error(errno_to_win(errno)); return INVALID_HANDLE; }
+    if (wr) w64_save_cache_invalidate();
     fobj_t *o = calloc(1, sizeof *o); o->fd = fd; snprintf(o->path, sizeof o->path, "%s", path);
     w64_set_last_error(exists && (disp == 2 || disp == 4) ? ERROR_ALREADY_EXISTS : 0);
     if (w64_trace) w64_log("[file] open %s -> fd %d", path, fd);
@@ -324,7 +411,11 @@ static void CreateFileW_(CPU *c)
     static int ftrace = -1;
     if (ftrace < 0) ftrace = getenv("W64_FILES") != NULL;
     if (ftrace) w64_log("[file] CreateFileW %s acc %#x disp %u -> %#llx", u, AU(1), AU(4), (unsigned long long)h);
-    else if (strstr(u, ".dat")) w64_log_error("[file] CreateFileW %s -> %s acc %#x disp %u h=%#llx err=%u", u, p, AU(1), AU(4), (unsigned long long)h, w64_get_last_error());
+    else if (strstr(u, ".dat")) { /* capped: core-only-v1 logged EVERY .dat with fflush+logcat */
+        static unsigned dn; unsigned k = __atomic_add_fetch(&dn, 1, __ATOMIC_RELAXED);
+        if (k <= 12 || k == 100 || k == 1000 || k == 10000 || k == 100000)
+            w64_log_error("[file] .dat #%u CreateFileW %s -> %s disp %u h=%#llx err=%u", k, u, p, AU(4), (unsigned long long)h, w64_get_last_error());
+    }
     else if (h == INVALID_HANDLE && w64_trace) w64_log("[file] CreateFileW %s (%s) failed %u", u, p, w64_get_last_error());
     free(u);
     RET(h);
@@ -597,6 +688,7 @@ static void FlushViewOfFile_(CPU *c) { RET(1); }
 /* ------------------------------------------------------------------ attributes, dirs */
 static int fill_attr_data(const char *p, uint8_t *b)
 {
+    if (w64_save_absent(p)) { errno = ENOENT; return 0; }
     struct stat st;
     if (stat(p, &st)) return 0;
     uint32_t a = attrs_of(&st, p);
@@ -614,6 +706,7 @@ static void GetFileAttributesW_(CPU *c)
 {
     char p[1024]; struct stat st;
     host_path_w(AW(0), p, sizeof p);
+    if (w64_save_absent(p)) { w64_set_last_error(ERROR_FILE_NOT_FOUND); RET(0xFFFFFFFFu); }
     if (stat(p, &st)) { w64_set_last_error(errno_to_win(errno)); RET(0xFFFFFFFFu); }
     RET(attrs_of(&st, p));
 }
@@ -621,6 +714,7 @@ static void GetFileAttributesA_(CPU *c)
 {
     char p[1024]; struct stat st;
     w64_host_path(AS(0), p, sizeof p);
+    if (w64_save_absent(p)) { w64_set_last_error(ERROR_FILE_NOT_FOUND); RET(0xFFFFFFFFu); }
     if (stat(p, &st)) { w64_set_last_error(errno_to_win(errno)); RET(0xFFFFFFFFu); }
     RET(attrs_of(&st, p));
 }

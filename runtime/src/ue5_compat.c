@@ -1647,50 +1647,9 @@ static void fiopen_log(const char *win, const char *host, const char *m, FILE *f
     if (fp) w64_log("[fiopen] '%s' -> '%s' mode=%s ok", win, host, m);
     else w64_log("[fiopen] '%s' -> '%s' mode=%s FAILED errno=%d (%s)", win, host, m, en, strerror(en));
 }
-/* Save-slot probing (save1..206.dat, repeated every frame at the profile
- * dialog) now resolves into Android/media (FUSE): each fopen there costs
- * ~ms, collapsing FPS to single digits. Cache the save directory listing;
- * a read probe for a name absent from the listing fails ENOENT in-memory.
- * Listing refreshes every 30 s and after any write-mode open. */
-static int save_probe_absent(const char *host, const char *m)
-{
-    if (m[0] != 'r' || m[1] == '+') return 0;
-    const char *b = strrchr(host, '/'); if (!b) return 0; b++;
-    int is_save = !strncmp(b, "save", 4) && isdigit((unsigned char)b[4]);
-    int is_profile = !strcmp(b, "profile.dat");
-    if (!is_save && !is_profile) return 0;
-    static char dir[1200]; static char names[512][64]; static int nnames = -1;
-    static struct timespec stamp;
-    char d[1200]; size_t dl = (size_t)(b - host - 1);
-    if (dl >= sizeof d) return 0;
-    memcpy(d, host, dl); d[dl] = 0;
-    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
-    long age_ms = (now.tv_sec - stamp.tv_sec) * 1000 + (now.tv_nsec - stamp.tv_nsec) / 1000000;
-    if (nnames < 0 || strcmp(dir, d) || age_ms > 30000) {
-        snprintf(dir, sizeof dir, "%s", d); nnames = 0; stamp = now;
-        DIR *dp = opendir(d);
-        if (dp) { struct dirent *e;
-            while ((e = readdir(dp)) && nnames < 512)
-                snprintf(names[nnames++], 64, "%s", e->d_name);
-            closedir(dp);
-        }
-        w64_log("[fiopen] save dir listing %s: %d entries", d, nnames);
-        for (int i = 0; i < nnames; i++)
-            if (strstr(names[i], ".dat"))
-                w64_log("[fiopen]   %s", names[i]);
-    }
-    for (int i = 0; i < nnames; i++)
-        if (!strcmp(names[i], b)) return 0;
-    return 1;
-}
-static void save_listing_invalidate(void) { /* next probe re-lists */ }
-static FILE *fiopen_host(const char *host, const char *m)
-{
-    if (save_probe_absent(host, m)) { errno = ENOENT; return NULL; }
-    FILE *fp = fopen(host, m);
-    if (fp && m[0] != 'r') save_listing_invalidate();
-    return fp;
-}
+/* Save probing: central FUSE listing cache in k32_file.c (runs inside
+ * w64_host_path too; the old local cache ran after the ci_resolve walk). */
+static FILE *fiopen_host(const char *host, const char *m) { return w64_fopen_host(host, m); }
 static void msvcp_fiopen_a_(CPU *c)
 {
     const char *p = AS(0);
@@ -2029,7 +1988,7 @@ static void u_fopen_(CPU *c)
     char hm[16]; int j = 0;
     for (int i = 0; mode[i] && j < 14; i++) if (mode[i] != 't' && mode[i] != 'S' && mode[i] != 'R') hm[j++] = mode[i];
     hm[j] = 0;
-    RET((uint64_t)(uintptr_t)fopen(p, hm[0] ? hm : "rb"));
+    RET((uint64_t)(uintptr_t)w64_fopen_host(p, hm[0] ? hm : "rb"));
 }
 static void u_wfopen_(CPU *c)
 {
@@ -2039,7 +1998,7 @@ static void u_wfopen_(CPU *c)
     char hm[16]; int j = 0;
     for (int i = 0; mode[i] && j < 14; i++) if (mode[i] != 't' && mode[i] != 'S' && mode[i] != 'R') hm[j++] = mode[i];
     hm[j] = 0;
-    FILE *f = fopen(p, hm[0] ? hm : "rb");
+    FILE *f = w64_fopen_host(p, hm[0] ? hm : "rb");
     free(fn); free(mode);
     RET((uint64_t)(uintptr_t)f);
 }

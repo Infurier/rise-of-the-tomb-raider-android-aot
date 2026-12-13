@@ -440,7 +440,7 @@ static void ucrt_fopen_s_(CPU *c)
     char hm[16]; int j = 0;
     for (int i = 0; mode[i] && j < 14; i++) if (mode[i] != 't' && mode[i] != 'S' && mode[i] != 'R') hm[j++] = mode[i];
     hm[j] = 0;
-    FILE *f = fopen(p, hm[0] ? hm : "rb");
+    FILE *f = w64_fopen_host(p, hm[0] ? hm : "rb");
     wr64(out, (uint64_t)(uintptr_t)f);
     RET(f ? 0 : (uint32_t)errno);
 }
