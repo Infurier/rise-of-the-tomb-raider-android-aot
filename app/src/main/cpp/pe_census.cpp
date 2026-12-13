@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "aot/aot_core.h"
 #define TAG "ROTTR_AOT"
 static uint16_t u16(const std::vector<uint8_t>& d, size_t o) {
     return o + 2 <= d.size() ? d[o] | (d[o+1] << 8) : 0;
@@ -66,6 +67,29 @@ Java_com_rottr_aot_MainActivity_nativeCensus(JNIEnv* env, jobject, jstring jpath
                     nolauncher ? "present" : "MISSING",
                     denuvo ? "FOUND - wrong build" : "none", secs.c_str());
                 out = buf;
+                // AOT core: harvest floor + HLE routing over the
+                // real import table (912 imports / 37 DLLs expected).
+                rottr::aot::PeImage img; std::string perr;
+                if (rottr::aot::parse_pe(d, img, perr)) {
+                    auto hv = rottr::aot::harvest(d, img);
+                    size_t imports = 0, unrouted = 0;
+                    for (auto& dll : img.imports) {
+                        imports += dll.functions;
+                        if (rottr::aot::hle_route(dll.name) ==
+                            rottr::aot::HleRoute::kUnknown) ++unrouted;
+                    }
+                    char extra[512];
+                    snprintf(extra, sizeof extra,
+                        "\nAOT harvest floor: %zu pdata + %zu leaf "
+                        "targets = %zu entries (byte-scan; decoder "
+                        "pass pending)\nimports %zu in %zu DLLs, "
+                        "unrouted DLLs %zu\nDX11 forced, DX12 never "
+                        "bound. No JIT.",
+                        hv.pdata_functions, hv.targets_outside_pdata,
+                        hv.minimum_entries, imports, img.imports.size(),
+                        unrouted);
+                    out += extra;
+                }
             }
         }
     }

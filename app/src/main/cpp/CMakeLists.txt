@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 project(rottr_aot CXX)
-add_library(rottr_aot SHARED pe_census.cpp)
+add_library(rottr_aot SHARED pe_census.cpp aot/aot_core.cpp)
 target_compile_features(rottr_aot PRIVATE cxx_std_17)
 target_compile_options(rottr_aot PRIVATE -O2 -Wall -Wextra)
 find_library(log-lib log)

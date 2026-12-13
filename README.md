@@ -3,7 +3,7 @@
 Unofficial native Android port project for the **PC version** of
 *Rise of the Tomb Raider*, built from scratch.
 
-> Status: **census done, AOT scaffold building.** Nothing boots yet. No FPS claim is
+> Status: **census done, AOT core landed (PE parser, harvest floor, HLE routing, DX11 hook point).** Nothing boots yet. No FPS claim is
 > made until a device log and HUD screenshot prove it.
 
 ## Direction
@@ -40,8 +40,11 @@ Unofficial native Android port project for the **PC version** of
    `.pdata`), **zero AVX/YMM, SSE2 only**, 912 imports / 37 DLLs,
    `-nolauncher` present, no Denuvo. Harvester: `tools/aot_harvest.py`.
    The APK imports your exe and re-verifies the census on device.
-2. **AOT core** — harvest all reachable functions ahead of time,
-   DX11 forced, launcher skipped, native ARM64 output.
+2. **AOT core** — in progress ([`docs/AOT_CORE.md`](docs/AOT_CORE.md)):
+   PE parser + harvest floor (77,643 entries byte-scan; census floor
+   78,483) + HLE routing for all 912 imports / 37 DLLs + DX11 hook
+   point landed and host-tested in CI. Next: decoder harvest pass,
+   x86-64→ARM64 translator, HLE implementations, DX11→Vulkan layer.
 3. **Coverage gate** — log every AOT miss boot → menu → gameplay on
    device; expand the harvest until misses are zero.
 4. **Device proof before any claim** — log + HUD screenshot for
