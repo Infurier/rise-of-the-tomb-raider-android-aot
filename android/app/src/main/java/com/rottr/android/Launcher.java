@@ -315,7 +315,7 @@ public class Launcher extends Activity {
         boolean hasAot = RottrActivity.hasBundledAot(this);
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(hasAot ? ", ARM64 AOT-only rottrjit-v5" : (BuildConfig.LAZY_JIT ? ", AOT-only rottrjit-v5" : ", AOT")).append(")\n");
+          .append(hasAot ? ", ARM64 AOT-only rottrjit-v6" : (BuildConfig.LAZY_JIT ? ", AOT-only rottrjit-v6" : ", AOT")).append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
@@ -328,7 +328,7 @@ public class Launcher extends Activity {
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
           .append(" touch=").append(p.getString(PREF_TOUCH, "auto"))
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
-          .append(" core=core-only-v1 load=load-v1\n");
+          .append(" core=core-only-v1 load=load-v1 hang=hang-v1\n");
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");

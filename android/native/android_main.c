@@ -770,7 +770,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
          * log: two launches, only the second one's marker survived). */
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
-    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 (save cache central, IO fast)\n");
+    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 hang-v1 (sync recheck+diag, full harvest)\n");
     fflush(stderr);
     /* Boot verbose until first Present (core.c); freeze watchdog stays armed after. */
     {
@@ -858,7 +858,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
     w64_log("[diag] GPU: %s", rottrGetDetectedGpu());
     w64_log("[diag] %s", rottrGetVulkanDriverSummary());
-    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | AOT cache: rottrjit-v5", g_sw, g_sh, preset, fps_cap);
+    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | AOT cache: rottrjit-v6", g_sw, g_sh, preset, fps_cap);
     w64_log("[diag] Game: %s | User: %s | Saves: %s", w64_gamedir, w64_userdir,
             getenv("W64_SAVEDIR") ? getenv("W64_SAVEDIR") : "(default)");
     {
@@ -866,7 +866,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         snprintf(diagp, sizeof diagp, "%s/last_diag.txt", w64_userdir);
         FILE *df = fopen(diagp, "w");
         if (df) {
-            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | AOT cache: rottrjit-v5\n",
+            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | AOT cache: rottrjit-v6\n",
                     rottrGetDetectedGpu(), rottrGetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap);
             fclose(df);
         }

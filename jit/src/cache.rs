@@ -14,11 +14,15 @@ use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub const CACHE_MAGIC: &[u8; 8] = b"ROTTRJT5";
+pub const CACHE_MAGIC: &[u8; 8] = b"ROTTRJT6";
+// v6: complete harvest (CHAININFO fragments, exports/TLS/relocations/
+// load config, EH destructor+SEH, setjmp resumes, padding boundaries,
+// jump tables without cmp undercount); target set changed, so old caches
+// must not be reused as if they were the full AOT set.
 // v5: logical-function (primary + chained fragments) decode bounds;
 // v4 fragment-bounded compilations AOT-miss on cross-fragment branches
 // and must never load (device log 2026-12-13 22:31, miss 0x1403c6bf7).
-pub const CACHE_VERSION: u32 = 5;
+pub const CACHE_VERSION: u32 = 6;
 pub const RECORD_MAGIC: u32 = 0x5245_4331; // "REC1"
 
 pub const FLAG_EH: u32 = 4;

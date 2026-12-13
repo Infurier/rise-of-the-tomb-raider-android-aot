@@ -872,6 +872,7 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
     }
     pthread_mutex_unlock(&g_slot_mu);
     for (int i = 0; i < nl; i++) w64_log_error("%s", lines[i]);
+    w64_sync_dump();
 }
 
 /* Boot + freeze watchdog. The old one exited at first Present, so the

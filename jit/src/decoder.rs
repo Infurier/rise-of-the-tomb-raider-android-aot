@@ -39,6 +39,22 @@ pub struct MappedPe {
     pub rw_ranges: Vec<(u64, u64)>,
     pub code_lo: u64,
     pub code_hi: u64,
+    /// Every executable section `[lo, hi)` (not just `.text`): `code_lo..code_hi`
+    /// is only their span, and a non-executable section between two code
+    /// sections must not count as code or be skipped by the pointer scan.
+    pub exec_ranges: Vec<(u64, u64)>,
+    /// Structured PE entry targets (see `parse_structured_targets`): exports,
+    /// TLS callbacks, DIR64 base-relocation code pointers (exact slots, so
+    /// unaligned and in-`.text` imm64 pointers are covered without raw-scan
+    /// false positives), and load-config guard/SEH/EH-continuation tables.
+    pub structured_targets: Vec<u64>,
+    /// IAT slots (absolute VAs) of setjmp-family imports, plus `jmp [slot]`
+    /// thunks to them. A longjmp resumes at the exact return address of the
+    /// setjmp call (runtime `w64_jit_longjmp` -> `w64_jit_call_raw`), so those
+    /// mid-function resume addresses need their own compiled entries
+    /// (ROTTR: 7 `call __intrinsic_setjmp` sites, none previously harvested).
+    pub resume_slots: Vec<u64>,
+    pub resume_thunks: Vec<u64>,
     /// AddressOfEntryPoint (absolute VA), 0 if absent. Harvested explicitly:
     /// the entry stub may sit just past a `.pdata` range (ROTTR entry
     /// 0x140cc7170 follows the 0x140cc7004..0x140cc7170 CRT function).
@@ -56,18 +72,24 @@ fn rd_i32(slice: &[u8], rva: i32) -> Option<i32> {
     rd_u32(slice, rva as u32).map(|v| v as i32)
 }
 
-/// Parse EH dispatch targets from unwind info (mirrors runtime eh64.c):
-/// language handler RVA + C++ catch funclets. FH3: handler data is a
-/// FuncInfo RVA (magic 0x1993052x), try-map entries point at handler
-/// arrays whose entries carry the catch funclet RVA. FH4: compressed
-/// header/try-map (handler + continuation RVAs). SEH scope tables and
-/// GS handler data are not dispatched by eh64 and fail FH3/FH4
-/// validation here, so they contribute only the handler RVA itself.
+/// Parse EH dispatch targets from unwind info (mirrors runtime eh64.c, plus
+/// the classes eh64 does not dispatch today so AOT stays complete if it
+/// learns to): language handler RVA, C++ catch funclets, FH3/FH4
+/// destructor (unwind-map) funclets, FH4 continuations in both RVA and
+/// function-offset form, and inline SEH scope-table filter/jump targets.
+/// UNW_FLAG_UHANDLER-only ranges count too (ROTTR: 115 of them, 113 with
+/// FH3 FuncInfo whose destructor funclets were previously unharvested;
+/// 447 of 513 FH3 destructor funclets and 18 of 26 SEH scope targets were
+/// missing from the old harvest). GS handler data (cookie offset + flags,
+/// not an RVA) fails every validation below and contributes only the
+/// handler itself; GS+EH/GS+SEH wrappers carry real FuncInfo/scope data
+/// in the same place and parse normally.
 fn parse_eh_targets(
     slice: &[u8],
     base: u64,
     code_lo: u64,
     code_hi: u64,
+    ranges: &[(u64, u64)],
     unwind_rvas: &[u32],
 ) -> Vec<u64> {
     let in_code = |rva: i64| -> Option<u64> {
@@ -90,19 +112,62 @@ fn parse_eh_targets(
         *p = p.wrapping_add(4);
         Some(v)
     }
-    for &unw in unwind_rvas {
+    for (i, &unw) in unwind_rvas.iter().enumerate() {
+        let Some(&(beg, end)) = ranges.get(i) else { continue };
+        let (beg_rva, end_rva) = ((beg - base) as u32, (end - base) as u32);
         let Some(&ver_flags) = slice.get(unw as usize) else { continue };
         let flags = (ver_flags >> 3) & 0x1f;
-        if flags & 0x01 == 0 { continue; } // no UNW_FLAG_EHANDLER
+        if flags & 0x03 == 0 { continue; } // neither EHANDLER nor UHANDLER
         let Some(&ncodes) = slice.get(unw as usize + 2) else { continue };
         let hd = unw + 4 + (((ncodes as u32 + 1) & !1) * 2);
         let Some(handler) = rd_u32(slice, hd) else { continue };
         if let Some(va) = in_code(handler as i64) { out.insert(va); }
         let Some(lsda) = rd_u32(slice, hd + 4) else { continue };
         if lsda == 0 { continue; }
+        // Inline SEH scope table (__C_specific_handler / GS+SEH): the word
+        // after the handler is a count, then {begin,end,filter,jump} RVA
+        // entries inside this unwind range. Filter 0/1 is a constant, not
+        // code. Strict in-range validation keeps GS cookie data out.
+        if (1..=64).contains(&lsda)
+            && (0..lsda).all(|k| {
+                let e = hd + 8 + 16 * k;
+                match (rd_u32(slice, e), rd_u32(slice, e + 4)) {
+                    (Some(b), Some(en)) => b >= beg_rva && b <= en && en <= end_rva,
+                    _ => false,
+                }
+            })
+        {
+            for k in 0..lsda {
+                let e = hd + 8 + 16 * k;
+                for off in [8u32, 12] {
+                    if let Some(t) = rd_u32(slice, e + off) {
+                        if let Some(va) = in_code(t as i64) { out.insert(va); }
+                    }
+                }
+            }
+            continue;
+        }
+        // FuncInfo lives in .rdata; a small word here is GS cookie data.
+        if lsda < 0x1000 || lsda as usize >= slice.len()
+            || (base + (lsda as u64) >= code_lo && base + (lsda as u64) < code_hi)
+        {
+            continue;
+        }
         // FH3 FuncInfo?
         if let Some(magic) = rd_u32(slice, lsda) {
             if magic & !0xfu32 == 0x1993_0520 {
+                // Destructor funclets: unwind map {to_state, action} pairs.
+                if let (Some(max_state), Some(umap)) =
+                    (rd_i32(slice, lsda as i32 + 4), rd_i32(slice, lsda as i32 + 8))
+                {
+                    if (0..=4096).contains(&max_state) && umap > 0 {
+                        for k in 0..max_state {
+                            if let Some(a) = rd_i32(slice, umap + 8 * k + 4) {
+                                if let Some(va) = in_code(a as i64) { out.insert(va); }
+                            }
+                        }
+                    }
+                }
                 let (Some(n_try), Some(try_map)) =
                     (rd_i32(slice, lsda as i32 + 12), rd_i32(slice, lsda as i32 + 16))
                 else { continue };
@@ -121,21 +186,52 @@ fn parse_eh_targets(
                 continue;
             }
         }
-        // FH4 compressed (validate strictly; GS/SEH data must not parse).
+        // FH4 compressed (validate strictly; GS data must not parse).
+        // Separated code segments (hdr & 2) still carry the unwind/try
+        // maps before the IP map, so harvest those instead of bailing.
         let mut p = lsda;
         let Some(&hdr) = slice.get(p as usize) else { continue };
         p += 1;
-        if hdr & 0x80 != 0 || hdr & 0x02 != 0 { continue; }
+        if hdr & 0x80 != 0 { continue; }
         let mut ok = true;
         if hdr & 0x04 != 0 { ok &= fh4_u(slice, &mut p).is_some(); }
-        if hdr & 0x08 != 0 { ok &= fh4_i(slice, &mut p).is_some(); }
+        let mut umap = 0i32;
+        if hdr & 0x08 != 0 {
+            match fh4_i(slice, &mut p) { Some(v) => umap = v, None => ok = false }
+        }
         let mut trymap = 0i32;
         if hdr & 0x10 != 0 {
             match fh4_i(slice, &mut p) { Some(v) => trymap = v, None => ok = false }
         }
-        let ipmap = fh4_i(slice, &mut p);
-        if !ok || trymap <= 0 || ipmap.is_none() { continue; }
-        if rd_u32(slice, trymap as u32).is_none() { continue; }
+        if !ok || (umap <= 0 && trymap <= 0) { continue; }
+        // Destructor funclets: compressed count, then entries of
+        // (type|next<<2, [action RVA, [object offset]]); type 0 = none,
+        // 1/2 = dtor with object/pointer offset, 3 = direct funclet.
+        if umap > 0 && rd_u32(slice, umap as u32).is_some() {
+            let mut q = umap as u32;
+            if let Some(n) = fh4_u(slice, &mut q) {
+                if n <= 4096 {
+                    for _ in 0..n {
+                        let Some(tn) = fh4_u(slice, &mut q) else { break };
+                        match tn & 3 {
+                            1 | 2 => {
+                                if let Some(a) = fh4_i(slice, &mut q) {
+                                    if let Some(va) = in_code(a as i64) { out.insert(va); }
+                                }
+                                let _ = fh4_u(slice, &mut q);
+                            }
+                            3 => {
+                                if let Some(a) = fh4_i(slice, &mut q) {
+                                    if let Some(va) = in_code(a as i64) { out.insert(va); }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        if trymap <= 0 || rd_u32(slice, trymap as u32).is_none() { continue; }
         let mut q = trymap as u32;
         let Some(ntry) = fh4_u(slice, &mut q) else { continue };
         if ntry > 4096 { continue; }
@@ -163,11 +259,124 @@ fn parse_eh_targets(
                         fh4_u(slice, &mut r).map(|v| v as i32)
                     };
                     if let Some(c) = cont {
-                        // cont_rva form is an RVA; offset form is relative
-                        // to the catching function (unknown here) and is
-                        // only harvested when it also lands in code as RVA.
-                        if h & 8 != 0 {
-                            if let Some(va) = in_code(c as i64) { out.insert(va); }
+                        // RVA form, or offset from this unwind range's
+                        // begin (exactly how eh64 resumes: fn + cont).
+                        let rva = if h & 8 != 0 { c as i64 } else { beg_rva as i64 + c as i64 };
+                        if let Some(va) = in_code(rva) { out.insert(va); }
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Structured PE entry targets from the data directories, for the exe and
+/// every guest DLL alike: export address table (leaf exports have no
+/// `.pdata` and no pointer reference, only an RVA here), TLS callbacks,
+/// DIR64 base-relocation code pointers, and load-config tables (CFG
+/// address-taken functions, longjmp targets, EH continuations, SEH
+/// handlers, guard check/dispatch routines). Delay imports name no guest
+/// code (their IAT is HLE; the guest delay-load helper is reached by
+/// direct call), and CRT `.CRT$X*` initializers are merged into `.rdata`
+/// pointer arrays in a linked image, so both are covered by the closure
+/// and pointer scans. Every candidate is re-validated by the caller.
+fn parse_structured_targets(
+    slice: &[u8],
+    base: u64,
+    code_lo: u64,
+    code_hi: u64,
+    dirs: &[(u32, u32)],
+) -> Vec<u64> {
+    let mut out: BTreeSet<u64> = BTreeSet::new();
+    let in_code = |va: u64| va >= code_lo && va < code_hi;
+    let rd64 = |rva: u32| -> Option<u64> {
+        slice.get(rva as usize..rva as usize + 8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+    };
+    let dir = |i: usize| dirs.get(i).copied().unwrap_or((0, 0));
+    // Exports (skip forwarder strings inside the export directory).
+    let (exp, exp_sz) = dir(0);
+    if exp > 0 {
+        if let (Some(nfun), Some(funcs)) = (rd_u32(slice, exp + 20), rd_u32(slice, exp + 28)) {
+            for i in 0..nfun.min(1_000_000) {
+                if let Some(rva) = rd_u32(slice, funcs + 4 * i) {
+                    let va = base + rva as u64;
+                    if rva > 0 && !(exp..exp + exp_sz).contains(&rva) && in_code(va) {
+                        out.insert(va);
+                    }
+                }
+            }
+        }
+    }
+    // TLS callbacks: null-terminated VA array.
+    let (tls, _) = dir(9);
+    if tls > 0 {
+        if let Some(cb) = rd64(tls + 24) {
+            if cb >= base {
+                for i in 0..256u32 {
+                    match rd64((cb - base) as u32 + 8 * i) {
+                        Some(v) if v != 0 => { if in_code(v) { out.insert(v); } }
+                        _ => break,
+                    }
+                }
+            }
+        }
+    }
+    // Base relocations: DIR64 slots are the exact absolute pointers of the
+    // image, including unaligned slots and imm64s inside code that the
+    // aligned non-code pointer scan cannot see.
+    let (rel, rel_sz) = dir(5);
+    let mut o = rel;
+    while rel > 0 && o + 8 <= rel + rel_sz {
+        let (Some(page), Some(bsz)) = (rd_u32(slice, o), rd_u32(slice, o + 4)) else { break };
+        if bsz < 8 { break; }
+        for k in 0..(bsz - 8) / 2 {
+            let e = (o + 8 + 2 * k) as usize;
+            let Some(b) = slice.get(e..e + 2) else { break };
+            let v = u16::from_le_bytes(b.try_into().unwrap());
+            if v >> 12 == 10 {
+                if let Some(t) = rd64(page + (v & 0xfff) as u32) {
+                    if in_code(t) { out.insert(t); }
+                }
+            }
+        }
+        o += bsz;
+    }
+    // Load config (PE32+ offsets; each field only when the directory is
+    // large enough to carry it).
+    let (lc, lc_sz) = dir(10);
+    if lc > 0 {
+        let field = |off: u32| -> Option<u64> {
+            if off + 8 <= lc_sz { rd64(lc + off) } else { None }
+        };
+        // Function-pointer slots: the field points at a slot holding code.
+        for off in [0x70u32, 0x78, 0xd8, 0xe8, 0x118, 0x120, 0x128, 0x130, 0x138] {
+            if let Some(slot) = field(off) {
+                if slot >= base {
+                    if let Some(t) = rd64((slot - base) as u32) {
+                        if in_code(t) { out.insert(t); }
+                    }
+                }
+            }
+        }
+        if let Some(t) = field(0xd0) { if in_code(t) { out.insert(t); } } // GuardRF failure routine
+        let guard_flags = if lc_sz >= 0x94 { rd_u32(slice, lc + 0x90).unwrap_or(0) } else { 0 };
+        // RVA tables: SEH handlers, CFG functions (stride from GuardFlags),
+        // longjmp targets, EH continuations.
+        let tables = [
+            (0x60u32, 0x68u32, 4u32),
+            (0x80, 0x88, 4 + ((guard_flags >> 28) & 0xf)),
+            (0xb0, 0xb8, 4),
+            (0x108, 0x110, 4),
+        ];
+        for (t_off, c_off, stride) in tables {
+            if let (Some(table), Some(count)) = (field(t_off), field(c_off)) {
+                if table >= base && stride >= 4 {
+                    for i in 0..count.min(1_000_000) as u32 {
+                        if let Some(rva) = rd_u32(slice, (table - base) as u32 + stride * i) {
+                            let va = base + rva as u64;
+                            if rva > 0 && in_code(va) { out.insert(va); }
                         }
                     }
                 }
@@ -175,6 +384,80 @@ fn parse_eh_targets(
         }
     }
     out.into_iter().collect()
+}
+
+/// IAT slots of setjmp-family imports (normal and delay imports) plus the
+/// `jmp [slot]` thunks that reach them, so the closure can harvest the
+/// exact mid-function addresses a longjmp resumes at.
+fn parse_resume_imports(
+    slice: &[u8],
+    base: u64,
+    code_lo: u64,
+    code_hi: u64,
+    dirs: &[(u32, u32)],
+) -> (Vec<u64>, Vec<u64>) {
+    const NAMES: [&str; 6] = [
+        "__intrinsic_setjmp", "_setjmp", "setjmp", "__setjmp", "_setjmp3", "__sigsetjmp",
+    ];
+    let rd64 = |rva: u32| -> Option<u64> {
+        slice.get(rva as usize..rva as usize + 8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+    };
+    let name_at = |rva: u32| -> String {
+        match slice.get(rva as usize..) {
+            Some(b) => {
+                let end = b.iter().take(128).position(|&c| c == 0).unwrap_or(0);
+                String::from_utf8_lossy(&b[..end]).into_owned()
+            }
+            None => String::new(),
+        }
+    };
+    let mut slots: BTreeSet<u64> = BTreeSet::new();
+    let walk = |int_rva: u32, iat_rva: u32, slots: &mut BTreeSet<u64>| {
+        for i in 0..8192u32 {
+            let Some(v) = rd64(int_rva + 8 * i) else { break };
+            if v == 0 { break; }
+            if v >> 63 == 0 && NAMES.contains(&name_at((v & 0x7fff_ffff) as u32 + 2).as_str()) {
+                slots.insert(base + (iat_rva + 8 * i) as u64);
+            }
+        }
+    };
+    let dir = |i: usize| dirs.get(i).copied().unwrap_or((0, 0));
+    let (imp, _) = dir(1);
+    for d in 0..1024u32 {
+        if imp == 0 { break; }
+        let o = imp + 20 * d;
+        let (Some(oft), Some(name), Some(ft)) =
+            (rd_u32(slice, o), rd_u32(slice, o + 12), rd_u32(slice, o + 16)) else { break };
+        if name == 0 { break; }
+        walk(if oft != 0 { oft } else { ft }, ft, &mut slots);
+    }
+    let (delay, _) = dir(13);
+    for d in 0..1024u32 {
+        if delay == 0 { break; }
+        let o = delay + 32 * d;
+        let (Some(attrs), Some(name), Some(iat), Some(int)) = (
+            rd_u32(slice, o), rd_u32(slice, o + 4),
+            rd_u32(slice, o + 12), rd_u32(slice, o + 16),
+        ) else { break };
+        if name == 0 { break; }
+        // attrs bit 0: fields are RVAs; otherwise legacy VAs.
+        let to_rva = |v: u32| if attrs & 1 != 0 { v } else { (v as u64).saturating_sub(base) as u32 };
+        walk(to_rva(int), to_rva(iat), &mut slots);
+    }
+    // jmp qword [rip+disp32] thunks to those slots, anywhere in code.
+    let mut thunks: BTreeSet<u64> = BTreeSet::new();
+    if !slots.is_empty() && code_lo >= base {
+        let (lo, hi) = ((code_lo - base) as usize, ((code_hi - base) as usize).min(slice.len()));
+        for i in lo..hi.saturating_sub(6) {
+            if slice[i] == 0xff && slice[i + 1] == 0x25 {
+                let disp = i32::from_le_bytes(slice[i + 2..i + 6].try_into().unwrap()) as i64;
+                let slot = (base + i as u64 + 6).wrapping_add(disp as u64);
+                if slots.contains(&slot) { thunks.insert(base + i as u64); }
+            }
+        }
+    }
+    (slots.into_iter().collect(), thunks.into_iter().collect())
 }
 
 fn gpr_index(reg: Register) -> Option<usize> {
@@ -212,6 +495,8 @@ impl MappedPe {
         let mut code_lo = base.saturating_add(0x1000);
         let mut code_hi = base.saturating_add(size as u64);
         let mut entry_va = 0u64;
+        let mut exec_ranges: Vec<(u64, u64)> = Vec::new();
+        let mut dirs: Vec<(u32, u32)> = Vec::new();
 
         let slice = core::slice::from_raw_parts(bytes, size);
         if size >= 0x40 && &slice[0..2] == b"MZ" {
@@ -225,6 +510,17 @@ impl MappedPe {
                     let entry_rva = u32::from_le_bytes(slice[opt + 16..opt + 20].try_into().unwrap()) as u64;
                     if entry_rva > 0 {
                         entry_va = base + entry_rva;
+                    }
+                    // All 16 data directories (harvest reads exports,
+                    // imports, relocations, TLS, load config, delay imports).
+                    for i in 0..16 {
+                        let o = opt + 112 + i * 8;
+                        if o + 8 <= size {
+                            dirs.push((
+                                u32::from_le_bytes(slice[o..o + 4].try_into().unwrap()),
+                                u32::from_le_bytes(slice[o + 4..o + 8].try_into().unwrap()),
+                            ));
+                        }
                     }
                     // DataDirectory[3] = Exception Directory (.pdata)
                     let dd_off = opt + 112 + 3 * 8;
@@ -281,9 +577,10 @@ impl MappedPe {
                         let raw_sz = u32::from_le_bytes(slice[o + 16..o + 20].try_into().unwrap()) as u64;
                         let chars = u32::from_le_bytes(slice[o + 36..o + 40].try_into().unwrap());
                         let span = if vsize > 0 { vsize } else { raw_sz };
-                        if (chars & 0x2000_0000) != 0 {
+                        if (chars & 0x2000_0000) != 0 && span > 0 {
                             min_x = min_x.min(base + rva);
                             max_x = max_x.max(base + rva + span);
+                            exec_ranges.push((base + rva, (base + rva + span).min(base + size as u64)));
                         }
                         // IMAGE_SCN_MEM_WRITE = 0x8000_0000: non-writable sections (.text/.rdata/.pdata)
                         // never change concurrently during execution and need no ARM64 TSO barriers.
@@ -299,6 +596,7 @@ impl MappedPe {
                             }
                         }
                     }
+                    exec_ranges.sort_unstable_by_key(|&(lo, _)| lo);
                     ro_ranges.sort_unstable_by_key(|&(lo, _)| lo);
                     rw_ranges.sort_unstable_by_key(|&(lo, _)| lo);
                     if min_x < max_x {
@@ -326,7 +624,10 @@ impl MappedPe {
             logical.push((lo, hi));
         }
 
-        let eh_targets = parse_eh_targets(slice, base, code_lo, code_hi, &unwind_rvas);
+        let eh_targets = parse_eh_targets(slice, base, code_lo, code_hi, &pdata, &unwind_rvas);
+        let structured_targets = parse_structured_targets(slice, base, code_lo, code_hi, &dirs);
+        let (resume_slots, resume_thunks) =
+            parse_resume_imports(slice, base, code_lo, code_hi, &dirs);
 
         Self {
             base,
@@ -340,13 +641,20 @@ impl MappedPe {
             rw_ranges,
             code_lo,
             code_hi,
+            exec_ranges,
+            structured_targets,
+            resume_slots,
+            resume_thunks,
             entry_va,
         }
     }
 
     #[inline]
     pub fn contains_code(&self, va: u64) -> bool {
-        va >= self.code_lo && va < self.code_hi
+        if self.exec_ranges.is_empty() {
+            return va >= self.code_lo && va < self.code_hi;
+        }
+        self.exec_ranges.iter().any(|&(lo, hi)| va >= lo && va < hi)
     }
 
     #[inline]
@@ -443,7 +751,11 @@ impl MappedPe {
                                 (None, None) => t >= entry && t < entry.saturating_add(65536),
                                 _ => false,
                             };
-                            if !internal {
+                            // Internal labels are CFG blocks, unless the
+                            // decode never reached them (MAX_INSNS split
+                            // of a mega-function): compiled code then
+                            // tail-dispatches there by exact address.
+                            if !internal || !decoded.block_starts.contains(&t) {
                                 out.insert(t);
                             }
                         }
@@ -455,6 +767,53 @@ impl MappedPe {
                 let t = ins.ip_rel_memory_address();
                 if !self.is_logical_start(t) && self.valid_leaf_entry(t) {
                     out.insert(t);
+                }
+            }
+            // Absolute code address in an immediate (mov reg, imm64 fn;
+            // imm32 only for mov, so low-base images do not turn every
+            // constant into an entry). ROTTR has none (zero .text
+            // relocations); guest DLLs may.
+            for op in 0..ins.op_count() {
+                let t = match ins.op_kind(op) {
+                    OpKind::Immediate64 => Some(ins.immediate64()),
+                    OpKind::Immediate32 if ins.mnemonic() == Mnemonic::Mov => {
+                        Some(ins.immediate32() as u64)
+                    }
+                    _ => None,
+                };
+                if let Some(t) = t {
+                    if !self.is_logical_start(t) && self.valid_leaf_entry(t) {
+                        out.insert(t);
+                    }
+                }
+            }
+            // setjmp resume: longjmp re-enters at this call's exact return
+            // address, direct thunk or through the IAT slot.
+            if matches!(ins.flow_control(), FlowControl::Call | FlowControl::IndirectCall) {
+                let direct = ins.op_count() == 1
+                    && matches!(ins.op0_kind(), OpKind::NearBranch64 | OpKind::NearBranch32)
+                    && self.resume_thunks.contains(&ins.near_branch_target());
+                let indirect = ins.is_ip_rel_memory_operand()
+                    && self.resume_slots.contains(&ins.ip_rel_memory_address());
+                if (direct || indirect) && self.valid_leaf_entry(ins.next_ip()) {
+                    out.insert(ins.next_ip());
+                }
+            }
+            // Fallthrough the decode never reached (MAX_INSNS split, or a
+            // conditional whose successor was cut): lower.rs tail-
+            // dispatches to it by exact address.
+            if matches!(
+                ins.flow_control(),
+                FlowControl::Next | FlowControl::Call | FlowControl::IndirectCall
+                    | FlowControl::ConditionalBranch
+            ) {
+                let n = ins.next_ip();
+                if n >= decoded.bound_lo && n < decoded.bound_hi
+                    && !decoded.instructions.contains_key(&n)
+                    && !self.is_logical_start(n)
+                    && self.valid_leaf_entry(n)
+                {
+                    out.insert(n);
                 }
             }
         }
@@ -491,19 +850,70 @@ impl MappedPe {
                 _ => return Option::None,
             })
         };
+        // Bound hint from cmp idx, imm (ja guard) or and idx, mask. Only a
+        // hint: the last cmp on the index register is not always the guard
+        // (ROTTR 0x14038b150: unrelated cmp eax,1, guard is cmp ecx,0xa on
+        // another register, so a hard cap harvested 2 of 11 cases), so
+        // harvest_table also runs until the first implausible entry.
+        let bound = |from: usize, to: usize, idx_reg: usize| -> Option<usize> {
+            let mut count = None;
+            for a in &insns[from..to] {
+                if a.op_count() >= 2
+                    && a.op_kind(0) == OpKind::Register
+                    && gpr_index(a.op_register(0)) == Some(idx_reg)
+                {
+                    if let Some(imm) = imm_of(a) {
+                        if a.mnemonic() == Mnemonic::Cmp && (0..=4096).contains(&imm) {
+                            count = Some(imm as usize + 1);
+                        } else if a.mnemonic() == Mnemonic::And
+                            && (1..=4096).contains(&imm) && (imm + 1) & imm == 0
+                        {
+                            count = Some(imm as usize + 1);
+                        }
+                    }
+                }
+            }
+            count
+        };
+        // lea reg, [rip+..] in insns[from..to], latest first.
+        let lea_of = |from: usize, to: usize, reg: usize| -> Option<u64> {
+            insns[from..to].iter().rev().find_map(|a| {
+                (a.mnemonic() == Mnemonic::Lea
+                    && a.op_count() >= 2
+                    && a.op_kind(0) == OpKind::Register
+                    && gpr_index(a.op_register(0)) == Some(reg)
+                    && a.is_ip_rel_memory_operand())
+                .then(|| a.ip_rel_memory_address())
+            })
+        };
         for (i, ins) in insns.iter().enumerate() {
-            if ins.flow_control() != FlowControl::IndirectBranch
-                || ins.op_count() != 1
-                || ins.op_kind(0) != OpKind::Register
-            {
+            if ins.flow_control() != FlowControl::IndirectBranch || ins.op_count() != 1 {
                 continue;
             }
+            let start = i.saturating_sub(24);
+            // jmp qword [base+idx*8+disp] / [idx*8+abs]: absolute pointer
+            // table, no load to find.
+            if ins.op_kind(0) == OpKind::Memory {
+                if let Some(idx_reg) = gpr_index(ins.memory_index()) {
+                    if ins.memory_index_scale() == 8 {
+                        let lea = match gpr_index(ins.memory_base()) {
+                            Some(b) => lea_of(start, i, b).unwrap_or(self.base),
+                            None => 0,
+                        };
+                        let table = lea.wrapping_add(ins.memory_displacement64());
+                        self.harvest_table(entry, entry_logical, table, 8, 8, false, lea,
+                            bound(start, i, idx_reg), out);
+                    }
+                }
+                continue;
+            }
+            if ins.op_kind(0) != OpKind::Register { continue; }
             let Some(jmp_reg) = gpr_index(ins.op_register(0)) else { continue };
-            let start = i.saturating_sub(16);
             // Find the table load feeding the jmp register.
             for j in (start..i).rev() {
                 let ld = insns[j];
-                if !matches!(ld.mnemonic(), Mnemonic::Mov | Mnemonic::Movsxd)
+                if !matches!(ld.mnemonic(),
+                        Mnemonic::Mov | Mnemonic::Movsxd | Mnemonic::Movsx | Mnemonic::Movzx)
                     || ld.op_count() < 2
                     || ld.op_kind(0) != OpKind::Register
                     || gpr_index(ld.op_register(0)) != Some(jmp_reg)
@@ -514,78 +924,80 @@ impl MappedPe {
                 let (Some(base_reg), Some(idx_reg)) =
                     (gpr_index(ld.memory_base()), gpr_index(ld.memory_index()))
                 else { continue };
-                let scale = ld.memory_index_scale();
-                if scale != 4 && scale != 8 { continue; }
-                // lea base_reg, [rip+..] before the load.
-                let mut lea_target = None;
-                for k in (start..j).rev() {
-                    let a = insns[k];
-                    if a.mnemonic() == Mnemonic::Lea
-                        && a.op_count() >= 2
-                        && a.op_kind(0) == OpKind::Register
-                        && gpr_index(a.op_register(0)) == Some(base_reg)
-                        && a.is_ip_rel_memory_operand()
-                    {
-                        lea_target = Some(a.ip_rel_memory_address());
-                        break;
-                    }
-                }
+                let size = ld.memory_size().size();
+                if !matches!(size, 1 | 2 | 4 | 8) { continue; }
+                let stride = (ld.memory_index_scale() as usize).max(size);
                 // No lea: base_reg holds the image base (MSVC keeps it in
                 // r15 in ROTTR: `mov ecx,[r15+rax*4+0x19c8b8]; add rcx,r15;
                 // jmp rcx`, case 0x14019c44b, device log 2026-12-13 22:51).
                 // Displacement is then the table RVA and entries are RVAs
-                // from the image base; the in-logical-function entry
-                // validation below rejects non-image-base bases.
-                let lea = lea_target.unwrap_or(self.base);
-                // RVA/offset tables add the base back after the load.
+                // from the image base; the entry validation in
+                // harvest_table rejects non-image-base bases.
+                let lea = lea_of(start, j, base_reg).unwrap_or(self.base);
+                // RVA/offset tables add the base back after the load
+                // (add reg,base or lea reg,[base+reg]).
                 let has_add = insns[j + 1..i].iter().any(|a| {
-                    a.mnemonic() == Mnemonic::Add
-                        && a.op_count() >= 2
+                    a.op_count() >= 2
                         && a.op_kind(0) == OpKind::Register
                         && gpr_index(a.op_register(0)) == Some(jmp_reg)
-                        && a.op_kind(1) == OpKind::Register
-                        && gpr_index(a.op_register(1)) == Some(base_reg)
+                        && ((a.mnemonic() == Mnemonic::Add
+                                && a.op_kind(1) == OpKind::Register
+                                && gpr_index(a.op_register(1)) == Some(base_reg))
+                            || (a.mnemonic() == Mnemonic::Lea
+                                && gpr_index(a.memory_base()) == Some(base_reg)))
                 });
-                if scale == 4 && !has_add { continue; }
-                // Bound from cmp idx, imm before the jmp (ja/jb guard).
-                let mut count: Option<usize> = None;
-                for a in &insns[start..i] {
-                    if a.mnemonic() == Mnemonic::Cmp
-                        && a.op_count() >= 2
-                        && a.op_kind(0) == OpKind::Register
-                        && gpr_index(a.op_register(0)) == Some(idx_reg)
-                    {
-                        if let Some(imm) = imm_of(a) {
-                            if (0..=4096).contains(&imm) {
-                                count = Some(imm as usize + 1);
-                            }
-                        }
-                    }
-                }
+                if size < 8 && !has_add { continue; }
+                let signed = matches!(ld.mnemonic(), Mnemonic::Movsxd | Mnemonic::Movsx);
                 let table = lea.wrapping_add(ld.memory_displacement64());
-                let max = count.unwrap_or(2048).min(4096);
-                for n in 0..max {
-                    let Some(bytes) = self.slice_from(table + (n as u64) * (scale as u64), scale as usize)
-                    else { break };
-                    if bytes.len() < scale as usize { break; }
-                    let target = if scale == 8 {
-                        u64::from_le_bytes(bytes.try_into().unwrap())
-                    } else if ld.mnemonic() == Mnemonic::Movsxd {
-                        lea.wrapping_add(i32::from_le_bytes(bytes.try_into().unwrap()) as i64 as u64)
-                    } else {
-                        lea + u32::from_le_bytes(bytes.try_into().unwrap()) as u64
-                    };
-                    let plausible = self.valid_leaf_entry(target)
-                        && match entry_logical {
-                            Some((lo, hi)) => target >= lo && target < hi,
-                            None => target.abs_diff(entry) < 1_048_576,
-                        };
-                    if plausible {
-                        out.insert(target);
-                    } else if count.is_none() {
-                        break;
-                    }
-                }
+                self.harvest_table(entry, entry_logical, table, stride, size, signed, lea,
+                    bound(start, i, idx_reg), out);
+                break;
+            }
+        }
+    }
+
+    /// Harvest one switch table: `size`-byte entries at `stride`, absolute
+    /// pointers (8) or RVA/signed offsets from `lea`. Scans the hinted
+    /// count, then keeps going while entries stay local (same logical
+    /// function, or near a leaf entry) so an undercounted cmp guard and
+    /// contiguous sibling tables are both covered; entries inside the
+    /// hinted count may be non-local code (cold-split cases).
+    #[allow(clippy::too_many_arguments)]
+    fn harvest_table(
+        &self,
+        entry: u64,
+        entry_logical: Option<(u64, u64)>,
+        table: u64,
+        stride: usize,
+        size: usize,
+        signed: bool,
+        lea: u64,
+        count: Option<usize>,
+        out: &mut BTreeSet<u64>,
+    ) {
+        let hinted = count.unwrap_or(0).min(4096);
+        for n in 0..4096usize {
+            let Some(bytes) = self.slice_from(table + (n * stride) as u64, size) else { break };
+            if bytes.len() < size { break; }
+            let mut raw = [0u8; 8];
+            raw[..size].copy_from_slice(bytes);
+            let v = u64::from_le_bytes(raw);
+            let target = if size == 8 {
+                v
+            } else if signed {
+                let shift = 64 - size * 8;
+                lea.wrapping_add((((v << shift) as i64) >> shift) as u64)
+            } else {
+                lea.wrapping_add(v)
+            };
+            let local = self.valid_leaf_entry(target)
+                && match entry_logical {
+                    Some((lo, hi)) => target >= lo && target < hi,
+                    None => target.abs_diff(entry) < 1_048_576,
+                };
+            if local || (n < hinted && self.valid_leaf_entry(target)) {
+                out.insert(target);
+            } else if n >= hinted {
                 break;
             }
         }
@@ -598,9 +1010,13 @@ impl MappedPe {
     /// - direct-call-only leaf 0x140cc7748 (`xor eax,eax; cmp [global],eax;
     ///   setne al; ret`, 3 direct callers, zero pointer refs;
     ///   device log 2026-12-13 22:22, 50 misses, then crash).
-    /// Harvest therefore = logical-function starts (primary `.pdata`
-    /// ranges; chained fragments compile as part of their logical
-    /// function) + entry point + aligned code pointers in non-writable
+    /// Harvest therefore = every `.pdata` range start (logical functions
+    /// AND their CHAININFO fragments: a fragment is normally only reached
+    /// inside its logical function, but with no JIT to fall back on an
+    /// exact-address dispatch to one must not miss) + entry point +
+    /// structured PE targets (exports/TLS/relocations/load config) +
+    /// int3-padding boundaries (leaf functions nothing references
+    /// statically) + aligned code pointers in non-writable
     /// AND writable sections (vtables; some live in `.data`, e.g. thunk
     /// 0x140bcc080 `xor edx,edx; jmp` referenced only from `.data`
     /// 0x10c17b8, device log 2026-12-13 23:42 after swapchain creation —
@@ -608,23 +1024,52 @@ impl MappedPe {
     /// are not logical starts + closure over
     /// direct call/jmp/cond and RIP-relative `lea` targets found by
     /// decoding every harvested entry, iterated until no new leaf
-    /// appears (leaves call leaves). Switch jump-table case labels and
-    /// EH catch funclets are harvested too (scan_jump_tables /
-    /// parse_eh_targets): both dispatch by exact internal address.
-    /// Remaining uncovered indirect targets trap/log as named misses.
+    /// appears (leaves call leaves), including immediate code addresses,
+    /// setjmp resume addresses and undecoded split successors. Switch
+    /// jump-table case labels and EH catch/destructor/SEH targets are
+    /// harvested too (scan_jump_tables / parse_eh_targets): all dispatch
+    /// by exact internal address. Speculative candidates are validated
+    /// as decodable code here and skipped-with-log at compile time if
+    /// they still fail, never failing the whole AOT lock. Remaining
+    /// uncovered indirect targets trap/log as named misses.
     pub fn harvest_targets(&self) -> Vec<u64> {
-        let mut set: BTreeSet<u64> = self.logical.iter().map(|&(lo, _)| lo)
+        let mut set: BTreeSet<u64> = self.pdata.iter().map(|&(lo, _)| lo)
             .filter(|&lo| self.contains_code(lo)).collect();
         if self.valid_leaf_entry(self.entry_va) {
             set.insert(self.entry_va);
         }
-        for &t in &self.eh_targets {
+        for &t in self.eh_targets.iter().chain(self.structured_targets.iter()) {
             if self.valid_leaf_entry(t) {
                 set.insert(t);
             }
         }
+        // Int3-padding boundaries: MSVC pads between functions/funclets,
+        // so the address after a run of >= 2 int3s is an entry candidate
+        // (a single 0xcc is usually an immediate/displacement byte).
+        // ROTTR audit: 233 candidates the old harvest lacked, the gap
+        // ones aligned leaf functions; table bytes that slip through are
+        // decodable-checked here and skipped at compile if they fail.
+        for &(lo, hi) in &self.exec_ranges {
+            let Some(bytes) = self.slice_from(lo, (hi - lo) as usize) else { continue };
+            let mut i = 0usize;
+            while i < bytes.len() {
+                if bytes[i] == 0xcc {
+                    let mut j = i;
+                    while j < bytes.len() && bytes[j] == 0xcc { j += 1; }
+                    if j - i >= 2 && j < bytes.len() {
+                        let t = lo + j as u64;
+                        if !set.contains(&t) && self.valid_leaf_entry(t) {
+                            set.insert(t);
+                        }
+                    }
+                    i = j;
+                } else {
+                    i += 1;
+                }
+            }
+        }
         for &(lo, hi) in self.ro_ranges.iter().chain(self.rw_ranges.iter()) {
-            if lo >= self.code_lo && lo < self.code_hi { continue; } // skip .text itself
+            if self.exec_ranges.contains(&(lo, hi)) { continue; } // skip code sections
             let mut va = lo;
             while va + 8 <= hi {
                 if let Some(b) = self.slice_from(va, 8) {

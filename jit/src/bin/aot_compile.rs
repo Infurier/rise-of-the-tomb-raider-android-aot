@@ -3,8 +3,8 @@
 //! Maps the user's legally owned Win64 PE32+ `ROTTR.exe` (Steam DX11 non-RT branch) at its exact
 //! runtime base (`0x140000000`), harvests all `.pdata` functions (+ SteamStub 3.1 OEP), compiles
 //! them in parallel across host CPU cores into an ASLR-safe relocatable `aarch64-linux-android`
-//! code bundle (`rottrjit-v5-aarch64-aot-c<caps>-t<tso>-<sha16>.bin`) streamed directly to disk
-//! (< 2 GB RAM), and pairs seamlessly with the embedded `rottrjit-v5` Cranelift Lazy-JIT fallback
+//! code bundle (`rottrjit-v6-aarch64-aot-c<caps>-t<tso>-<sha16>.bin`) streamed directly to disk
+//! (< 2 GB RAM), and pairs seamlessly with the embedded `rottrjit-v6` Cranelift Lazy-JIT fallback
 //! for any unharvested functions or older-CPU fallback.
 
 use rottrjit::cache::{AotBundleWriter, CACHE_VERSION, FLAG_EH};
@@ -236,8 +236,9 @@ fn main() {
     let pe_size = img.len() as u64;
     let pe = unsafe { MappedPe::from_memory(ROTTR_BASE, img.as_ptr(), img.len()) };
 
-    // Same harvest as on-device precompile: logical-function starts
-    // (primary + chained fragments merged) + leaf/cross-fragment closure.
+    // Same complete harvest as on-device precompile (decoder.rs
+    // harvest_targets: .pdata+fragments, structured PE, EH, padding,
+    // pointers, closure, jump tables, setjmp resumes).
     let mut target_set: BTreeSet<u64> = pe.harvest_targets().into_iter().collect();
     if entry_va != 0 && pe.contains_code(entry_va) {
         target_set.insert(entry_va);

@@ -149,6 +149,7 @@ void     w64_handle_close(uint64_t h);
 void     w64_signal_event(uint64_t h);   /* SetEvent semantics, for overlapped I/O completion */
 int      w64_pulse_event(uint64_t h);    /* PulseEvent semantics (k32_sync.c) */
 uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms);   /* k32_sync.c */
+void     w64_sync_dump(void);   /* freeze watchdog: active waits + waitable state (k32_sync.c) */
 /* IOCP association map (rottr_win32.c): overlapped completions post a packet
  * to the port the file handle was associated with, under its key. */
 int      w64_iocp_post_for_handle(uint64_t h, uint32_t bytes, uint64_t overlapped);

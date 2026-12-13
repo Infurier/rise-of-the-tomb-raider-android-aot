@@ -651,7 +651,7 @@ static void srw_lock_x(srw_t *s)
             }
             continue;
         }
-        syscall(SYS_futex, (uint32_t *)&s->state, FUTEX_WAIT_PRIVATE, cur, NULL, NULL, 0);
+        { struct timespec ts = { 1, 0 }; syscall(SYS_futex, (uint32_t *)&s->state, FUTEX_WAIT_PRIVATE, cur, &ts, NULL, 0); } /* 1s recheck: never sleep through a lost wake */
     }
 }
 static void srw_lock_s(srw_t *s)
@@ -693,7 +693,7 @@ static void srw_lock_s(srw_t *s)
                 continue;
             }
         }
-        syscall(SYS_futex, (uint32_t *)&s->state, FUTEX_WAIT_PRIVATE, cur, NULL, NULL, 0);
+        { struct timespec ts = { 1, 0 }; syscall(SYS_futex, (uint32_t *)&s->state, FUTEX_WAIT_PRIVATE, cur, &ts, NULL, 0); } /* 1s recheck: never sleep through a lost wake */
     }
 }
 static void srw_unlock_x(srw_t *s)
@@ -757,7 +757,9 @@ static uint64_t wait_deadline(uint32_t ms)
 }
 static int timed_wait_until(pthread_cond_t *cv, pthread_mutex_t *m, uint64_t deadline_ns)
 {
-    if (!deadline_ns) return pthread_cond_wait(cv, m);
+    if (!deadline_ns) { /* INFINITE: wake at least 1x/s and let caller recheck real state */
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+        int r = pthread_cond_timedwait(cv, m, &ts); return r == ETIMEDOUT ? 0 : r; }
     uint64_t now = w64_now_ns();
     if (now >= deadline_ns) return ETIMEDOUT;
     uint64_t rem = deadline_ns - now;
@@ -868,7 +870,7 @@ static void InitOnceComplete_(CPU *c)
 }
 
 /* ------------------------------------------------------------------ waitable objects */
-typedef struct {
+typedef struct wobj_s {
     int kind;                    /* H_EVENT, H_MUTEX, H_SEM, H_THREAD */
     int manual;                  /* event manual-reset flag */
     _Atomic int32_t signaled;    /* event state (lock-free atomic + futex) */
@@ -887,6 +889,12 @@ typedef struct {
     pthread_cond_t cv;
     _Atomic uint32_t waiters;       /* WaitForSingleObject / CREATE_SUSPENDED waiters on THIS object */
     _Atomic uint32_t multi_waiters; /* WaitForMultipleObjects waiters watching THIS object */
+    /* Freeze diagnostics (2026-12-14 Mountain Peak hang): who made it, who last signaled it. */
+    uint64_t diag_id, created_caller, created_tid;
+    _Atomic uint64_t last_op_ns, last_op_caller, last_op_tid, signal_ops;
+    _Atomic uint32_t last_op_kind;  /* 1=ReleaseSemaphore 2=SetEvent 3=ResetEvent 4=PulseEvent */
+    _Atomic int32_t last_op_add;
+    struct wobj_s *next;
 } wobj_t;
 /* Strict lock hierarchy: g_multi_mu (only held by WaitForMultipleObjects or multi-wake)
  * -> o->mu (in ascending pointer order if locking >1). Wakers ALWAYS release o->mu BEFORE
@@ -894,6 +902,27 @@ typedef struct {
  * AND 90-thread thundering-herd futex storms on Bionic! */
 static pthread_mutex_t g_multi_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_wcv = PTHREAD_COND_INITIALIZER;
+static __thread uint64_t t_sync_caller;   /* guest return address of current sync API */
+static __thread int t_holds_multi;
+static wobj_t *g_wobjs; static pthread_mutex_t g_wobjs_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t g_wobj_seq;
+static void multi_wake(void)
+{
+    /* Wait-all rollback signals objects while ALREADY holding g_multi_mu;
+     * re-locking it there self-deadlocked that thread and every later
+     * signal of a multi-watched object. */
+    if (t_holds_multi) { pthread_cond_broadcast(&g_wcv); return; }
+    pthread_mutex_lock(&g_multi_mu); pthread_cond_broadcast(&g_wcv); pthread_mutex_unlock(&g_multi_mu);
+}
+static void wobj_note_op(wobj_t *o, uint32_t kind, int32_t add)
+{
+    atomic_store_explicit(&o->last_op_ns, w64_now_ns(), memory_order_relaxed);
+    atomic_store_explicit(&o->last_op_caller, t_sync_caller, memory_order_relaxed);
+    atomic_store_explicit(&o->last_op_tid, w64_thread_id(), memory_order_relaxed);
+    atomic_store_explicit(&o->last_op_kind, kind, memory_order_relaxed);
+    atomic_store_explicit(&o->last_op_add, add, memory_order_relaxed);
+    atomic_fetch_add_explicit(&o->signal_ops, 1, memory_order_relaxed);
+}
 
 static wobj_t *wobj_alloc(int kind)
 {
@@ -901,6 +930,9 @@ static wobj_t *wobj_alloc(int kind)
     o->kind = kind;
     pthread_mutex_init(&o->mu, NULL);
     pthread_cond_init(&o->cv, NULL);
+    o->diag_id = atomic_fetch_add_explicit(&g_wobj_seq, 1, memory_order_relaxed) + 1;
+    o->created_caller = t_sync_caller; o->created_tid = w64_thread_id();
+    pthread_mutex_lock(&g_wobjs_mu); o->next = g_wobjs; g_wobjs = o; pthread_mutex_unlock(&g_wobjs_mu);
     return o;
 }
 static inline void wobj_wake_unlock(wobj_t *o, int32_t count, int all)
@@ -914,14 +946,13 @@ static inline void wobj_wake_unlock(wobj_t *o, int32_t count, int all)
         else { for (int32_t i = 0; i < count; i++) pthread_cond_signal(&o->cv); }
     }
     if (__builtin_expect(mw != 0, 0)) {
-        pthread_mutex_lock(&g_multi_mu);
-        pthread_cond_broadcast(&g_wcv);
-        pthread_mutex_unlock(&g_multi_mu);
+        multi_wake();
     }
 }
 
 static inline int32_t sem_post_fast(wobj_t *o, int32_t add)
 {
+    wobj_note_op(o, 1, add);
     int32_t prev, next;
     do {
         prev = atomic_load_explicit(&o->count, memory_order_relaxed);
@@ -933,9 +964,7 @@ static inline int32_t sem_post_fast(wobj_t *o, int32_t add)
     if (__builtin_expect(atomic_load_explicit(&o->waiters, memory_order_relaxed) != 0, 0))
         syscall(SYS_futex, (int32_t *)&o->count, FUTEX_WAKE_PRIVATE, add, NULL, NULL, 0);
     if (__builtin_expect(atomic_load_explicit(&o->multi_waiters, memory_order_relaxed) != 0, 0)) {
-        pthread_mutex_lock(&g_multi_mu);
-        pthread_cond_broadcast(&g_wcv);
-        pthread_mutex_unlock(&g_multi_mu);
+        multi_wake();
     }
     return prev;
 }
@@ -983,7 +1012,7 @@ static inline uint32_t sem_wait_fast(wobj_t *x, uint32_t ms)
                 return WAIT_OBJECT_0;
             }
         }
-        struct timespec ts, *tsp = NULL;
+        struct timespec ts = { 1, 0 }, *tsp = &ts; /* INFINITE still rechecks state 1x/s */
         if (ms != INFINITE_) {
             uint64_t now = w64_now_ns();
             if (now >= deadline) {
@@ -1016,19 +1045,19 @@ static inline void event_wake(wobj_t *o, int all)
         syscall(SYS_futex, (int32_t *)&o->signaled, FUTEX_WAKE_PRIVATE, all ? INT32_MAX : 1, NULL, NULL, 0);
     }
     if (__builtin_expect(atomic_load_explicit(&o->multi_waiters, memory_order_relaxed) != 0, 0)) {
-        pthread_mutex_lock(&g_multi_mu);
-        pthread_cond_broadcast(&g_wcv);
-        pthread_mutex_unlock(&g_multi_mu);
+        multi_wake();
     }
 }
 static inline void event_set_fast(wobj_t *o)
 {
+    wobj_note_op(o, 2, 1);
     atomic_store_explicit(&o->signaled, 1, memory_order_release);
     atomic_fetch_add_explicit(&o->ev_gen, 1, memory_order_acq_rel);
     event_wake(o, o->manual);
 }
 static inline void event_reset_fast(wobj_t *o)
 {
+    wobj_note_op(o, 3, 0);
     atomic_store_explicit(&o->signaled, 0, memory_order_release);
     atomic_fetch_add_explicit(&o->ev_gen, 1, memory_order_acq_rel);
 }
@@ -1043,6 +1072,7 @@ static inline void event_reset_fast(wobj_t *o)
  * of the signaled word alone would have. */
 static inline void event_pulse_fast(wobj_t *o)
 {
+    wobj_note_op(o, 4, 1);
     if (o->manual) {
         atomic_store_explicit(&o->signaled, 0, memory_order_release);
         atomic_fetch_add_explicit(&o->pulse_gen, 1, memory_order_acq_rel);
@@ -1091,7 +1121,7 @@ static inline uint32_t event_wait_fast(wobj_t *x, uint32_t ms)
             atomic_fetch_sub_explicit(&x->waiters, 1, memory_order_relaxed);
             return WAIT_OBJECT_0;
         }
-        struct timespec ts, *tsp = NULL;
+        struct timespec ts = { 1, 0 }, *tsp = &ts; /* INFINITE still rechecks state 1x/s */
         if (ms != INFINITE_) {
             uint64_t now = w64_now_ns();
             if (now >= deadline) {
@@ -1116,6 +1146,7 @@ static wobj_t *wobj(uint64_t h)
 
 static void CreateEventW_(CPU *c)
 {
+    t_sync_caller = rd64(c->rsp);
     wobj_t *o = wobj_alloc(H_EVENT);
     o->manual = AI(1) != 0;
     atomic_store_explicit(&o->signaled, AI(2) != 0 ? 1 : 0, memory_order_relaxed);
@@ -1128,6 +1159,7 @@ static void CreateEventW_(CPU *c)
 }
 static void CreateEventExW_(CPU *c)     /* (sa, name, flags, access): 1 = manual reset, 2 = initially set */
 {
+    t_sync_caller = rd64(c->rsp);
     wobj_t *o = wobj_alloc(H_EVENT);
     o->manual = (AU(2) & 1) != 0;
     atomic_store_explicit(&o->signaled, (AU(2) & 2) != 0 ? 1 : 0, memory_order_relaxed);
@@ -1135,6 +1167,7 @@ static void CreateEventExW_(CPU *c)     /* (sa, name, flags, access): 1 = manual
 }
 static void SetEvent_(CPU *c)
 {
+    t_sync_caller = rd64(c->rsp);
     wobj_t *o = wobj(A(0));
     { static int ev_logged;
       if (ev_logged < 100) { ev_logged++;
@@ -1156,9 +1189,10 @@ int w64_pulse_event(uint64_t h)
     event_pulse_fast(o);
     return 1;
 }
-static void PulseEvent_(CPU *c) { RET(w64_pulse_event(A(0))); }
+static void PulseEvent_(CPU *c) { t_sync_caller = rd64(c->rsp); RET(w64_pulse_event(A(0))); }
 static void ResetEvent_(CPU *c)
 {
+    t_sync_caller = rd64(c->rsp);
     wobj_t *o = wobj(A(0));
     if (!o) RET(0);
     event_reset_fast(o);
@@ -1183,6 +1217,7 @@ static void WSAWaitForMultipleEvents_k32_(CPU *c)
 }
 static void CreateMutexW_(CPU *c)
 {
+    t_sync_caller = rd64(c->rsp);
     wobj_t *o = wobj_alloc(H_MUTEX);
     if (AI(1)) { o->owner = w64_thread_id(); o->rec = 1; }
     RET(w64_handle_new(H_MUTEX, o));
@@ -1204,6 +1239,7 @@ static void ReleaseMutex_(CPU *c)
 }
 static void CreateSemaphoreW_(CPU *c)
 {
+    t_sync_caller = rd64(c->rsp);
     wobj_t *o = wobj_alloc(H_SEM);
     atomic_store_explicit(&o->count, AI(1), memory_order_relaxed);
     o->max = AI(2);
@@ -1211,6 +1247,7 @@ static void CreateSemaphoreW_(CPU *c)
 }
 static void CreateSemaphoreExW_(CPU *c)  /* (sa, initial, max, name, flags, access) */
 {
+    t_sync_caller = rd64(c->rsp);
     wobj_t *o = wobj_alloc(H_SEM);
     atomic_store_explicit(&o->count, AI(1), memory_order_relaxed);
     o->max = AI(2);
@@ -1218,6 +1255,7 @@ static void CreateSemaphoreExW_(CPU *c)  /* (sa, initial, max, name, flags, acce
 }
 static void ReleaseSemaphore_(CPU *c)
 {
+    t_sync_caller = rd64(c->rsp);
     wobj_t *o = wobj(A(0));
     if (!o || o->kind != H_SEM) RET(0);
     int32_t add = AI(1);
@@ -1292,7 +1330,7 @@ static int w_try_take_p(wobj_t *o, uint64_t me, uint32_t pulse0)
     return w_try_take(o, me);
 }
 
-uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
+static uint32_t w64_wait_objs_inner(int n, const uint64_t *hs, int all, uint32_t ms)
 {
     wobj_t *o[64];
     if (n <= 0 || n > 64) return WAIT_FAILED;
@@ -1344,7 +1382,7 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
     for (int i = 0; i < n; i++)
         pulse0[i] = atomic_load_explicit(&o[i]->pulse_gen, memory_order_acquire);
     uint64_t deadline = wait_deadline(ms);
-    pthread_mutex_lock(&g_multi_mu);
+    pthread_mutex_lock(&g_multi_mu); t_holds_multi = 1;
     for (int i = 0; i < nu; i++) {
         pthread_mutex_lock(&u[i]->mu);
         atomic_fetch_add_explicit(&u[i]->multi_waiters, 1, memory_order_seq_cst);
@@ -1377,7 +1415,7 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
         }
         if (ms == 0) break;
         for (int i = nu - 1; i >= 0; i--) pthread_mutex_unlock(&u[i]->mu);
-        int r = timed_wait_until(&g_wcv, &g_multi_mu, deadline);
+        t_holds_multi = 0; int r = timed_wait_until(&g_wcv, &g_multi_mu, deadline); t_holds_multi = 1;
         for (int i = 0; i < nu; i++) pthread_mutex_lock(&u[i]->mu);
         if (r == ETIMEDOUT) {
             for (int i = 0; i < n && !all; i++)
@@ -1389,17 +1427,91 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
         atomic_fetch_sub_explicit(&u[i]->multi_waiters, 1, memory_order_relaxed);
         pthread_mutex_unlock(&u[i]->mu);
     }
-    pthread_mutex_unlock(&g_multi_mu);
+    t_holds_multi = 0; pthread_mutex_unlock(&g_multi_mu);
     return res;
 }
-static void WaitForSingleObject_(CPU *c) { uint64_t h = A(0);
+
+/* Active-wait registry for the freeze watchdog: one slot per thread, written
+ * only by its owner, read lock-free in the dump. Decisive for the Mountain
+ * Peak hang: main waits a job-completion semaphore (exe 0x1403823c0) while
+ * every worker waits its queue semaphore -- the dump now shows each handle,
+ * count/max, waiters, creator and last signaler, so a lost wake (count>0,
+ * still waiting) is told apart from a job never submitted/run (count=0). */
+typedef struct { _Atomic int active; uint64_t tid, caller, start_ns; uint32_t ms; int n, all;
+                 uint64_t hs[8]; wobj_t *objs[8]; } wait_diag_t;
+static wait_diag_t g_wait_diag[256];
+static _Atomic int g_wait_diag_next;
+static __thread int t_wait_slot = -1;
+uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
+{
+    if (t_wait_slot < 0) t_wait_slot = atomic_fetch_add_explicit(&g_wait_diag_next, 1, memory_order_relaxed);
+    wait_diag_t *d = t_wait_slot < 256 ? &g_wait_diag[t_wait_slot] : NULL;
+    if (d && ms != 0) {
+        d->tid = w64_thread_id(); d->caller = t_sync_caller; d->start_ns = w64_now_ns();
+        d->ms = ms; d->n = n; d->all = all;
+        for (int i = 0; i < 8; i++) { d->hs[i] = i < n ? hs[i] : 0; d->objs[i] = i < n ? wobj(hs[i]) : NULL; }
+        atomic_store_explicit(&d->active, 1, memory_order_release);
+    }
+    uint32_t r = w64_wait_objs_inner(n, hs, all, ms);
+    if (d) atomic_store_explicit(&d->active, 0, memory_order_release);
+    return r;
+}
+static const char *wobj_kind_name(int k)
+{ return k == H_EVENT ? "event" : k == H_SEM ? "sem" : k == H_MUTEX ? "mutex" : k == H_THREAD ? "thread" : "?"; }
+static void wobj_diag_line(const char *tag, uint64_t h, wobj_t *o, uint64_t now)
+{
+    if (!o) { w64_log_error("[sync] %s h=%#llx (unresolved)", tag, (unsigned long long)h); return; }
+    uint64_t ln = atomic_load_explicit(&o->last_op_ns, memory_order_relaxed);
+    w64_log_error("[sync] %s h=%#llx id=%llu %s count=%d max=%d signaled=%d manual=%d waiters=%u multi=%u "
+        "owner=%#llx rec=%d exited=%d created=%#llx/tid%#llx lastop=%u add=%d from=%#llx tid=%#llx %llums-ago ops=%llu",
+        tag, (unsigned long long)h, (unsigned long long)o->diag_id, wobj_kind_name(o->kind),
+        atomic_load_explicit(&o->count, memory_order_relaxed), o->max,
+        atomic_load_explicit(&o->signaled, memory_order_relaxed), o->manual,
+        atomic_load_explicit(&o->waiters, memory_order_relaxed),
+        atomic_load_explicit(&o->multi_waiters, memory_order_relaxed),
+        (unsigned long long)o->owner, o->rec, o->exited,
+        (unsigned long long)o->created_caller, (unsigned long long)o->created_tid,
+        atomic_load_explicit(&o->last_op_kind, memory_order_relaxed),
+        atomic_load_explicit(&o->last_op_add, memory_order_relaxed),
+        (unsigned long long)atomic_load_explicit(&o->last_op_caller, memory_order_relaxed),
+        (unsigned long long)atomic_load_explicit(&o->last_op_tid, memory_order_relaxed),
+        (unsigned long long)(ln ? (now - ln) / 1000000ull : 0),
+        (unsigned long long)atomic_load_explicit(&o->signal_ops, memory_order_relaxed));
+}
+void w64_sync_dump(void)
+{
+    uint64_t now = w64_now_ns();
+    int locked = pthread_mutex_trylock(&g_multi_mu) != 0;
+    if (!locked) pthread_mutex_unlock(&g_multi_mu);
+    w64_log_error("[sync] hang-v1 multi_mu=%s (lastop 1=ReleaseSem 2=Set 3=Reset 4=Pulse)", locked ? "LOCKED" : "free");
+    for (int i = 0; i < 256; i++) {
+        wait_diag_t *d = &g_wait_diag[i];
+        if (!atomic_load_explicit(&d->active, memory_order_acquire)) continue;
+        w64_log_error("[sync] wait tid=%#llx caller=%#llx n=%d all=%d ms=%s%u age=%llus",
+            (unsigned long long)d->tid, (unsigned long long)d->caller, d->n, d->all,
+            d->ms == INFINITE_ ? "INFINITE/" : "", d->ms,
+            (unsigned long long)((now - d->start_ns) / 1000000000ull));
+        for (int j = 0; j < d->n && j < 8; j++) wobj_diag_line("  obj", d->hs[j], d->objs[j], now);
+    }
+    int shown = 0;
+    pthread_mutex_lock(&g_wobjs_mu);
+    for (wobj_t *o = g_wobjs; o && shown < 64; o = o->next)
+        if (o->kind == H_SEM && atomic_load_explicit(&o->count, memory_order_relaxed) > 0 &&
+            (atomic_load_explicit(&o->waiters, memory_order_relaxed) ||
+             atomic_load_explicit(&o->multi_waiters, memory_order_relaxed))) {
+            wobj_diag_line("SIGNALED-BUT-WAITED", 0, o, now); shown++;
+        }
+    pthread_mutex_unlock(&g_wobjs_mu);
+}
+static void WaitForSingleObject_(CPU *c) { uint64_t h = A(0); t_sync_caller = rd64(c->rsp);
     /* Sampled: per-frame INFINITE waits flooded runtime.log (13k lines in
      * one export tail) and truncated away the input/dispatch lines. */
     if (AU(1) == 0xFFFFFFFFu) { static unsigned nlog; if (nlog < 50 || nlog % 5000 == 0) w64_log("[wait] WaitForSingleObject h=%#llx INFINITE from %#llx (#%u)", (unsigned long long)h, (unsigned long long)rd64(c->rsp), nlog); nlog++; }
     RET(w64_wait_objs(1, &h, 0, AU(1))); }
-static void WaitForSingleObjectEx_(CPU *c) { uint64_t h = A(0); RET(w64_wait_objs(1, &h, 0, AU(1))); }
+static void WaitForSingleObjectEx_(CPU *c) { uint64_t h = A(0); t_sync_caller = rd64(c->rsp); RET(w64_wait_objs(1, &h, 0, AU(1))); }
 static void WaitForMultipleObjects_(CPU *c)
 {
+    t_sync_caller = rd64(c->rsp);
     uint32_t n = AU(0);
     uint64_t hs[64];
     if (n > 64) RET(WAIT_FAILED);
@@ -1949,6 +2061,7 @@ static void SleepEx_(CPU *c) { uint32_t ms = AU(0); if (ms == INFINITE_) for (;;
 static void SwitchToThread_(CPU *c) { w64_yield_backoff(); RET(1); }
 static void WaitForMultipleObjectsEx_(CPU *c)
 {
+    t_sync_caller = rd64(c->rsp);
     uint32_t n = AU(0);
     uint64_t hs[64];
     if (n > 64) RET(WAIT_FAILED);
