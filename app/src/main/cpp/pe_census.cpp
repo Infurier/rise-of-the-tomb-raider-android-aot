@@ -156,7 +156,7 @@ Java_com_rottr_android_MainActivity_nativeExecutionGate(
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
         fseek(f, 0, SEEK_SET);
-        std::vector<uint8_t> bytes(size_t(sz));
+        std::vector<uint8_t> bytes{std::vector<uint8_t>(size_t(sz))};
         bool read_ok = fread(bytes.data(), 1, bytes.size(), f) ==
                        bytes.size();
         fclose(f);
