@@ -134,7 +134,7 @@
     <string name="sec_about">About</string>
     <string name="ready_to_launch">✓ Ready to Launch</string>
     <string name="not_ready">Game data not imported yet</string>
-    <string name="about_text">Rise of the Tomb Raider for Android (v%1$s)\n\nNative ARM64 port: the PC game code runs through a clean-room AOT (no JIT), Direct3D 11 is translated to Vulkan. No emulator, no Wine.\n\nYou need your own legally owned PC copy of the game (ROTTR.exe + .tiger archives, approx. 25 GB) — import it under Choose Game.\n\nMore launcher features are coming; new options will appear inside these categories.</string>
+    <string name="about_text">Rise of the Tomb Raider for Android (v%1$s)\n\nNative ARM64 port: the PC game code runs through a clean-room AOT (no JIT), Direct3D 11 is translated to Vulkan. No emulator, no Wine.\n\nYou need your own legally owned PC copy of the game (ROTTR.exe + .tiger archives, approx. 25 GB) — import it under Options.\n\nLauncher customization is under Options.</string>
     <string name="btn_repo">GitHub repository: github.com/Rinto02/rise-of-the-tomb-raider-android</string>
     <string name="cat_graphics_controls">🖥  Graphics &amp; Controls</string>
     <string name="cat_exit">⎋  Exit</string>
@@ -147,4 +147,18 @@
     <string name="build_info">Build: v%1$s-unofficial-release\nGraphics API: Vulkan · D3D11 via DXVK-Native\nCommunity Port · Not affiliated with Square Enix or Eidos-Montréal</string>
     <string name="top_vulkan_chip">VULKAN 1.3 | %1$s | %2$d FPS CAP</string>
     <string name="top_battery_chip">BATTERY: %1$d%% | %2$d°C</string>
+    <string name="menu_continue">▶   Continue</string>
+    <string name="menu_continue_no_save">▶   Continue · No Save</string>
+    <string name="menu_continue_not_ready">▶   Continue · Not Ready</string>
+    <string name="menu_new_game">✦   New Game</string>
+    <string name="menu_import_game">✦   Import Game</string>
+    <string name="menu_load_button">▣   Load</string>
+    <string name="menu_load">Load</string>
+    <string name="menu_graphics">⚙   Graphics</string>
+    <string name="menu_controls">☝   Controls</string>
+    <string name="menu_exit">⎋   Exit</string>
+    <string name="menu_options">⚙  Options</string>
+    <string name="sec_launcher">Launcher Customization</string>
+    <string name="menu_no_saves">No save games yet. Start New Game first.</string>
+    <string name="menu_direct_load_not_ready">Real save files found. Direct loading is not ready yet, so these entries are disabled instead of faking a load or auto-clicking in game.</string>
 </resources>

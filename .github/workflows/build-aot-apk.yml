@@ -157,6 +157,8 @@ jobs:
           strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "logical-function+leaf+jump-table+EH+data-ptr harvest closure"
           strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "auto-Enter OFF (no profile/game pulses"
           ! strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q "profile dialog YES"
+          unzip -p out/*.apk 'classes*.dex' | strings | grep -m1 "remake-menu-v1"
+          ! unzip -l out/*.apk | grep -Ei '\.(exe|tiger)$'
       # ---- Save caches even if the build failed ----
       - name: Fix cache ownership for save
         if: always()

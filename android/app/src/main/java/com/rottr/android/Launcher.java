@@ -91,6 +91,9 @@ public class Launcher extends Activity {
     private int selectedCat = 0;
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
+    private Button continueBtn, loadBtn;
+    private LinearLayout loadPage;
+    // remake-menu-v1: this screen is both the Android launcher and main menu.
     private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private Button perfAsyncBtn, perfAffinityBtn, perfLatencyBtn, perfCacheBtn, perfLightBtn;
     private Button gfxScaleBtn, gfxTexBtn, gfxShadowBtn, gfxContactBtn, gfxAoBtn, gfxAaBtn,
@@ -425,6 +428,7 @@ public class Launcher extends Activity {
             String gpuModel = readSmallFile(new File("/sys/class/kgsl/kgsl-3d0/gpu_model"));
             if (!gpuModel.isEmpty()) sb.append("GPU: ").append(gpuModel).append('\n');
         }
+        sb.append("Menu: remake-menu-v1\n");
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("=================================================\n");
     }
@@ -599,23 +603,75 @@ public class Launcher extends Activity {
     }
 
     private void selectCategory(int idx) {
-        if (idx == 2) { finish(); return; } // Exit
         boolean reopen = contentPanel != null && contentPanel.getVisibility() == View.VISIBLE && selectedCat == idx;
         selectedCat = idx;
+        if (idx == 3) refreshLoadPage();
         if (contentPanel != null) contentPanel.setVisibility(reopen ? View.GONE : View.VISIBLE);
-        if (catBtns == null) return;
-        for (int i = 0; i < catBtns.length; i++) {
-            boolean sel = i == idx && !reopen;
-            catBtns[i].setTextColor(sel ? Color.WHITE : CREAM);
-            catBtns[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            catBtns[i].setBackground(sel
-                    ? rounded(Color.argb(105, 70, 52, 24), Color.argb(235, 232, 178, 84), 9)
-                    : rounded(Color.argb(150, 18, 24, 30), Color.argb(105, 200, 205, 210), 9));
-        }
         if (catPages != null) {
             for (int i = 0; i < catPages.length; i++) {
                 if (catPages[i] != null) catPages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
             }
+        }
+    }
+
+    /** Real save slots only. ROTTR.exe names them save%d.dat beside profile.dat;
+     *  Documents saves are routed to W64_SAVEDIR, with the user-dir Documents
+     *  tree kept as a legacy location. No profile.dat is counted as a save. */
+    private List<File> realSaveFiles() {
+        List<File> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        File[] roots = {
+                saveDir(this),
+                new File(userDir(this), "steam_saves"),
+                new File(userDir(this), "C/Users/Player/Documents/Rise of the Tomb Raider")
+        };
+        for (File root : roots) collectSaves(root, 0, out, seen);
+        out.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        return out;
+    }
+
+    private void collectSaves(File dir, int depth, List<File> out, java.util.Set<String> seen) {
+        if (dir == null || depth > 2) return;
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        for (File f : kids) {
+            if (f.isDirectory()) collectSaves(f, depth + 1, out, seen);
+            else if (f.length() > 0 && f.getName().toLowerCase(Locale.US).matches("save[0-9]+\.dat")) {
+                String key;
+                try { key = f.getCanonicalPath(); } catch (Exception e) { key = f.getAbsolutePath(); }
+                if (seen.add(key)) out.add(f);
+            }
+        }
+    }
+
+    private void refreshLoadPage() {
+        if (loadPage == null) return;
+        loadPage.removeAllViews();
+        loadPage.addView(sectionLabel(R.string.menu_load));
+        List<File> saves = realSaveFiles();
+        if (saves.isEmpty()) {
+            TextView t = new TextView(this);
+            t.setText(R.string.menu_no_saves);
+            t.setTextColor(CREAM_DIM);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            t.setPadding(dp(2), dp(6), dp(2), dp(6));
+            loadPage.addView(t);
+            return;
+        }
+        TextView note = new TextView(this);
+        note.setText(R.string.menu_direct_load_not_ready);
+        note.setTextColor(CREAM_DIM);
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        note.setPadding(dp(2), dp(4), dp(2), dp(8));
+        loadPage.addView(note);
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
+        for (File f : saves) {
+            Button b = featureButton(0, null);
+            b.setText(f.getName() + "  ·  " + fmt.format(new java.util.Date(f.lastModified()))
+                    + "  ·  " + Math.max(1, f.length() / 1024) + " KB");
+            b.setEnabled(false);
+            b.setAlpha(0.62f);
+            addFeature(loadPage, b);
         }
     }
 
@@ -703,94 +759,94 @@ public class Launcher extends Activity {
         root.addView(shade, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Top bar: unofficial badge left; Vulkan/res/fps + battery + gear right.
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(14), dp(8), dp(14), dp(4));
-        LinearLayout badge = new LinearLayout(this);
-        badge.setOrientation(LinearLayout.VERTICAL);
-        badge.setPadding(dp(12), dp(5), dp(12), dp(5));
-        badge.setBackground(rounded(Color.argb(165, 14, 18, 22), Color.argb(120, 210, 215, 220), 8));
-        TextView badgeTitle = new TextView(this);
-        badgeTitle.setText(R.string.unofficial_port);
-        badgeTitle.setTextColor(Color.WHITE);
-        badgeTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        badgeTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        badge.addView(badgeTitle);
-        TextView badgeSub = new TextView(this);
-        badgeSub.setText(getString(R.string.unofficial_port_sub, BuildConfig.VERSION_NAME));
-        badgeSub.setTextColor(Color.rgb(120, 220, 140));
-        badgeSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        badge.addView(badgeSub);
-        topBar.addView(badge);
-        View topSpacer = new View(this);
-        topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
-        topInfoChip = chip("");
-        topBar.addView(topInfoChip);
-        batteryChip = chip("");
-        LinearLayout.LayoutParams batLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        batLp.leftMargin = dp(8);
-        topBar.addView(batteryChip, batLp);
-        Button gearBtn = new Button(this);
-        gearBtn.setText("⚙");
-        gearBtn.setTextColor(CREAM);
-        gearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        gearBtn.setPadding(0, 0, 0, 0);
-        gearBtn.setBackground(rounded(Color.argb(165, 14, 18, 22), Color.argb(120, 210, 215, 220), 8));
-        gearBtn.setOnClickListener(v -> selectCategory(1));
-        LinearLayout.LayoutParams gearLp = new LinearLayout.LayoutParams(dp(40), dp(36));
-        gearLp.leftMargin = dp(8);
-        topBar.addView(gearBtn, gearLp);
-        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        topLp.gravity = Gravity.TOP;
-        root.addView(topBar, topLp);
-
-        // Left menu column: title + only 3 categories.
+        // Remake main menu (also the Android launcher): glass panel left,
+        // Lara/snow mountain right. No status bar, cloud-save or version text.
         LinearLayout menuCol = new LinearLayout(this);
         menuCol.setOrientation(LinearLayout.VERTICAL);
-        menuCol.setPadding(dp(28), dp(58), 0, dp(10));
+        menuCol.setPadding(dp(18), dp(14), dp(18), dp(10));
+        menuCol.setBackground(rounded(Color.argb(118, 18, 28, 38), Color.argb(150, 205, 220, 232), 16));
         TextView titleSmall = new TextView(this);
         titleSmall.setText(R.string.title_rise_of_the);
-        titleSmall.setTextColor(Color.rgb(214, 92, 62));
-        titleSmall.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        titleSmall.setGravity(Gravity.CENTER);
+        titleSmall.setTextColor(Color.rgb(220, 232, 242));
+        titleSmall.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         titleSmall.setTypeface(Typeface.DEFAULT_BOLD);
-        titleSmall.setLetterSpacing(0.42f);
-        titleSmall.setShadowLayer(dp(3), 0, dp(2), Color.argb(220, 0, 0, 0));
+        titleSmall.setLetterSpacing(0.38f);
         menuCol.addView(titleSmall);
         TextView title = new TextView(this);
         title.setText(R.string.title_tomb_raider);
+        title.setGravity(Gravity.CENTER);
         title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 42);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 27);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setShadowLayer(dp(4), 0, dp(2), Color.argb(230, 0, 0, 0));
-        title.setPadding(0, 0, 0, dp(14));
+        title.setShadowLayer(dp(3), 0, dp(2), Color.argb(220, 0, 0, 0));
+        title.setPadding(0, 0, 0, dp(10));
         menuCol.addView(title);
 
-        int[] catLabels = {R.string.cat_choose_game, R.string.cat_graphics_controls, R.string.cat_exit};
-        catBtns = new Button[catLabels.length];
-        for (int i = 0; i < catLabels.length; i++) {
-            final int idx = i;
-            Button cb = new Button(this);
-            cb.setText(catLabels[i]);
-            cb.setAllCaps(true);
-            cb.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            cb.setTextColor(CREAM);
-            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            cb.setPadding(dp(16), dp(6), dp(16), dp(6));
-            cb.setMinHeight(dp(46));
-            cb.setBackground(rounded(Color.argb(150, 18, 24, 30), Color.argb(105, 200, 205, 210), 9));
-            cb.setOnClickListener(v -> selectCategory(idx));
-            catBtns[i] = cb;
-            LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(dp(320), dp(48));
-            cbLp.bottomMargin = dp(9);
-            menuCol.addView(cb, cbLp);
-        }
-        FrameLayout.LayoutParams menuLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        menuLp.gravity = Gravity.START | Gravity.TOP;
+        java.util.function.BiFunction<String, Boolean, Button> menuButton = (label, highlighted) -> {
+            Button b = new Button(this);
+            b.setText(label);
+            b.setAllCaps(false);
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            b.setPadding(dp(18), 0, dp(14), 0);
+            b.setMinHeight(0);
+            b.setMinimumHeight(0);
+            if (highlighted) {
+                b.setTextColor(Color.WHITE);
+                b.setBackground(rounded(Color.argb(150, 24, 42, 60), Color.argb(255, 232, 190, 105), 22));
+            } else {
+                b.setTextColor(Color.rgb(22, 30, 38));
+                b.setBackground(rounded(Color.argb(238, 232, 238, 242), Color.argb(120, 255, 255, 255), 22));
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
+            lp.bottomMargin = dp(6);
+            menuCol.addView(b, lp);
+            return b;
+        };
+        continueBtn = menuButton.apply(getString(R.string.menu_continue), true);
+        continueBtn.setEnabled(false);
+        play = menuButton.apply(getString(R.string.menu_new_game), false);
+        play.setOnClickListener(v -> {
+            if (GameImporter.installed(gameDir(this))) startGame();
+            else { selectCategory(2); showStatus(R.string.status_no_data); }
+        });
+        loadBtn = menuButton.apply(getString(R.string.menu_load_button), false);
+        loadBtn.setOnClickListener(v -> {
+            if (GameImporter.installed(gameDir(this))) selectCategory(3);
+            else { selectCategory(2); showStatus(R.string.status_no_data); }
+        });
+        menuButton.apply(getString(R.string.menu_graphics), false)
+                .setOnClickListener(v -> selectCategory(0));
+        menuButton.apply(getString(R.string.menu_controls), false)
+                .setOnClickListener(v -> selectCategory(1));
+        menuButton.apply(getString(R.string.menu_exit), false)
+                .setOnClickListener(v -> finish());
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.argb(110, 220, 232, 242));
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+        divLp.topMargin = dp(2);
+        divLp.bottomMargin = dp(4);
+        menuCol.addView(divider, divLp);
+        Button optionsBtn = new Button(this);
+        optionsBtn.setText(R.string.menu_options);
+        optionsBtn.setAllCaps(false);
+        optionsBtn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        optionsBtn.setTextColor(Color.rgb(232, 190, 105));
+        optionsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        optionsBtn.setPadding(dp(8), 0, dp(8), 0);
+        optionsBtn.setMinHeight(0);
+        optionsBtn.setMinimumHeight(0);
+        optionsBtn.setBackgroundColor(Color.TRANSPARENT);
+        optionsBtn.setOnClickListener(v -> selectCategory(2));
+        menuCol.addView(optionsBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(30)));
+        FrameLayout.LayoutParams menuLp = new FrameLayout.LayoutParams(dp(302),
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        menuLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        menuLp.leftMargin = dp(18);
         root.addView(menuCol, menuLp);
 
         // Progress / status panel (import progress, transient messages).
@@ -827,10 +883,10 @@ public class Launcher extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
         barLp.topMargin = dp(8);
         progressPanel.addView(bar, barLp);
-        FrameLayout.LayoutParams ppLp = new FrameLayout.LayoutParams(dp(520), ViewGroup.LayoutParams.WRAP_CONTENT);
+        FrameLayout.LayoutParams ppLp = new FrameLayout.LayoutParams(dp(430), ViewGroup.LayoutParams.WRAP_CONTENT);
         ppLp.gravity = Gravity.TOP | Gravity.START;
-        ppLp.leftMargin = dp(28);
-        ppLp.topMargin = dp(300);
+        ppLp.leftMargin = dp(336);
+        ppLp.topMargin = dp(14);
         root.addView(progressPanel, ppLp);
 
         // Feature buttons (same actions/prefs, grouped into the 2 content categories).
@@ -968,15 +1024,7 @@ public class Launcher extends Activity {
         helpView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         helpView.setPadding(dp(2), dp(6), dp(2), dp(4));
 
-        // Choose Game: game choosing / import only.
-        LinearLayout pageGame = categoryPage();
-        pageGame.addView(sectionLabel(R.string.sec_game_data));
-        addFeature(pageGame, importBtn);
-        addFeature(pageGame, packBtn);
-        pageGame.addView(locationView);
-        pageGame.addView(helpView);
-
-        // Graphics & Controls: everything else.
+        // Graphics: existing real preset/resolution/FPS/compression/perf switches.
         LinearLayout pageGfx = categoryPage();
         pageGfx.addView(sectionLabel(R.string.sec_graphics));
         addFeature(pageGfx, presetBtn);
@@ -1002,41 +1050,54 @@ public class Launcher extends Activity {
         addFeature(pageGfx, perfLatencyBtn);
         addFeature(pageGfx, perfCacheBtn);
         addFeature(pageGfx, perfLightBtn);
-        addFeature(pageGfx, hudBtn);
-        pageGfx.addView(sectionLabel(R.string.sec_engine));
-        addFeature(pageGfx, drvBtn);
-        addFeature(pageGfx, importDrvBtn);
-        addFeature(pageGfx, removeDrvBtn);
-        pageGfx.addView(sectionLabel(R.string.sec_gamepad));
-        addFeature(pageGfx, gamepadBtn);
-        addFeature(pageGfx, touchBtn);
-        addFeature(pageGfx, padCustomizeBtn);
-        addFeature(pageGfx, padPopupBtn);
-        addFeature(pageGfx, resetPadBtn);
-        if (clearJitBtn != null) addFeature(pageGfx, clearJitBtn);
-        pageGfx.addView(sectionLabel(R.string.sec_logs));
-        addFeature(pageGfx, copyLogBtn);
-        addFeature(pageGfx, exportLogBtn);
-        pageGfx.addView(sectionLabel(R.string.sec_about));
+
+        // Controls: existing real gamepad/touch layout customization.
+        LinearLayout pageControls = categoryPage();
+        pageControls.addView(sectionLabel(R.string.sec_gamepad));
+        addFeature(pageControls, gamepadBtn);
+        addFeature(pageControls, touchBtn);
+        addFeature(pageControls, padCustomizeBtn);
+        addFeature(pageControls, padPopupBtn);
+        addFeature(pageControls, resetPadBtn);
+
+        // Bottom Options: launcher customization and app management.
+        LinearLayout pageOptions = categoryPage();
+        pageOptions.addView(sectionLabel(R.string.sec_game_data));
+        addFeature(pageOptions, importBtn);
+        addFeature(pageOptions, packBtn);
+        pageOptions.addView(locationView);
+        pageOptions.addView(helpView);
+        pageOptions.addView(sectionLabel(R.string.sec_launcher));
+        addFeature(pageOptions, hudBtn);
+        addFeature(pageOptions, drvBtn);
+        addFeature(pageOptions, importDrvBtn);
+        addFeature(pageOptions, removeDrvBtn);
+        if (clearJitBtn != null) addFeature(pageOptions, clearJitBtn);
+        pageOptions.addView(sectionLabel(R.string.sec_logs));
+        addFeature(pageOptions, copyLogBtn);
+        addFeature(pageOptions, exportLogBtn);
+        pageOptions.addView(sectionLabel(R.string.sec_about));
         TextView aboutView = new TextView(this);
         aboutView.setText(getString(R.string.about_text, BuildConfig.VERSION_NAME));
         aboutView.setTextColor(CREAM_DIM);
         aboutView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         aboutView.setPadding(dp(2), dp(2), dp(2), dp(4));
-        pageGfx.addView(aboutView);
-        addFeature(pageGfx, featureButton(R.string.btn_repo, v -> {
+        pageOptions.addView(aboutView);
+        addFeature(pageOptions, featureButton(R.string.btn_repo, v -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW,
-                        Uri.parse("https://github.com/Rinto02/rise-of-the-tomb-raider-android")));
+                        Uri.parse("https://github.com/Rinto02/rise-of-the-tomb-raider-android-aot")));
             } catch (Exception ignored) { }
         }));
+
+        loadPage = categoryPage();
 
         // Content panel beside the menu (hidden until a category is tapped).
         contentPanel = new LinearLayout(this);
         contentPanel.setOrientation(LinearLayout.VERTICAL);
         contentPanel.setVisibility(View.GONE);
         contentPanel.setBackground(rounded(Color.argb(208, 10, 14, 18), Color.argb(190, 232, 178, 84), 14));
-        catPages = new View[]{pageGame, pageGfx};
+        catPages = new View[]{pageGfx, pageControls, pageOptions, loadPage};
         FrameLayout pageHost = new FrameLayout(this);
         for (View page : catPages) {
             ScrollView pageScroll = new ScrollView(this);
@@ -1050,60 +1111,13 @@ public class Launcher extends Activity {
         catPages = wrappers;
         contentPanel.addView(pageHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(dp(440), ViewGroup.LayoutParams.MATCH_PARENT);
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(dp(430), ViewGroup.LayoutParams.MATCH_PARENT);
         panelLp.gravity = Gravity.START | Gravity.TOP;
-        panelLp.leftMargin = dp(372);
-        panelLp.topMargin = dp(64);
-        panelLp.bottomMargin = dp(64);
+        panelLp.leftMargin = dp(334);
+        panelLp.topMargin = dp(14);
+        panelLp.bottomMargin = dp(14);
         root.addView(contentPanel, panelLp);
 
-        // Bottom-right: TAP TO START / LAUNCH GAME + build info box.
-        LinearLayout playCol = new LinearLayout(this);
-        playCol.setOrientation(LinearLayout.VERTICAL);
-        playCol.setGravity(Gravity.END);
-        readyPill = new TextView(this);
-        readyPill.setText(R.string.not_ready);
-        readyPill.setTextColor(CREAM);
-        readyPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        readyPill.setAllCaps(true);
-        readyPill.setPadding(dp(14), dp(5), dp(14), dp(5));
-        readyPill.setBackground(rounded(Color.argb(170, 14, 16, 12), Color.argb(150, 232, 178, 84), 20));
-        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pillLp.bottomMargin = dp(6);
-        playCol.addView(readyPill, pillLp);
-        play = new Button(this);
-        play.setText(R.string.tap_to_start);
-        play.setAllCaps(true);
-        play.setTextColor(Color.WHITE);
-        play.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        play.setTypeface(Typeface.DEFAULT_BOLD);
-        play.setBackground(rounded(Color.argb(185, 24, 26, 24), Color.argb(235, 232, 178, 84), 12));
-        play.setOnClickListener(v -> startGame());
-        playCol.addView(play, new LinearLayout.LayoutParams(dp(330), dp(52)));
-        TextView buildInfo = new TextView(this);
-        buildInfo.setText(getString(R.string.build_info, BuildConfig.VERSION_NAME));
-        buildInfo.setTextColor(CREAM_DIM);
-        buildInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        buildInfo.setGravity(Gravity.END);
-        buildInfo.setPadding(dp(12), dp(7), dp(12), dp(7));
-        buildInfo.setBackground(rounded(Color.argb(175, 12, 16, 20), Color.argb(100, 210, 215, 220), 10));
-        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        infoLp.topMargin = dp(8);
-        playCol.addView(buildInfo, infoLp);
-        FrameLayout.LayoutParams playLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        playLp.gravity = Gravity.BOTTOM | Gravity.END;
-        playLp.rightMargin = dp(18);
-        playLp.bottomMargin = dp(14);
-        root.addView(playCol, playLp);
-
-
-        // Highlight Choose Game like the design; panel opens on tap.
-        catBtns[0].setTextColor(Color.WHITE);
-        catBtns[0].setTypeface(Typeface.DEFAULT_BOLD);
-        catBtns[0].setBackground(rounded(Color.argb(105, 70, 52, 24), Color.argb(235, 232, 178, 84), 9));
         updateTopChips();
         updateSettingButtons();
         updateJitCacheButton();
@@ -1128,7 +1142,7 @@ public class Launcher extends Activity {
 
     /** Transient message in the panel under the title (import progress,
      *  log/driver results). Game location is NOT shown there anymore;
-     *  it lives in Choose Game (locationView). Auto-hides when idle. */
+     *  it lives in Options (locationView). Auto-hides when idle. */
     private void showStatus(CharSequence msg) {
         if (status == null) return;
         status.setText(msg);
@@ -1159,10 +1173,20 @@ public class Launcher extends Activity {
         packSearch.add(GameImporter.HUB_FALLBACK);
         File pack = ok ? null : GameImporter.findPack(packSearch);
         if (pack != null && importer == null) { unpack(pack, pack::delete); return; }
-        play.setEnabled(ok);
-        play.setAlpha(ok ? 1f : 0.45f);
-        if (readyPill != null) readyPill.setText(ok ? R.string.ready_to_launch : R.string.not_ready);
-        if (catBtns != null && catBtns.length > 0) catBtns[0].setText(ok ? R.string.cat_game_imported : R.string.cat_choose_game);
+        play.setEnabled(true);
+        play.setAlpha(1f);
+        play.setText(ok ? R.string.menu_new_game : R.string.menu_import_game);
+        List<File> saves = ok ? realSaveFiles() : new ArrayList<>();
+        if (continueBtn != null) {
+            // ROTTR.exe has no proven direct-Continue command-line/load entry
+            // (only -nolauncher/-benchmark style args; save%d.dat + UiMenuStateMainMenu).
+            // Never fake it with normal boot or Enter/A injection.
+            continueBtn.setEnabled(false);
+            continueBtn.setAlpha(0.58f);
+            continueBtn.setText(saves.isEmpty() ? R.string.menu_continue_no_save
+                    : R.string.menu_continue_not_ready);
+        }
+        refreshLoadPage();
         if (ok) {
             String src;
             if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);
@@ -1176,10 +1200,9 @@ public class Launcher extends Activity {
     }
 
     private void setBusy(boolean busy) {
-        boolean ready = !busy && GameImporter.installed(gameDir(this));
-        play.setEnabled(ready);
-        play.setAlpha(ready ? 1f : 0.45f);
-        if (readyPill != null) readyPill.setText(ready ? R.string.ready_to_launch : R.string.not_ready);
+        play.setEnabled(!busy);
+        play.setAlpha(busy ? 0.45f : 1f);
+        if (loadBtn != null) loadBtn.setEnabled(!busy);
         importBtn.setEnabled(!busy);
         packBtn.setEnabled(!busy);
         if (progressPanel != null) progressPanel.setVisibility(busy ? View.VISIBLE : View.GONE);
@@ -1215,7 +1238,7 @@ public class Launcher extends Activity {
                 setBusy(false);
                 refresh();
                 boolean ok = GameImporter.installed(gameDir(this));
-                play.setEnabled(ok);
+                play.setEnabled(true);
                 showStatus(ok ? getString(R.string.status_ready_to_play, res.message) : res.message);
             });
         }, "unpack").start();
