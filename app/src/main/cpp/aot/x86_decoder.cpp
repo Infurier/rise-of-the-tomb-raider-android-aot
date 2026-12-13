@@ -113,6 +113,9 @@ bool decode_one(const uint8_t* b, size_t size, uint32_t rva, Decoded& out) {
     bool addr67 = false;
     while (i < size && is_legacy_prefix(b[i])) {
         if (b[i] == 0x66) out.operand16 = true;
+        if (b[i] == 0xF2) out.prefix_f2 = true;
+        if (b[i] == 0xF3) out.prefix_f3 = true;
+        if (b[i] == 0xF0) out.prefix_f0 = true;
         if (b[i] == 0x67) addr67 = true;
         ++i;
     }
@@ -143,12 +146,12 @@ bool decode_one(const uint8_t* b, size_t size, uint32_t rva, Decoded& out) {
             modrm = true;
             imm_size = 0;
             if (i >= size) return false;
-            ++i;                     // third opcode byte
+            out.opcode3 = b[i++];    // third opcode byte
         } else if (op2 == 0x3A) {    // three-byte SSE: ModRM + imm8
             modrm = true;
             imm_size = 1;
             if (i >= size) return false;
-            ++i;
+            out.opcode3 = b[i++];
         } else {
             imm_size = two_byte_imm_size(op2, &modrm);
             if (imm_size < 0) {
@@ -201,7 +204,11 @@ bool decode_one(const uint8_t* b, size_t size, uint32_t rva, Decoded& out) {
             out.has_sib = true;
             out.sib_scale = sib >> 6;
             out.sib_index = ((sib >> 3) & 7) | ((out.rex & 0x2) ? 8 : 0);
-            out.rm_full = base | ((out.rex & 0x1) ? 8 : 0);
+            out.sib_has_index = !(((sib >> 3) & 7) == 4 &&
+                                  !(out.rex & 0x2));
+            out.sib_base = base | ((out.rex & 0x1) ? 8 : 0);
+            out.sib_has_base = !(out.mod == 0 && base == 5);
+            out.rm_full = out.sib_base;
             if (out.mod == 0 && base == 5) {
                 if (i + 4 > size) return false;
                 out.disp = read_i32(b + i);

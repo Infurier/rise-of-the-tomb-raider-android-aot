@@ -10,7 +10,10 @@
 // them; R10/R11 are caller-saved scratch in both ABIs.
 //   RAX x19  RCX x20  RDX x21  RBX x22  RSP x23  RBP x24
 //   RSI x25  RDI x26  R8  x27  R9  x28  R10 x9   R11 x10
-//   R12-R15: not yet pinned (coverage miss if used by covered ops)
+//   R12 x12  R13 x13  R14 x14  R15 x15 (caller-saved host regs:
+//   the HLE thunk must preserve x12-x15 and q0-q15 around host
+//   calls; guest-to-guest calls preserve them by construction)
+//   XMM0-XMM15 -> v0-v15. Scratch: x16/x17, v30/v31.
 // Guest RFLAGS arithmetic flags map to ARM64 NZCV for the covered
 // add/sub/cmp forms; CF polarity differs (x86 borrow vs ARM carry)
 // and is handled when conditional branches are covered.
@@ -44,6 +47,8 @@ uint32_t arm64_ldr_post(uint8_t rt, uint8_t rn, int imm9);
 // Host ARM64 register for a guest register index (0=RAX..15=R15),
 // or -1 when not pinned in the skeleton.
 int guest_reg_host(int guest_reg);
+// Host NEON register for guest XMM index 0-15 (identity v0-v15), -1 else.
+int guest_xmm_host(int guest_xmm);
 
 struct Relocation {
     size_t word_index = 0;   // in TranslatedFunction::words
@@ -67,16 +72,17 @@ struct TranslatedFunction {
 };
 
 // Translate one guest function (bytes at guest_rva, `size` bytes).
-// Covered today: nop, int3 padding, push/pop reg, mov reg/reg,
-// mov reg/imm64, xor reg/reg (zeroing), add/sub reg/imm8/imm32,
-// lea reg,[rip+disp] (as movz/movk of the guest VA — the runtime
-// maps the guest image at a fixed base), call/jmp/jcc direct
-// (relocation; parity conditions are misses — ARM64 has no PF),
-// add/sub/cmp/test/xor/or/and reg forms, shifts by imm8,
-// movzx/movsx, load/store reg,[reg+disp], ret. Everything else is a
-// recorded miss + BRK. Coverage is measured against the real exe in
-// the host test's optional mode; the goal is the hot integer core
-// first, since AOT speed comes from native code with no dispatch.
+// Covered: general ModRM/SIB/RIP addressing; 8/16/32/64-bit mov,
+// ALU (add/or/and/sub/xor/cmp/test), inc/dec/neg/not, imul/mul,
+// shifts, lea, push/pop, cmov/setcc, movzx/movsx/movsxd, direct
+// call/jmp/jcc (relocation; parity = miss, ARM64 has no PF), and
+// the SSE2 core: packed/scalar FP arithmetic, moves, logic,
+// integer packed ops, shuffles/unpacks, converts, compares.
+// Everything else is a recorded miss + BRK. Known divergences to
+// fix before claiming correctness: packed min/max NaN handling,
+// shufps/pshufb index masking, flag details (PF/AF, shift flags),
+// indirect call/jmp dispatch (miss until the AOT dispatch table
+// lands — never branch to a guest VA as if it were host code).
 TranslatedFunction translate_function(const uint8_t* bytes, size_t size,
                                       uint32_t guest_rva,
                                       uint64_t image_base);

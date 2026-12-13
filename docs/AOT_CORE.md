@@ -74,11 +74,36 @@ applicationId, Java package, JNI symbol).
   instructions, **1,580,366 misses** (~49% covered) after the
   hot-core expansion (was 2,299,640). SSE2/XMM is the next block.
 
+## SSE2 + HLE runtime + DXVK bridge (2026-12-13, autopilot)
+
+- **Translator**: general ModRM/SIB/RIP addressing, 8/16/32/64-bit
+  integer forms, SSE2 packed/scalar FP + integer NEON, shuffles,
+  converts, compares, div, indirect call/jmp dispatch relocations
+  (cond -2/-3 resolver; 128-bit div cond -4/-5). Verified against
+  the owner's exe: **3,111,955 instructions, 6,495 misses (99.8%
+  covered)**, up from 49.2%. Remaining misses are mostly parity
+  branches, string ops, x87, and rare forms — each is a BRK trap,
+  never silent wrong code. Known divergences documented in
+  `translator.h` (packed min/max NaN, flag details).
+- **HLE runtime** (`aot/hle_runtime.*`): real implementations for
+  error/identity/time, heap + VirtualAlloc (mmap), in-memory
+  registry, module handles (DX11 bridge token), system info
+  (AVX never advertised), interlocked ops, user32 trivial queries,
+  CRT errno. Coverage on the owner's exe: **912 imports = 51
+  implemented + 5 skeleton + 131 honest failure + 725
+  unimplemented** (29 by ordinal).
+- **DXVK bridge** (`aot/dxvk_bridge.*`, plan in `docs/DXVK.md`):
+  config/env/conf generation from the perf model, COM method table
+  for the AOT thunk generator, present stats. Library not yet
+  vendored: `dxvk_available()` is honestly false.
+- Package remains **`com.rottr.android`** everywhere.
+
 ## Not yet
 
-- SSE2/XMM translator coverage; full guest memory/flags model
-- HLE implementations behind the routes (747 unimplemented)
-- DX11 → Vulkan layer behind the hook point
+- AOT bundle builder + indirect dispatch resolver + guest loader
+- COM thunk generator; DXVK-Native library vendoring (pinned fetch)
+- Remaining HLE surface (725 unimplemented: files, threads, window/
+  input, audio, sockets, MSVCP140)
 - Indirect-target coverage gate on device
 - Nothing boots yet; no FPS claim. Performance target and design:
   `docs/PERFORMANCE.md` (GameHub benchmark 80-100 stable, 120 peak).

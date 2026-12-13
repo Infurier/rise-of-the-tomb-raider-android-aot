@@ -39,6 +39,10 @@ struct Decoded {
     bool rex_w = false;
     uint8_t rex = 0;
     bool operand16 = false;    // 66 prefix
+    bool prefix_f2 = false;    // REPNE / scalar-double SSE prefix
+    bool prefix_f3 = false;    // REP / scalar-single SSE prefix
+    bool prefix_f0 = false;    // LOCK
+    uint8_t opcode3 = 0;       // 0F 38/3A third opcode byte
     bool vex = false;          // VEX/EVEX seen (unsupported: no AVX)
     bool has_modrm = false;
     uint8_t mod = 0, reg = 0, rm = 0;      // raw ModRM fields
@@ -48,6 +52,9 @@ struct Decoded {
     bool has_disp = false;
     int32_t disp = 0;                      // ModRM displacement
     uint8_t sib_index = 0, sib_scale = 0;  // valid when rm==4, mod!=3
+    uint8_t sib_base = 0;      // REX.B applied; valid when has_sib
+    bool sib_has_base = false; // false: disp32 absolute, no base
+    bool sib_has_index = false;  // index field 4 without REX.X = none
     bool has_sib = false;
     bool has_rip_target = false;
     uint32_t rip_target = 0;               // RVA (mod=0, rm=5)

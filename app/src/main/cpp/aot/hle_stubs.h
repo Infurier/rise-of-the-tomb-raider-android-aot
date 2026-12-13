@@ -22,6 +22,7 @@
 namespace rottr::aot {
 
 enum class HleDisposition {
+    kImplemented,  // real implementation in hle_runtime.cpp
     kSkeleton,
     kHonestFailure,
     kUnimplemented,
@@ -42,6 +43,7 @@ const char* hle_disposition_name(HleDisposition d);
 // are skeleton-bound, honest-failure, or still unimplemented.
 struct HleCoverage {
     size_t total = 0;
+    size_t implemented = 0;
     size_t skeleton = 0;
     size_t honest_failure = 0;
     size_t unimplemented = 0;

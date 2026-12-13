@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 project(rottr_aot CXX)
-add_library(rottr_aot SHARED pe_census.cpp aot/aot_core.cpp aot/x86_decoder.cpp aot/decoder_harvest.cpp aot/translator.cpp aot/hle_stubs.cpp aot/perf.cpp)
+add_library(rottr_aot SHARED pe_census.cpp aot/aot_core.cpp aot/x86_decoder.cpp aot/decoder_harvest.cpp aot/translator.cpp aot/hle_stubs.cpp aot/hle_runtime.cpp aot/dxvk_bridge.cpp aot/perf.cpp)
 target_compile_features(rottr_aot PRIVATE cxx_std_17)
 target_compile_options(rottr_aot PRIVATE -O2 -Wall -Wextra)
 find_library(log-lib log)

@@ -1,5 +1,7 @@
 #include "hle_stubs.h"
 
+#include "hle_runtime.h"
+
 #include <algorithm>
 #include <cctype>
 #include <unordered_map>
@@ -94,6 +96,10 @@ HleStub resolve_hle(const std::string& dll_name,
         // fake success.
         return stub;
     }
+    if (hle_implemented(dll_name, symbol)) {
+        stub.disposition = HleDisposition::kImplemented;
+        return stub;
+    }
     if (is_offline_dll(dll)) {
         stub.disposition = HleDisposition::kHonestFailure;
         stub.return_value = 0;  // NULL/FALSE per Steam/EOS init contract
@@ -109,6 +115,7 @@ HleStub resolve_hle(const std::string& dll_name,
 
 const char* hle_disposition_name(HleDisposition d) {
     switch (d) {
+        case HleDisposition::kImplemented: return "implemented";
         case HleDisposition::kSkeleton: return "skeleton";
         case HleDisposition::kHonestFailure: return "honest failure";
         case HleDisposition::kUnimplemented: return "UNIMPLEMENTED";
@@ -127,6 +134,9 @@ HleCoverage hle_coverage(const PeImage& image) {
                 continue;
             }
             switch (resolve_hle(dll.name, fn.name).disposition) {
+                case HleDisposition::kImplemented:
+                    ++cov.implemented;
+                    break;
                 case HleDisposition::kSkeleton: ++cov.skeleton; break;
                 case HleDisposition::kHonestFailure:
                     ++cov.honest_failure;

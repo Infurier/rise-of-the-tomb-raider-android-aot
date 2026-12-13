@@ -1,6 +1,8 @@
 // Host test for the AOT core: synthetic PE only, no game files.
 #include "../app/src/main/cpp/aot/aot_core.h"
 #include "../app/src/main/cpp/aot/decoder_harvest.h"
+#include "../app/src/main/cpp/aot/dxvk_bridge.h"
+#include "../app/src/main/cpp/aot/hle_runtime.h"
 #include "../app/src/main/cpp/aot/hle_stubs.h"
 #include "../app/src/main/cpp/aot/perf.h"
 #include "../app/src/main/cpp/aot/translator.h"
@@ -174,7 +176,8 @@ int main(int argc, char** argv) {
     assert(arm64_str_pre(0, 31, -16) == 0xF81F0FE0u); // str x0,[sp,#-16]!
     assert(arm64_ldr_post(0, 31, 16) == 0xF84107E0u); // ldr x0,[sp],#16
     assert(guest_reg_host(0) == 19 && guest_reg_host(4) == 23);
-    assert(guest_reg_host(15) == -1);
+    assert(guest_reg_host(15) == 15);
+    assert(guest_xmm_host(15) == 15 && guest_xmm_host(16) == -1);
 
     // ---- translator skeleton --------------------------------------
     // push rbp; mov rbp,rsp; xor eax,eax; call +0x10; pop rbp; ret
@@ -189,14 +192,18 @@ int main(int argc, char** argv) {
            tf.relocations[0].link);
     assert(tf.words.back() == arm64_ret());
     // Unsupported guest op -> recorded miss + BRK, never silent.
-    uint8_t bad_code[] = {0x0F, 0x28, 0x01, 0xC3};  // movaps xmm0,[rcx]
+    uint8_t sse_code[] = {0x0F, 0x28, 0x01, 0xC3};  // movaps xmm0,[rcx]
+    TranslatedFunction sf =
+        translate_function(sse_code, sizeof sse_code, 0x1000, 0x140000000ull);
+    assert(sf.misses.empty());
+    uint8_t bad_code[] = {0x0F, 0x0B, 0xC3};  // ud2: honest miss
     TranslatedFunction bf =
         translate_function(bad_code, sizeof bad_code, 0x1000, 0x140000000ull);
     assert(bf.misses.size() == 1 && bf.words[0] == arm64_brk());
 
     // ---- HLE stub registry ----------------------------------------
     assert(resolve_hle("KERNEL32.dll", "IsDebuggerPresent").disposition ==
-           HleDisposition::kSkeleton);
+           HleDisposition::kImplemented);
     assert(resolve_hle("steam_api64.dll", "SteamAPI_Init").disposition ==
            HleDisposition::kHonestFailure);
     assert(resolve_hle("EOSSDK-Win64-Shipping.dll", "EOS_Initialize")
@@ -219,9 +226,9 @@ int main(int argc, char** argv) {
                           0x48, 0x8B, 0x4C, 0x24, 0x20, 0xC3};
         TranslatedFunction t =
             translate_function(code, sizeof code, 0x1000, 0x140000000ull);
-        // SIB load is a miss in the skeleton; cmp/jne/ret covered.
+        // cmp/jne/SIB load/ret all covered now.
         assert(t.relocations.size() == 1 && t.relocations[0].cond == 1);
-        assert(t.misses.size() == 1);
+        assert(t.misses.empty());
     }
     {
         PerfConfig fast = preset_fastest();
@@ -242,6 +249,103 @@ int main(int argc, char** argv) {
         fg.zerofg = ZeroFg::kX2;
         FramePacer fg_pacer{fg};
         assert(fg_pacer.interval_ns() == (1000000000 / 30) / 2);
+    }
+
+    // ---- SSE2 translator ------------------------------------------
+    {
+        // movaps xmm0,[rcx]; addps xmm0,xmm1; mulss xmm2,[rdx];
+        // xorps xmm3,xmm3; shufps xmm0,xmm1,0x44; ret
+        uint8_t code[] = {0x0F, 0x28, 0x01, 0x0F, 0x58, 0xC1,
+                          0xF3, 0x0F, 0x59, 0x12, 0x0F, 0x57, 0xDB,
+                          0x0F, 0xC6, 0xC1, 0x44, 0xC3};
+        TranslatedFunction t =
+            translate_function(code, sizeof code, 0x1000, 0x140000000ull);
+        assert(t.misses.empty());
+        // addps xmm0,xmm1 -> fadd v0.4s,v0.4s,v1.4s = 4E03D400
+        bool saw_fadd = false;
+        for (uint32_t w : t.words) saw_fadd |= w == 0x4E03D400u;
+        assert(saw_fadd);
+    }
+    {
+        // Indirect call [rax] -> dispatch relocation cond -2.
+        uint8_t code[] = {0xFF, 0xD0, 0xC3};
+        TranslatedFunction t =
+            translate_function(code, sizeof code, 0x1000, 0x140000000ull);
+        assert(t.misses.empty());
+        assert(t.relocations.size() == 1 &&
+               t.relocations[0].cond == -2);
+    }
+
+    // ---- HLE runtime ----------------------------------------------
+    {
+        hle_reset_state_for_tests();
+        uint64_t args[8] = {};
+        uint64_t rv = 0;
+        args[0] = 1234;
+        assert(hle_call("KERNEL32.dll", "SetLastError", args, rv) ==
+               HleCallResult::kOk);
+        assert(hle_call("KERNEL32.dll", "GetLastError", args, rv) ==
+                   HleCallResult::kOk && rv == 1234);
+        assert(hle_call("KERNEL32.dll", "IsProcessorFeaturePresent",
+                        args, rv) == HleCallResult::kOk);
+        args[0] = 6;  // PF_XMMI
+        assert(hle_call("KERNEL32.dll", "IsProcessorFeaturePresent",
+                        args, rv) == HleCallResult::kOk && rv == 1);
+        args[0] = 39;  // AVX: never advertised
+        assert(hle_call("KERNEL32.dll", "IsProcessorFeaturePresent",
+                        args, rv) == HleCallResult::kOk && rv == 0);
+        // Heap round-trip
+        args[0] = 0; args[1] = 0x8; args[2] = 64;
+        assert(hle_call("KERNEL32.dll", "HeapAlloc", args, rv) ==
+                   HleCallResult::kOk && rv != 0);
+        uint64_t ptr = rv;
+        assert(reinterpret_cast<uint8_t*>(uintptr_t(ptr))[0] == 0);
+        args[0] = 0; args[1] = 0; args[2] = ptr;
+        assert(hle_call("KERNEL32.dll", "HeapFree", args, rv) ==
+                   HleCallResult::kOk && rv == 1);
+        // Registry round-trip (wide)
+        uint16_t subkey[] = {'G', 'r', 'a', 'p', 'h', 'i', 'c', 's', 0};
+        uint16_t valname[] = {'D', 'X', '1', '1', 0};
+        uint64_t handle = 0;
+        args[0] = 0x80000001ull;  // HKEY_CURRENT_USER token
+        args[1] = uint64_t(uintptr_t(subkey));
+        args[7] = uint64_t(uintptr_t(&handle));
+        assert(hle_call("ADVAPI32.dll", "RegCreateKeyExW", args, rv) ==
+                   HleCallResult::kOk && rv == 0 && handle != 0);
+        uint32_t dx11 = 1;
+        args[0] = handle;
+        args[1] = uint64_t(uintptr_t(valname));
+        args[4] = uint64_t(uintptr_t(&dx11));
+        args[5] = 4;
+        assert(hle_call("ADVAPI32.dll", "RegSetValueExW", args, rv) ==
+                   HleCallResult::kOk && rv == 0);
+        uint32_t out = 0, cap = 4;
+        args[4] = uint64_t(uintptr_t(&out));
+        args[5] = uint64_t(uintptr_t(&cap));
+        assert(hle_call("ADVAPI32.dll", "RegQueryValueExW", args, rv) ==
+                   HleCallResult::kOk && rv == 0 && out == 1);
+        // Honest failure + unimplemented stay honest.
+        assert(hle_call("steam_api64.dll", "SteamAPI_Init", args, rv) ==
+               HleCallResult::kHonestFailure);
+        assert(hle_call("KERNEL32.dll", "CreateFileW", args, rv) ==
+               HleCallResult::kUnimplemented);
+        assert(resolve_hle("KERNEL32.dll", "HeapAlloc").disposition ==
+               HleDisposition::kImplemented);
+    }
+
+    // ---- DXVK bridge ----------------------------------------------
+    {
+        PerfConfig fast = preset_fastest();
+        DxvkConfig cfg = dxvk_config_for(fast, "/tmp/cache");
+        assert(cfg.async_compile && cfg.state_cache);
+        assert(cfg.max_frame_latency == 1);
+        assert(dxvk_conf_text(cfg).find("maxFrameLatency") !=
+               std::string::npos);
+        assert(!dxvk_available());  // honest until library vendored
+        assert(!dxvk_com_methods().empty());
+        uint64_t before = present_stats().real_presents;
+        note_real_present(1000);
+        assert(present_stats().real_presents == before + 1);
     }
 
     // Optional: verify against the owner's real exe (parse-only).
@@ -274,10 +378,10 @@ int main(int argc, char** argv) {
             rh.rip_code_candidates, rh.imm_code_candidates,
             rh.entries.size());
         std::printf(
-            "real exe HLE: total=%zu skeleton=%zu honest_failure=%zu "
-            "unimplemented=%zu ordinal=%zu\n",
-            cov.total, cov.skeleton, cov.honest_failure,
-            cov.unimplemented, cov.ordinal_imports);
+            "real exe HLE: total=%zu implemented=%zu skeleton=%zu "
+            "honest_failure=%zu unimplemented=%zu ordinal=%zu\n",
+            cov.total, cov.implemented, cov.skeleton,
+            cov.honest_failure, cov.unimplemented, cov.ordinal_imports);
         // Translator coverage sample over every harvested function.
         size_t t_insns = 0, t_misses = 0, t_words = 0;
         for (const FunctionRange& fr : real.pdata_functions) {

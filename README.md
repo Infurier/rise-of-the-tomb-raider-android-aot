@@ -46,12 +46,16 @@ Unofficial native Android port project for the **PC version** of
    The APK imports your exe and re-verifies the census on device.
 2. **AOT core** — in progress ([`docs/AOT_CORE.md`](docs/AOT_CORE.md)):
    PE parser, decoder harvest (83,102 entry candidates verified
-   against the owner's exe), translator skeleton (~49% of guest
-   instructions covered, misses are BRK traps), HLE stub registry
-   (34 skeleton / 131 honest-failure / 747 unimplemented of 912
-   imports), DX11 hook point, frame pacing + graphics switches +
-   optional ZeroFG (off by default). Next: SSE2/XMM translator
-   coverage, HLE implementations, DX11→Vulkan layer.
+   against the owner's exe), translator with general addressing +
+   SSE2/XMM core (**99.8% of guest instructions covered** on the
+   owner's exe; remaining misses are BRK traps, mostly parity/
+   string/x87 forms), indirect dispatch relocations, HLE runtime
+   (51 implemented / 5 skeleton / 131 honest-failure / 725
+   unimplemented of 912 imports), DXVK bridge config/binding
+   ([`docs/DXVK.md`](docs/DXVK.md), library not yet vendored),
+   frame pacing + graphics switches + optional ZeroFG (off by
+   default). Next: AOT bundle builder + dispatch resolver, COM
+   thunk generator, remaining HLE surface.
 3. **Coverage gate** — log every AOT miss boot → menu → gameplay on
    device; expand the harvest until misses are zero.
 4. **Device proof before any claim** — log + HUD screenshot for

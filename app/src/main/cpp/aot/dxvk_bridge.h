@@ -1,0 +1,89 @@
+// DX11 -> Vulkan bridge (DXVK-Native) integration surface.
+//
+// The game dynamically loads d3d11.dll / dxgi.dll; the HLE module
+// table binds those names to this bridge. DXVK-Native is an ARM64
+// D3D11 implementation over Vulkan: its COM objects use AAPCS64
+// vtables, while translated guest code calls through vtables with
+// Win64 register conventions (rcx=this, rdx/r8/r9, stack args,
+// return rax). Every COM method therefore goes through a generated
+// thunk that:
+//   1. preserves pinned guest regs (x12-x15, q0-q15) the host ABI
+//      would clobber,
+//   2. marshals Win64 args to AAPCS64 (x0-x7, stack),
+//   3. calls the DXVK method,
+//   4. marshals the result back to rax/xmm0.
+// Thunks are generated ahead of time per interface/method signature
+// class (integer/pointer args only in the D3D11 surface the game
+// uses; float args travel in xmm and are handled by the FP class).
+// No JIT: thunk code is part of the AOT bundle.
+//
+// This file is the config + binding layer that exists today. The
+// DXVK-Native library itself is fetched at build time (pinned,
+// never committed) once the thunk generator lands; until then
+// dxvk_available() is honestly false and D3D11CreateDevice resolves
+// to an unimplemented HLE miss, never fake success.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "perf.h"
+
+namespace rottr::aot {
+
+struct DxvkConfig {
+    bool async_compile = true;    // DXVK_ASYNC: no compile stutter
+    bool state_cache = true;      // pipeline state cache on disk
+    int compiler_threads = 4;     // background shader compile
+    int max_frame_latency = 1;    // low latency at high FPS
+    bool hud = false;             // DXVK_HUD off; launcher HUD instead
+    std::string log_level = "none";  // errors only via bridge log
+    std::string cache_dir;        // app-private shader cache path
+};
+
+// Derive DXVK config from the perf model (120 FPS target: async on,
+// latency 1, ZeroFG handled by the presenter, not DXVK).
+DxvkConfig dxvk_config_for(const PerfConfig& perf,
+                           const std::string& cache_dir);
+
+// Environment assignments to set before loading DXVK-Native.
+std::vector<std::pair<std::string, std::string>> dxvk_environment(
+    const DxvkConfig& cfg);
+
+// dxvk.conf file contents (per-game overrides).
+std::string dxvk_conf_text(const DxvkConfig& cfg);
+
+// True only when the DXVK-Native library is present and its
+// D3D11CreateDevice entry resolved. False today (library not yet
+// vendored); the bridge never fakes a device.
+bool dxvk_available();
+
+// COM thunk signature classes for the AOT thunk generator.
+enum class ComArgClass {
+    kIntPtr,   // integer/pointer args only
+    kFloat,    // float/double args in xmm registers
+    kStruct,   // by-value struct (rare; explicit thunk)
+};
+struct ComMethod {
+    const char* interface_name;
+    const char* method_name;
+    int vtable_index;
+    int int_args;        // including this
+    ComArgClass arg_class;
+};
+// The D3D11/DXGI methods ROTTR's renderer is expected to call first
+// (device creation -> swapchain -> present). The full table is
+// harvested from the game's import/vtable usage during bring-up.
+const std::vector<ComMethod>& dxvk_com_methods();
+
+// Present-path stats for the HUD/perf model (real frames only;
+// ZeroFG generated frames are counted by the presenter separately).
+struct PresentStats {
+    uint64_t real_presents = 0;
+    uint64_t generated_presents = 0;
+    int64_t last_present_ns = 0;
+};
+PresentStats& present_stats();
+void note_real_present(int64_t now_ns);
+
+}  // namespace rottr::aot
