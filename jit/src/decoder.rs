@@ -189,7 +189,7 @@ fn gpr_index(reg: Register) -> Option<usize> {
         R13 | R13D | R13W | R13L => 13,
         R14 | R14D | R14W | R14L => 14,
         R15 | R15D | R15W | R15L => 15,
-        _ => return None,
+        _ => return Option::None,
     })
 }
 
@@ -474,7 +474,7 @@ impl MappedPe {
                 OpKind::Immediate8to32 => ins.immediate8to32() as i64,
                 OpKind::Immediate8to64 => ins.immediate8to64(),
                 OpKind::Immediate32to64 => ins.immediate32to64(),
-                _ => return None,
+                _ => return Option::None,
             })
         };
         for (i, ins) in insns.iter().enumerate() {
