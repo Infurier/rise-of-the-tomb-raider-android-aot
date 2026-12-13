@@ -1547,7 +1547,12 @@ static void CreateThread_(CPU *c)
     pthread_attr_destroy(&at);
     if (perr) { w64_log("[thread] pthread_create failed: err=%d (%s)", perr, strerror(perr)); w64_handle_close(h); RET(0); }
     if (A(5)) wr32(A(5), (uint32_t)t->tid);
-    if (w64_trace) w64_log("[thread] start %#llx param %#llx", (unsigned long long)t->start, (unsigned long long)t->param);
+    /* Always log thread starts during boot (verbose until first Present):
+     * the 23:15 hang needs every guest thread's start address to match
+     * against watchdog rips. */
+    w64_log("[thread] CreateThread start %#llx param %#llx tid %#llx h %#llx",
+            (unsigned long long)t->start, (unsigned long long)t->param,
+            (unsigned long long)t->tid, (unsigned long long)h);
     RET(h);
 }
 /* ---- thread pool timers: a host thread per timer calls fn(instance, context, timer) ---- */

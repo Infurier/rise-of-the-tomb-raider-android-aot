@@ -56,7 +56,18 @@ static void SetCriticalSectionSpinCount_(CPU *c) { RET(0); }
 static void SetThreadIdealProcessor_(CPU *c) { RET(0); }
 static void PulseEvent_(CPU *c) { RET(w64_pulse_event(A(0))); }   /* real pulse: k32_sync.c */
 static void OpenEventW_(CPU *c) { w64_set_last_error(2); RET(0); }
-static void OpenProcess_(CPU *c) { /* crashpad opens own pid; 0 -> "OpenProcess: Error 0" */ RET(AU(2) == 0x100 ? (uint64_t)-1 : 0x7000ull + AU(2)); }
+static void OpenProcess_(CPU *c)
+{
+    /* No other guest processes exist, and crashpad is the only caller: it
+     * opens its own pid to duplicate handles into crashpad_handler.exe,
+     * which can never run here (CreateProcess refused). Returning a fake
+     * handle (previous build) let crashpad proceed to CreateProcess and
+     * then wait on a handler/pipe that never connects; SOTTR's proven path
+     * is OpenProcess failing, crashpad logging the error, and the game
+     * continuing without crash reporting. Fail honestly. */
+    w64_set_last_error(5); /* ERROR_ACCESS_DENIED */
+    RET(0);
+}
 static void SetCurrentDirectoryW_(CPU *c)
 {
     char *u = w16_to_utf8(AW(0), -1), p[1024];

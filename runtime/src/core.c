@@ -499,6 +499,27 @@ void dispatch(CPU *c, uint64_t target)
             if (g_slot_calls) __atomic_fetch_add(&g_slot_calls[i], 1, __ATOMIC_RELAXED);
         }
         if (w64_trace) w64_log("[imp] %s", s->name);
+        /* Boot import trace (device log 2026-12-13 23:15): guest entry and
+         * crashpad init reached, then silence before SteamAPI_Init/DXGI --
+         * main thread waits somewhere that does not log (not an INFINITE
+         * WaitForSingleObject: only 8 logged). Until first Present, log the
+         * first 3 calls of every import with caller+tid, then every 1000th,
+         * so the last [boot-imp] lines + watchdog slot name the exact wait.
+         * Stops permanently at first Present (no gameplay cost/heat). */
+        if (!hp_present_count || hp_present_count() == 0) {
+            static unsigned *boot_calls;
+            if (!boot_calls) {
+                unsigned *p = calloc(W64_SENT_SLOTS, sizeof *p);
+                unsigned *exp = NULL;
+                if (!__atomic_compare_exchange_n(&boot_calls, &exp, p, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) free(p);
+            }
+            unsigned n = __atomic_add_fetch(&boot_calls[i], 1, __ATOMIC_RELAXED);
+            if (n <= 3 || n % 1000 == 0)
+                w64_log_error("[boot-imp] %s!%s #%u tid %#llx from %#llx",
+                              s->dll ? s->dll : "?", s->name ? s->name : "?", n,
+                              (unsigned long long)(t_reg ? t_reg->tid : 0),
+                              (unsigned long long)rd64(c->rsp));
+        }
         t_cur_slot = i;
         if (!s->fn) { unimpl_import(c); return; }
         if (t_reg) {
@@ -895,8 +916,11 @@ int w64_run_entry(void)
 {
     if (getenv("W64_PROF")) { pthread_t th; pthread_create(&th, NULL, profiler, NULL); }
     { const char *w = getenv("W64_WATCH");
-      int secs = w ? atoi(w) : 15; /* default: boot watchdog, exits at first Present */
-      if (secs > 0) { pthread_t th; pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs); } }
+      int secs = w ? atoi(w) : 5; /* default: boot watchdog, exits at first Present.
+                                     15 s produced no dump in the 23:15 log (user
+                                     exits sooner); 5 s + armed line proves it runs. */
+      if (secs > 0) { pthread_t th; int e = pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs);
+                      w64_log_error("[watch] boot watchdog armed %ds (pthread_create=%d)", secs, e); } }
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);
     if (w64_module_attach(&g_mods[0])) w64_fatal(c, "module initialisation failed");
