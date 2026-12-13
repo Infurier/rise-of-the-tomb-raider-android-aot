@@ -19,6 +19,7 @@
 // and is handled when conditional branches are covered.
 #pragma once
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "x86_decoder.h"
@@ -69,6 +70,11 @@ struct TranslatedFunction {
     std::vector<Relocation> relocations;  // direct branches to patch
     std::vector<CoverageMiss> misses;     // BRK traps emitted
     size_t guest_instructions = 0;
+    // Guest instruction RVA -> word index in `words`, in order. The
+    // bundle builder uses this to resolve direct branches to targets
+    // inside an already-translated function without re-translating
+    // the tail of the function as a separate entry.
+    std::vector<std::pair<uint32_t, size_t>> insn_map;
 };
 
 // Translate one guest function (bytes at guest_rva, `size` bytes).

@@ -811,6 +811,7 @@ TranslatedFunction translate_function(const uint8_t* bytes, size_t size,
     const uint8_t rcx = uint8_t(guest_reg_host(1));
     size_t i = 0;
     while (i < size) {
+        fn.insn_map.push_back({guest_rva + uint32_t(i), fn.words.size()});
         Decoded d;
         if (!decode_one(bytes + i, size - i, guest_rva + uint32_t(i), d)) {
             miss(fn, d);
@@ -977,9 +978,17 @@ TranslatedFunction translate_function(const uint8_t* bytes, size_t size,
                      : (op >= 0x70 && op <= 0x7F) ? (op & 0xF) : -1;
             if (cc < 0 || kCond[cc] < 0) miss(fn, d);
             else {
+                // Two words: b.cond + b companion (cond -6). The
+                // bundle builder patches b.cond directly when the
+                // target is within rel19 range (companion = nop),
+                // otherwise inverts the condition to skip the
+                // companion b, which reaches rel26 range.
                 fn.relocations.push_back(
                     {fn.words.size(), d.branch_target, false, kCond[cc]});
                 W(fn, 0x54000000u | uint32_t(kCond[cc]));
+                fn.relocations.push_back(
+                    {fn.words.size(), d.branch_target, false, -6});
+                W(fn, arm64_branch(0, false));
             }
             continue;
         }

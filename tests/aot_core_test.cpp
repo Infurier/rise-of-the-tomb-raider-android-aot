@@ -1,5 +1,8 @@
 // Host test for the AOT core: synthetic PE only, no game files.
 #include "../app/src/main/cpp/aot/aot_core.h"
+#include "../app/src/main/cpp/aot/bundle.h"
+#include "../app/src/main/cpp/aot/dispatch.h"
+#include "../app/src/main/cpp/aot/guest_loader.h"
 #include "../app/src/main/cpp/aot/decoder_harvest.h"
 #include "../app/src/main/cpp/aot/dxvk_bridge.h"
 #include "../app/src/main/cpp/aot/hle_runtime.h"
@@ -209,7 +212,7 @@ int main(int argc, char** argv) {
     assert(resolve_hle("EOSSDK-Win64-Shipping.dll", "EOS_Initialize")
                .disposition == HleDisposition::kHonestFailure);
     assert(resolve_hle("KERNEL32.dll", "CreateFileW").disposition ==
-           HleDisposition::kUnimplemented);
+           HleDisposition::kImplemented);
     assert(resolve_hle("d3d11.dll", "D3D11CreateDevice").disposition ==
            HleDisposition::kUnimplemented);  // no fake DX11 success
     assert(resolve_hle("d3d12.dll", "D3D12CreateDevice").disposition ==
@@ -227,7 +230,8 @@ int main(int argc, char** argv) {
         TranslatedFunction t =
             translate_function(code, sizeof code, 0x1000, 0x140000000ull);
         // cmp/jne/SIB load/ret all covered now.
-        assert(t.relocations.size() == 1 && t.relocations[0].cond == 1);
+        assert(t.relocations.size() == 2 && t.relocations[0].cond == 1 &&
+               t.relocations[1].cond == -6);  // b.cond + companion b
         assert(t.misses.empty());
     }
     {
@@ -279,7 +283,7 @@ int main(int argc, char** argv) {
     // ---- HLE runtime ----------------------------------------------
     {
         hle_reset_state_for_tests();
-        uint64_t args[8] = {};
+        uint64_t args[12] = {};
         uint64_t rv = 0;
         args[0] = 1234;
         assert(hle_call("KERNEL32.dll", "SetLastError", args, rv) ==
@@ -327,8 +331,13 @@ int main(int argc, char** argv) {
         // Honest failure + unimplemented stay honest.
         assert(hle_call("steam_api64.dll", "SteamAPI_Init", args, rv) ==
                HleCallResult::kHonestFailure);
+        // CreateFileW is implemented now; with no game root set it
+        // fails honestly with INVALID_HANDLE_VALUE.
+        hle_set_game_root("");
+        args[0] = 0; args[1] = 0; args[4] = 3;
         assert(hle_call("KERNEL32.dll", "CreateFileW", args, rv) ==
-               HleCallResult::kUnimplemented);
+                   HleCallResult::kOk &&
+               rv == ~uint64_t(0));
         assert(resolve_hle("KERNEL32.dll", "HeapAlloc").disposition ==
                HleDisposition::kImplemented);
     }
@@ -346,6 +355,317 @@ int main(int argc, char** argv) {
         uint64_t before = present_stats().real_presents;
         note_real_present(1000);
         assert(present_stats().real_presents == before + 1);
+    }
+
+
+    // ---- bundle builder + dispatch + guest loader ------------------
+    {
+        // SHA-256("abc") = ba7816bf 8f01cfea ...
+        std::vector<uint8_t> abc = {'a', 'b', 'c'};
+        assert(sha256_prefix(abc) == 0xeacf018fbf1678baull);
+
+        Bundle bundle = build_bundle(d, img2, dh);
+        assert(bundle.header.version == 2);
+        assert(bundle_header_valid(bundle.header));
+        assert(!bundle.entries.empty() && !bundle.words.empty());
+        bool entry_1000 = false, leaf_1200 = false;
+        for (const BundleEntry& e : bundle.entries) {
+            entry_1000 |= e.guest_rva == 0x1000;
+            leaf_1200 |= e.guest_rva == 0x1200;
+        }
+        assert(entry_1000 && leaf_1200);
+        // Direct call 0x1000 -> 0x1200 patched, not unresolved.
+        assert(bundle.direct_branches_patched >= 1);
+        std::vector<uint8_t> serialized = serialize_bundle(bundle);
+        Bundle roundtrip;
+        assert(deserialize_bundle(serialized, roundtrip, err));
+        assert(roundtrip.entries.size() == bundle.entries.size());
+        assert(roundtrip.words == bundle.words);
+        assert(!deserialize_bundle(std::vector<uint8_t>(16, 0),
+                                   roundtrip, err));
+
+        DispatchTable dispatch(bundle, 0x7000000000ull);
+        DispatchResult code =
+            dispatch.resolve(0x140000000ull + 0x1000);
+        assert(code.kind == DispatchKind::kCode);
+        assert(dispatch.host_address(code) ==
+               0x7000000000ull + uint64_t(code.word_offset) * 4);
+        DispatchResult miss = dispatch.resolve(0x140000000ull + 0x7777);
+        assert(miss.kind == DispatchKind::kUnresolved);
+        assert(dispatch.unresolved_count() == 1);
+        assert(dispatch.resolve(kHleThunkBase + 9999).kind ==
+               DispatchKind::kUnresolved);  // no such import binding
+
+        LoadedGuest loaded;
+        assert(load_image_buffer(d, img2, bundle, 0x140000000ull,
+                                 loaded, err));
+        assert(loaded.image_buffer.size() == 0x3000);
+        assert(loaded.image_buffer[0x1000] == 0xE8);  // call opcode
+        assert(loaded.entry_rva == 0x1000);
+        // Hash mismatch is refused, never loaded.
+        std::vector<uint8_t> other = d;
+        other[0x500] = 'X';
+        LoadedGuest refused;
+        assert(!load_image_buffer(other, img2, bundle, 0x140000000ull,
+                                  refused, err));
+
+        // Stub relocations: unbound -> BRK patch + counted.
+        std::vector<uint32_t> words = bundle.words;
+        size_t unbound = 0;
+        HostStubs stubs;
+        size_t bound = patch_stub_relocations(words, bundle,
+                                              0x7000000000ull, stubs,
+                                              unbound);
+        assert(bound == 0 && unbound == bundle.relocations.size());
+
+        uint64_t q = 0, r = 0;
+        assert(udiv128(0, 100, 7, q, r) && q == 14 && r == 2);
+        assert(!udiv128(5, 0, 5, q, r));  // overflow #DE
+        int64_t sq = 0, sr = 0;
+        assert(sdiv128(-1, uint64_t(-100), 7, sq, sr) && sq == -14 &&
+               sr == -2);
+        assert(!sdiv128(0, 1, 0, sq, sr));
+    }
+
+    // ---- HLE files / threads / window ------------------------------
+    {
+        hle_reset_state_for_tests();
+        assert(std::system("mkdir -p /tmp/rottr_hle_test/sub") == 0);
+        hle_set_game_root("/tmp/rottr_hle_test");
+        uint64_t args[12] = {};
+        uint64_t rv = 0;
+        auto wide = [](const char* text) {
+            static thread_local std::vector<uint16_t> buf;
+            buf.clear();
+            for (const char* p = text; *p; ++p) buf.push_back(*p);
+            buf.push_back(0);
+            return uint64_t(uintptr_t(buf.data()));
+        };
+        // Create + write + close, then reopen + read (case-insensitive
+        // component fallback: SUB vs sub).
+        args[0] = wide("C:\\ROTTR\\SUB\\save.dat");
+        args[1] = 0xC0000000ull;  // GENERIC_READ|WRITE
+        args[4] = 2;              // CREATE_ALWAYS
+        assert(hle_call("KERNEL32.dll", "CreateFileW", args, rv) ==
+                   HleCallResult::kOk &&
+               rv != ~uint64_t(0));
+        uint64_t file = rv;
+        const char* payload = "Lara";
+        uint32_t done = 0;
+        args[0] = file;
+        args[1] = uint64_t(uintptr_t(payload));
+        args[2] = 4;
+        args[3] = uint64_t(uintptr_t(&done));
+        args[4] = 0;
+        assert(hle_call("KERNEL32.dll", "WriteFile", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == 1 && done == 4);
+        args[0] = file;
+        assert(hle_call("KERNEL32.dll", "CloseHandle", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == 1);
+        args[0] = wide("C:\\ROTTR\\sub\\SAVE.DAT");
+        args[1] = 0x80000000ull;
+        args[4] = 3;  // OPEN_EXISTING
+        assert(hle_call("KERNEL32.dll", "CreateFileW", args, rv) ==
+                   HleCallResult::kOk &&
+               rv != ~uint64_t(0));
+        file = rv;
+        char readback[8] = {};
+        args[0] = file;
+        args[1] = uint64_t(uintptr_t(readback));
+        args[2] = 4;
+        args[3] = uint64_t(uintptr_t(&done));
+        args[4] = 0;
+        assert(hle_call("KERNEL32.dll", "ReadFile", args, rv) ==
+                   HleCallResult::kOk &&
+               done == 4 && std::memcmp(readback, "Lara", 4) == 0);
+        args[0] = file;
+        hle_call("KERNEL32.dll", "CloseHandle", args, rv);
+        // FindFirstFile sees it.
+        uint8_t find_data[592] = {};
+        args[0] = wide("C:\\ROTTR\\sub\\*.dat");
+        args[1] = uint64_t(uintptr_t(find_data));
+        assert(hle_call("KERNEL32.dll", "FindFirstFileW", args, rv) ==
+                   HleCallResult::kOk &&
+               rv != ~uint64_t(0));
+        args[0] = rv;
+        assert(hle_call("KERNEL32.dll", "FindClose", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == 1);
+        // Path escape stays inside the root (no /etc/passwd).
+        args[0] = wide("C:\\ROTTR\\..\\..\\etc\\passwd");
+        args[1] = 0x80000000ull;
+        args[4] = 3;
+        assert(hle_call("KERNEL32.dll", "CreateFileW", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == ~uint64_t(0));
+
+        // Sync primitives.
+        args[0] = 0; args[1] = 1; args[2] = 0; args[3] = 0;
+        assert(hle_call("KERNEL32.dll", "CreateEventW", args, rv) ==
+                   HleCallResult::kOk &&
+               rv != 0);
+        uint64_t event = rv;
+        args[0] = event; args[1] = 0;
+        assert(hle_call("KERNEL32.dll", "WaitForSingleObject", args,
+                        rv) == HleCallResult::kOk &&
+               rv == 0x102);  // WAIT_TIMEOUT
+        args[0] = event;
+        hle_call("KERNEL32.dll", "SetEvent", args, rv);
+        args[0] = event; args[1] = 1000;
+        assert(hle_call("KERNEL32.dll", "WaitForSingleObject", args,
+                        rv) == HleCallResult::kOk &&
+               rv == 0);
+        args[0] = 0; args[1] = 0; args[2] = 0;
+        hle_call("KERNEL32.dll", "CreateMutexW", args, rv);
+        uint64_t mutex = rv;
+        args[0] = mutex; args[1] = 0;
+        hle_call("KERNEL32.dll", "WaitForSingleObject", args, rv);
+        assert(rv == 0);
+        args[0] = mutex;
+        assert(hle_call("KERNEL32.dll", "ReleaseMutex", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == 1);
+        // Critical section + TLS.
+        uint64_t cs_storage[8] = {};
+        args[0] = uint64_t(uintptr_t(cs_storage));
+        hle_call("KERNEL32.dll", "InitializeCriticalSection", args, rv);
+        hle_call("KERNEL32.dll", "EnterCriticalSection", args, rv);
+        hle_call("KERNEL32.dll", "LeaveCriticalSection", args, rv);
+        hle_call("KERNEL32.dll", "TlsAlloc", args, rv);
+        uint64_t slot = rv;
+        args[0] = slot; args[1] = 4242;
+        hle_call("KERNEL32.dll", "TlsSetValue", args, rv);
+        args[0] = slot;
+        assert(hle_call("KERNEL32.dll", "TlsGetValue", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == 4242);
+        // CreateThread: honest failure without a runner, real with one.
+        args[2] = 0x140001000ull; args[3] = 7; args[4] = 0;
+        uint32_t thread_id = 0;
+        args[5] = uint64_t(uintptr_t(&thread_id));
+        assert(hle_call("KERNEL32.dll", "CreateThread", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == 0);
+        hle_set_thread_runner(
+            [](uint64_t start, uint64_t param) -> uint32_t {
+                return start == 0x140001000ull
+                           ? uint32_t(param + 1)
+                           : 99;
+            });
+        assert(hle_call("KERNEL32.dll", "CreateThread", args, rv) ==
+                   HleCallResult::kOk &&
+               rv != 0);
+        uint64_t thread = rv;
+        args[0] = thread; args[1] = 5000;
+        assert(hle_call("KERNEL32.dll", "WaitForSingleObject", args,
+                        rv) == HleCallResult::kOk &&
+               rv == 0);
+        uint32_t exit_code = 0;
+        args[0] = thread;
+        args[1] = uint64_t(uintptr_t(&exit_code));
+        hle_call("KERNEL32.dll", "GetExitCodeThread", args, rv);
+        assert(exit_code == 8);
+        hle_set_thread_runner(nullptr);
+
+        // Window + message queue + input state.
+        uint8_t wndclass[80] = {};
+        uint64_t wndproc = 0x140002000ull;
+        std::memcpy(wndclass + 8, &wndproc, 8);
+        uint16_t class_name[] = {'R', 'O', 'T', 'T', 'R', 0};
+        uint64_t name_ptr = uint64_t(uintptr_t(class_name));
+        std::memcpy(wndclass + 64, &name_ptr, 8);
+        args[0] = uint64_t(uintptr_t(wndclass));
+        assert(hle_call("USER32.dll", "RegisterClassW", args, rv) ==
+                   HleCallResult::kOk &&
+               rv != 0);
+        uint64_t create_args[12] = {};
+        create_args[1] = name_ptr;
+        create_args[2] = wide("Rise of the Tomb Raider");
+        create_args[4] = 0; create_args[5] = 0;
+        create_args[6] = 1920; create_args[7] = 1080;
+        assert(hle_call("USER32.dll", "CreateWindowExW", create_args,
+                        rv) == HleCallResult::kOk &&
+               rv != 0);
+        uint64_t hwnd = rv;
+        assert(hle_window_count() == 1);
+        args[0] = hwnd;
+        assert(hle_call("USER32.dll", "IsWindow", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == 1);
+        uint32_t rect[4] = {};
+        args[0] = hwnd;
+        args[1] = uint64_t(uintptr_t(rect));
+        hle_call("USER32.dll", "GetClientRect", args, rv);
+        assert(rect[2] == 1920 && rect[3] == 1080);
+        args[0] = hwnd; args[1] = 0x0100; args[2] = 0x41; args[3] = 0;
+        hle_call("USER32.dll", "PostMessageW", args, rv);
+        uint8_t msg[48] = {};
+        args[0] = uint64_t(uintptr_t(msg));
+        args[1] = 0; args[2] = 0; args[3] = 0; args[4] = 1;
+        assert(hle_call("USER32.dll", "PeekMessageW", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == 1);
+        uint32_t msg_id = 0;
+        std::memcpy(&msg_id, msg + 8, 4);
+        assert(msg_id == 0x0100);
+        hle_set_key_state(0x41, true);
+        args[0] = 0x41;
+        assert(hle_call("USER32.dll", "GetAsyncKeyState", args, rv) ==
+                   HleCallResult::kOk &&
+               (rv & 0x8000));
+        args[0] = hwnd;
+        hle_call("USER32.dll", "DestroyWindow", args, rv);
+        assert(hle_window_count() == 0);
+
+        // LoadLibrary / GetProcAddress binding (DX12 never bound).
+        args[0] = uint64_t(uintptr_t("d3d11.dll"));
+        assert(hle_call("KERNEL32.dll", "LoadLibraryA", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == 0xD3110000ull);
+        uint64_t module = rv;
+        args[0] = module;
+        args[1] = uint64_t(uintptr_t("D3D11CreateDevice"));
+        assert(hle_call("KERNEL32.dll", "GetProcAddress", args, rv) ==
+                   HleCallResult::kOk &&
+               (rv & ~kThunkIndexMask) == kDxvkThunkBase);
+        args[1] = uint64_t(uintptr_t("D3D12CreateDevice"));
+        assert(hle_call("KERNEL32.dll", "GetProcAddress", args, rv) ==
+                   HleCallResult::kOk &&
+               rv == 0);
+        args[0] = uint64_t(uintptr_t("kernel32.dll"));
+        hle_call("KERNEL32.dll", "LoadLibraryA", args, rv);
+        args[0] = rv;
+        args[1] = uint64_t(uintptr_t("CreateFileW"));
+        assert(hle_call("KERNEL32.dll", "GetProcAddress", args, rv) ==
+                   HleCallResult::kOk &&
+               (rv & ~kThunkIndexMask) == kProcThunkBase);
+        std::string proc_dll, proc_symbol;
+        assert(hle_proc_binding(rv, proc_dll, proc_symbol) &&
+               proc_symbol == "CreateFileW");
+        hle_set_game_root("");
+    }
+
+    // ---- DXVK thunks ------------------------------------------------
+    {
+        const ComMethod* present = nullptr;
+        for (const ComMethod& m : dxvk_com_methods())
+            if (std::string(m.method_name) == "Present") present = &m;
+        assert(present);
+        std::vector<uint32_t> thunk = generate_com_thunk(*present);
+        assert(thunk.front() == 0xA9BF37ECu);  // stp x12,x13,[sp,#-16]!
+        assert(thunk.back() == arm64_ret());
+        bool saw_blr = false, saw_vtable_load = false;
+        for (uint32_t w : thunk) {
+            saw_blr |= w == 0xD63F0200u;        // blr x16
+            saw_vtable_load |= w == 0xF9402210u;  // ldr x16,[x16,#64]
+        }
+        assert(saw_blr && saw_vtable_load);
+        std::string error;
+        assert(!dxvk_load_library("/nonexistent/libdxvk_d3d11.so",
+                                  error));
+        assert(!dxvk_available());  // still honest
     }
 
     // Optional: verify against the owner's real exe (parse-only).
@@ -396,6 +716,24 @@ int main(int argc, char** argv) {
         }
         std::printf("translator skeleton: insns=%zu misses=%zu words=%zu\n",
                     t_insns, t_misses, t_words);
+        Bundle real_bundle = build_bundle(exe, real, rh);
+        std::vector<uint8_t> serialized = serialize_bundle(real_bundle);
+        Bundle check;
+        assert(deserialize_bundle(serialized, check, err));
+        LoadedGuest loaded;
+        assert(load_image_buffer(exe, real, real_bundle,
+                                 real.image_base, loaded, err));
+        std::printf(
+            "bundle: entries=%zu words=%zu bytes=%zu insns=%zu "
+            "misses=%zu direct_patched=%zu veneers=%zu unresolved=%zu "
+            "target_entries=%zu dispatch_relocs=%zu bindings=%zu\n",
+            real_bundle.entries.size(), real_bundle.words.size(),
+            serialized.size(), real_bundle.guest_instructions,
+            real_bundle.coverage_misses,
+            real_bundle.direct_branches_patched, real_bundle.veneers,
+            real_bundle.unresolved_targets,
+            real_bundle.entries_added_for_targets,
+            real_bundle.relocations.size(), loaded.bindings.size());
     }
 
     std::cout << "aot_core_test PASS\n";

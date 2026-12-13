@@ -1,24 +1,29 @@
 # DX11 → Vulkan (DXVK-Native) integration plan
 
-Status 2026-12-13: bridge config/binding layer landed
-(`app/src/main/cpp/aot/dxvk_bridge.*`); the DXVK-Native library
-itself is **not yet vendored**, so `dxvk_available()` is honestly
-false and `D3D11CreateDevice` resolves to an unimplemented HLE
-miss. Nothing renders yet; no FPS claim.
+Status 2026-12-13: bridge config/binding layer, COM thunk
+generator, and pinned source fetch landed
+(`app/src/main/cpp/aot/dxvk_bridge.*`, `tools/fetch_dxvk.sh`:
+doitsujin/dxvk **v2.6.2**, commit
+`9d6f54a1ade20d1d27dd421024717a636f3d8c68`, fetched in CI with
+cache, never committed). The ARM64 cross-build + Android WSI glue
+are not done, so `dxvk_available()` is honestly false until
+`dxvk_load_library()` dlopens a built `libdxvk_d3d11.so` and
+resolves `D3D11CreateDevice`. Nothing renders yet; no FPS claim.
 
 ## Route
 
-1. **Fetch pinned at build time** (never committed): DXVK-Native
-   ARM64 (D3D11/DXGI over Vulkan), same family the SOTTR port proved
-   on the Adreno 825. Pin version + hash in the workflow; verify the
-   artifact contains `libdxvk_d3d11.so` / `libdxvk_dxgi.so` before
-   packaging.
+1. ~~**Fetch pinned at build time**~~ done: `tools/fetch_dxvk.sh`
+   (v2.6.2, commit-verified, CI-cached). Next: meson cross-build
+   for Android ARM64; verify the APK contains
+   `libdxvk_d3d11.so` / `libdxvk_dxgi.so` before packaging.
 2. **Module binding**: the game dynamically loads `d3d11.dll` /
    `dxgi.dll`. HLE `GetModuleHandle` already returns the bridge
    token for those names; `GetProcAddress` for
    `D3D11CreateDevice*` / `CreateDXGIFactory*` binds to bridge
    entry points. DX12 entry points are never bound (DX11 forced).
-3. **COM thunks (AOT, no JIT)**: DXVK COM objects use AAPCS64
+3. **COM thunks (AOT, no JIT)** — generator landed
+   (`generate_com_thunk`, encodings assembler-verified): DXVK COM
+   objects use AAPCS64
    vtables; translated guest code calls vtables with Win64
    conventions. Thunks are generated ahead of time per signature
    class (`dxvk_com_methods()` table): preserve pinned guest regs

@@ -13,6 +13,7 @@
 // exact symbol instead of silently returning garbage.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace rottr::aot {
@@ -27,10 +28,39 @@ enum class HleCallResult {
 bool hle_implemented(const std::string& dll_name,
                      const std::string& symbol);
 
-// Execute one HLE call. args[0..7] are Win64 integer/pointer args.
+// Execute one HLE call. args[0..11] are Win64 integer/pointer
+// args (rcx, rdx, r8, r9, then stack args in order).
 HleCallResult hle_call(const std::string& dll_name,
-                       const std::string& symbol, const uint64_t args[8],
+                       const std::string& symbol, const uint64_t args[12],
                        uint64_t& return_value);
+
+// ---- runtime configuration (launcher / Android layer) ------------
+// Guest file paths (C:\ROTTR\...) map under this host directory.
+// Case-insensitive component fallback matches Windows semantics on
+// the case-sensitive Android filesystem.
+void hle_set_game_root(const std::string& host_dir);
+void hle_set_screen_size(int width, int height);
+// Input state fed by touch/gamepad overlay.
+void hle_set_key_state(int virtual_key, bool down);
+void hle_set_mouse_pos(int x, int y);
+void hle_queue_message(uint64_t hwnd, uint32_t message, uint64_t wparam,
+                       uint64_t lparam);
+// Guest-code runners, bound by the dispatch trampoline layer.
+// Without a thread runner CreateThread fails honestly
+// (ERROR_NOT_SUPPORTED) instead of spawning a thread that does
+// nothing; without a wndproc runner messages queue for the guest
+// pump and DispatchMessage falls back to DefWindowProc semantics.
+using HleThreadRunner =
+    std::function<uint32_t(uint64_t start_va, uint64_t param)>;
+using HleWndProcRunner = std::function<uint64_t(
+    uint64_t wndproc_va, uint64_t hwnd, uint32_t message,
+    uint64_t wparam, uint64_t lparam)>;
+void hle_set_thread_runner(HleThreadRunner runner);
+void hle_set_wndproc_runner(HleWndProcRunner runner);
+// Resolve a kProcThunkBase token from GetProcAddress.
+bool hle_proc_binding(uint64_t token, std::string& dll,
+                      std::string& symbol);
+size_t hle_window_count();
 
 // Diagnostics / tests.
 uint32_t hle_last_error();

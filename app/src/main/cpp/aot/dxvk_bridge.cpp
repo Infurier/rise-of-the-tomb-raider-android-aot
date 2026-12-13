@@ -1,5 +1,13 @@
 #include "dxvk_bridge.h"
 
+#include <unordered_map>
+
+#include "translator.h"
+
+#if defined(__linux__) || defined(__ANDROID__)
+#include <dlfcn.h>
+#endif
+
 namespace rottr::aot {
 
 DxvkConfig dxvk_config_for(const PerfConfig& perf,
@@ -45,10 +53,97 @@ std::string dxvk_conf_text(const DxvkConfig& cfg) {
     return out;
 }
 
+namespace {
+std::unordered_map<std::string, uint64_t>& dxvk_entries() {
+    static std::unordered_map<std::string, uint64_t> entries;
+    return entries;
+}
+}  // namespace
+
 bool dxvk_available() {
-    // DXVK-Native is fetched pinned at build time once the COM thunk
-    // generator lands (docs/DXVK.md). Until then: honest false.
+    return dxvk_entries().count("D3D11CreateDevice") != 0;
+}
+
+bool dxvk_load_library(const std::string& path, std::string& error) {
+#if defined(__linux__) || defined(__ANDROID__)
+    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        const char* dl_error = dlerror();
+        error = dl_error ? dl_error : "dlopen failed";
+        return false;
+    }
+    for (const char* symbol :
+         {"D3D11CreateDevice", "D3D11CreateDeviceAndSwapChain",
+          "CreateDXGIFactory", "CreateDXGIFactory1",
+          "CreateDXGIFactory2"}) {
+        void* addr = dlsym(handle, symbol);
+        if (addr)
+            dxvk_entries()[symbol] = uint64_t(uintptr_t(addr));
+    }
+    if (!dxvk_available()) {
+        error = "D3D11CreateDevice not exported by " + path;
+        return false;
+    }
+    return true;
+#else
+    (void)path;
+    error = "DXVK loading requires Linux/Android";
     return false;
+#endif
+}
+
+uint64_t dxvk_entry_address(const std::string& symbol) {
+    auto it = dxvk_entries().find(symbol);
+    return it == dxvk_entries().end() ? 0 : it->second;
+}
+
+std::vector<uint32_t> generate_com_thunk(const ComMethod& method) {
+    std::vector<uint32_t> w;
+    auto emit = [&](uint32_t word) { w.push_back(word); };
+    // Preserve host-caller-saved pinned guest regs + return address:
+    // stp x12,x13,[sp,#-16]! ; stp x14,x15 ; stp x30,xzr
+    // stp q0,q1,[sp,#-32]! ... q14,q15
+    emit(0xA9BF37ECu);  // stp x12, x13, [sp, #-16]!
+    emit(0xA9BF3FEEu);  // stp x14, x15, [sp, #-16]!
+    emit(0xA9BF7FFEu);  // stp x30, xzr, [sp, #-16]!
+    for (int q = 0; q < 16; q += 2)
+        emit(0xADBF0000u | (uint32_t(q + 1) << 10) | (31u << 5) |
+             uint32_t(q));  // stp qN, qN+1, [sp, #-32]!
+    // Marshal Win64 -> AAPCS64 integer args.
+    // rcx=x20 rdx=x21 r8=x27 r9=x28; stack args at [guest rsp+0x28]
+    // (return address slot + 32-byte shadow space).
+    static const uint8_t kGuestArgReg[4] = {20, 21, 27, 28};
+    int int_args = method.int_args < 1 ? 1 : method.int_args;
+    if (int_args > 8) int_args = 8;
+    for (int i = 0; i < int_args && i < 4; ++i)
+        emit(arm64_mov_reg(uint8_t(i), kGuestArgReg[i]));
+    for (int i = 4; i < int_args; ++i)
+        emit(arm64_ldr_imm(uint8_t(i), 23 /*guest rsp*/,
+                           uint16_t(0x28 + (i - 4) * 8)));
+    if (method.arg_class == ComArgClass::kFloat) {
+        // Win64 float arg in xmm3 (guest v3) -> AAPCS64 s0.
+        // fmov s0, s3
+        emit(0x1E204060u);
+    }
+    // x16 = this->vtable[method]; blr x16. this is guest rcx (x20),
+    // preserved across arg marshalling above.
+    emit(arm64_ldr_imm(16, 20, 0));  // ldr x16, [x20]
+    emit(arm64_ldr_imm(16, 16,
+                       uint16_t(method.vtable_index * 8)));
+    emit(0xD63F0200u);  // blr x16
+    // Result x0 -> guest rax (x19). Present accounting for the
+    // swapchain present method happens in the host stub wrapper,
+    // not in generated code.
+    emit(arm64_mov_reg(19, 0));
+    // Restore in reverse order.
+    for (int q = 14; q >= 0; q -= 2)
+        emit(0xACC10000u | (uint32_t(q + 1) << 10) | (31u << 5) |
+             uint32_t(q));  // ldp qN, qN+1, [sp], #32
+    emit(0xA8C17FFEu);  // ldp x30, xzr, [sp], #16
+    emit(0xA8C13FEEu);  // ldp x14, x15, [sp], #16
+    emit(0xA8C137ECu);  // ldp x12, x13, [sp], #16
+    emit(arm64_ret());
+    return w;
 }
 
 const std::vector<ComMethod>& dxvk_com_methods() {

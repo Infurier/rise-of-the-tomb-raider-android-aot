@@ -76,6 +76,10 @@ bool parse_pe(const std::vector<uint8_t>& d, PeImage& out,
     out.entry_rva = rd32(d, opt + 16);
     out.image_base = rd64(d, opt + 24);
     out.size_of_image = rd32(d, opt + 56);
+    out.stack_reserve = rd64(d, opt + 72);
+    out.stack_commit = rd64(d, opt + 80);
+    out.heap_reserve = rd64(d, opt + 88);
+    out.heap_commit = rd64(d, opt + 96);
 
     size_t soff = opt + opt_size;
     for (int i = 0; i < nsec; ++i) {
@@ -121,12 +125,16 @@ bool parse_pe(const std::vector<uint8_t>& d, PeImage& out,
         if (!oft && !name_rva && !ft) break;
         ImportDll dll;
         dll.name = cstr_at(d, out.rva_to_offset(name_rva));
+        dll.first_thunk_rva = ft;
         uint32_t thunk_rva = oft ? oft : ft;
         for (uint32_t t = thunk_rva; t; t += 8) {
             int64_t to = out.rva_to_offset(t);
             if (to < 0 || rd64(d, size_t(to)) == 0) break;
             uint64_t thunk = rd64(d, size_t(to));
             ImportFunction fn;
+            // IAT slot RVA: FirstThunk array, same index as the
+            // OriginalFirstThunk walk (t - thunk_rva is the offset).
+            fn.iat_rva = ft ? ft + (t - thunk_rva) : 0;
             if (thunk >> 63) {
                 fn.ordinal = uint16_t(thunk & 0xFFFF);
             } else {
@@ -157,6 +165,26 @@ bool parse_pe(const std::vector<uint8_t>& d, PeImage& out,
                       return a.begin < b.begin;
                   });
     }
+    // Base relocations (directory 5) + TLS directory (9): the guest
+    // loader needs both to map the image at a non-preferred base and
+    // to set up the main thread's TLS block.
+    uint32_t rel_rva = 0, rel_size = 0;
+    directory(5, rel_rva, rel_size);
+    for (uint32_t done = 0; done + 8 <= rel_size;) {
+        int64_t o = out.rva_to_offset(rel_rva + done);
+        if (o < 0 || size_t(o) + 8 > d.size()) break;
+        uint32_t page = rd32(d, size_t(o));
+        uint32_t block = rd32(d, size_t(o) + 4);
+        if (block < 8 || done + block > rel_size + 8) break;
+        for (uint32_t i = 8; i + 2 <= block; i += 2) {
+            uint16_t e = rd16(d, size_t(o) + i);
+            if (e >> 12)  // type 0 is padding
+                out.relocations.push_back(
+                    {page + (e & 0xFFF), uint16_t(e >> 12)});
+        }
+        done += block;
+    }
+    directory(9, out.tls_rva, out.tls_size);
     return true;
 }
 
@@ -252,7 +280,8 @@ bool is_dx12_entry_point(const std::string& symbol) {
 }
 
 bool bundle_header_valid(const BundleHeader& h) {
-    return std::memcmp(h.magic, "RAOT", 4) == 0 && h.version == 1 &&
+    return std::memcmp(h.magic, "RAOT", 4) == 0 &&
+           (h.version == 1 || h.version == 2) &&
            (h.flags & 0x1u) &&        // DX11 forced
            !(h.flags & 0x2u);         // no-JIT bit must never be set
 }

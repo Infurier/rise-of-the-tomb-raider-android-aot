@@ -24,10 +24,12 @@ struct Section {
 struct ImportFunction {
     std::string name;      // empty when imported by ordinal
     uint16_t ordinal = 0;  // valid when name is empty
+    uint32_t iat_rva = 0;  // slot the guest loader binds to a thunk
 };
 
 struct ImportDll {
     std::string name;
+    uint32_t first_thunk_rva = 0;
     uint32_t functions = 0;
     std::vector<ImportFunction> symbols;  // same order as the IAT
 };
@@ -37,11 +39,23 @@ struct FunctionRange {
     uint32_t end = 0;    // RVA, exclusive
 };
 
+struct BaseRelocation {
+    uint32_t rva = 0;
+    uint16_t type = 0;  // 10 = DIR64, 3 = HIGHLOW
+};
+
 struct PeImage {
     uint16_t machine = 0;
     uint64_t image_base = 0;
     uint32_t entry_rva = 0;
     uint32_t size_of_image = 0;
+    uint64_t stack_reserve = 0;
+    uint64_t stack_commit = 0;
+    uint64_t heap_reserve = 0;
+    uint64_t heap_commit = 0;
+    uint32_t tls_rva = 0;
+    uint32_t tls_size = 0;
+    std::vector<BaseRelocation> relocations;
     std::vector<Section> sections;
     std::vector<ImportDll> imports;
     std::vector<FunctionRange> pdata_functions;

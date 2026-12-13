@@ -54,9 +54,17 @@ std::vector<std::pair<std::string, std::string>> dxvk_environment(
 std::string dxvk_conf_text(const DxvkConfig& cfg);
 
 // True only when the DXVK-Native library is present and its
-// D3D11CreateDevice entry resolved. False today (library not yet
-// vendored); the bridge never fakes a device.
+// D3D11CreateDevice entry resolved. The bridge never fakes a
+// device: until dxvk_load_library() succeeds this is false.
 bool dxvk_available();
+
+// dlopen a fetched/built DXVK-Native library (tools/fetch_dxvk.sh
+// pins the source; the Android build cross-compiles it) and
+// resolve D3D11CreateDevice / CreateDXGIFactory1. Returns false
+// with `error` set when the library or symbols are missing.
+bool dxvk_load_library(const std::string& path, std::string& error);
+// Resolved host entry points (0 until loaded), for the thunk layer.
+uint64_t dxvk_entry_address(const std::string& symbol);
 
 // COM thunk signature classes for the AOT thunk generator.
 enum class ComArgClass {
@@ -83,6 +91,16 @@ struct PresentStats {
     uint64_t generated_presents = 0;
     int64_t last_present_ns = 0;
 };
+// Generate the AOT COM thunk for one method: preserve pinned guest
+// regs (x12-x15, q0-q15, x30), marshal Win64 args (rcx=x20,
+// rdx=x21, r8=x27, r9=x28, stack args at guest rsp+0x28...) to
+// AAPCS64 (x0-x7), load vtable[method] into x16, blr, move result
+// x0 -> rax (x19), restore, ret. Float class additionally moves
+// the Win64 xmm3 float argument to AAPCS64 s0. Thunk words are
+// part of the AOT bundle / loader stub area — generated ahead of
+// time, never at runtime during play.
+std::vector<uint32_t> generate_com_thunk(const ComMethod& method);
+
 PresentStats& present_stats();
 void note_real_present(int64_t now_ns);
 

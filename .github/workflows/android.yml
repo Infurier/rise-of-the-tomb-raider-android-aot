@@ -16,7 +16,16 @@ jobs:
       - name: Harvester self-check (synthetic PE header only)
         run: python3 -m py_compile tools/aot_harvest.py
       - name: AOT core host test (synthetic PE, no game files)
-        run: g++ -std=c++17 -O2 -Wall -Wextra -o /tmp/aot_core_test tests/aot_core_test.cpp app/src/main/cpp/aot/*.cpp && /tmp/aot_core_test
+        run: g++ -std=c++17 -O2 -Wall -Wextra -o /tmp/aot_core_test tests/aot_core_test.cpp app/src/main/cpp/aot/*.cpp -ldl && /tmp/aot_core_test
+      - name: AOT bundle builder tool (compile check, no game files)
+        run: g++ -std=c++17 -O2 -Wall -Wextra -o /tmp/aot_bundle tools/aot_bundle.cpp app/src/main/cpp/aot/*.cpp -ldl
+      - name: Cache DXVK-Native source (pinned)
+        uses: actions/cache@v4
+        with:
+          path: third_party/dxvk
+          key: dxvk-v2.6.2-9d6f54a1ade20d1d27dd421024717a636f3d8c68
+      - name: Fetch DXVK-Native (pinned v2.6.2, never committed)
+        run: sh tools/fetch_dxvk.sh third_party/dxvk
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4

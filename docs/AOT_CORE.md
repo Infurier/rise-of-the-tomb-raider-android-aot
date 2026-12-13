@@ -98,12 +98,53 @@ applicationId, Java package, JNI symbol).
   vendored: `dxvk_available()` is honestly false.
 - Package remains **`com.rottr.android`** everywhere.
 
+## Bundle builder + loader + dispatch + HLE files/threads/window
+
+- **Bundle builder** (`aot/bundle.*`, CLI `tools/aot_bundle.cpp`):
+  RAOT v2 serialization (entries, ARM64 code blob, dispatch/div
+  relocations, imports, stats), SHA-256 exe identity prefix.
+  Direct branches patched via the translator instruction map;
+  uncovered direct targets are queued and translated at build
+  time (never runtime). b.cond uses a companion-b pair for
+  rel19 overflow. Verified on the owner's exe: **92,060 entries,
+  7,600,864 words, 32.7 MB bundle, 3,530,134 guest instructions,
+  9,517 coverage misses, 591,014 direct branches patched, 20,323
+  companion veneers, 24 unresolved targets, 56,129 dispatch/div
+  relocations, 912 import bindings**; build time ~4 s host.
+  Bundles are game-derived: never committed/redistributed
+  (`*.raot` gitignored).
+- **Dispatch resolver** (`aot/dispatch.*`): exact entry/import/
+  DXVK/proc token resolution, unresolved = counted miss + BRK
+  stub, 128-bit div helpers. Register-preserving stub assembly
+  is the next binding step.
+- **Guest loader** (`aot/guest_loader.*`): PE relocations + IAT
+  slots + TLS/stack/heap fields parsed; image mapped at preferred
+  base (honest failure otherwise), imports bound to thunk tokens,
+  AOT code patched then mapped executable via memfd (W^X).
+  Unbound host stubs stay BRK-patched and counted.
+- **HLE files/threads/window**: CreateFile/Read/Write/Find*,
+  directory ops, file mapping, events/mutex/semaphore/critical
+  sections/TLS, CreateThread via bound guest runner (honest
+  ERROR_NOT_SUPPORTED without one), RegisterClass/CreateWindow,
+  message queue + timers, key/mouse state, LoadLibrary/
+  GetProcAddress tokens (DX11 -> DXVK token, DX12 never bound).
+  Coverage on the owner's exe: **912 imports = 137 implemented +
+  1 skeleton + 131 honest failure + 643 unimplemented**.
+- **DXVK fetch + thunks**: `tools/fetch_dxvk.sh` pins
+  doitsujin/dxvk **v2.6.2** (commit
+  `9d6f54a1ade20d1d27dd421024717a636f3d8c68`, CI-cached, never
+  committed); COM thunk generator emits preserve/marshal/blr/
+  restore words (encodings verified with the clang AArch64
+  assembler); `dxvk_load_library()` dlopens and resolves
+  D3D11CreateDevice — `dxvk_available()` stays false until then.
+
 ## Not yet
 
-- AOT bundle builder + indirect dispatch resolver + guest loader
-- COM thunk generator; DXVK-Native library vendoring (pinned fetch)
-- Remaining HLE surface (725 unimplemented: files, threads, window/
-  input, audio, sockets, MSVCP140)
+- Dispatch/HLE/COM stub assembly binding + guest entry trampoline
+  (register pinning entry, stack/TEB setup) — nothing executes yet
+- DXVK-Native ARM64 cross-build in CI + Android surface/WSI glue
+- Remaining HLE surface (643 unimplemented: audio, sockets,
+  MSVCP140/CRT bulk, SetupAPI, HID/XInput)
 - Indirect-target coverage gate on device
 - Nothing boots yet; no FPS claim. Performance target and design:
   `docs/PERFORMANCE.md` (GameHub benchmark 80-100 stable, 120 peak).

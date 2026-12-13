@@ -4,6 +4,9 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <memory>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -12,10 +15,14 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "bundle.h"
 #include "hle_stubs.h"
 
 #if defined(__linux__) || defined(__ANDROID__)
+#include <dirent.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -86,6 +93,269 @@ std::string read_cstr(uint64_t ptr, bool wide) {
     return out;
 }
 
+
+// ---- files / threads / window state ------------------------------
+struct FileState {
+    int fd = -1;
+    std::string host_path;
+    bool is_dir = false;
+};
+struct FindState {
+    std::vector<std::pair<std::string, uint64_t>> entries;  // name,size
+    std::vector<bool> dirs;
+    size_t index = 0;
+};
+struct SyncState {
+    enum Kind { kEvent, kMutex, kSemaphore, kThread } kind = kEvent;
+    std::mutex m;
+    std::condition_variable cv;
+    bool signaled = false;   // event
+    bool manual_reset = false;
+    int count = 0;           // semaphore / mutex recursion
+    int max_count = 0;
+    std::thread::id owner{};
+    bool finished = false;   // thread
+    uint32_t exit_code = 0;
+    int suspend_count = 0;
+    int priority = 0;
+    uint64_t affinity = ~uint64_t(0);
+};
+struct MappingState {
+    int fd = -1;
+    uint64_t size = 0;
+};
+struct WindowState {
+    std::string class_name;
+    std::string title;
+    uint64_t wndproc = 0;
+    int x = 0, y = 0, w = 0, h = 0;
+    bool visible = false;
+    std::map<int64_t, uint64_t> longs;
+};
+struct QueuedMessage {
+    uint64_t hwnd = 0;
+    uint32_t message = 0;
+    uint64_t wparam = 0, lparam = 0;
+};
+struct TimerState {
+    uint64_t hwnd = 0;
+    uint64_t id = 0;
+    uint32_t interval_ms = 0;
+    int64_t next_ns = 0;
+    uint64_t proc = 0;
+};
+
+std::mutex g_state_mutex;
+std::condition_variable g_message_cv;
+std::string g_game_root;
+std::string g_current_dir = "C:\\ROTTR";
+int g_screen_w = 1920, g_screen_h = 1080;
+uint8_t g_key_state[256] = {};
+int g_mouse_x = 0, g_mouse_y = 0;
+uint64_t g_capture_hwnd = 0;
+std::unordered_map<uint64_t, std::shared_ptr<FileState>> g_files;
+std::unordered_map<uint64_t, std::shared_ptr<FindState>> g_finds;
+std::unordered_map<uint64_t, std::shared_ptr<SyncState>> g_syncs;
+std::unordered_map<uint64_t, std::shared_ptr<MappingState>> g_mappings;
+std::unordered_map<void*, size_t> g_views;
+std::unordered_map<uint64_t, WindowState> g_windows;
+std::unordered_map<std::string, uint64_t> g_classes;  // name -> wndproc
+std::deque<QueuedMessage> g_messages;
+std::vector<TimerState> g_timers;
+std::unordered_map<uint64_t, std::string> g_modules;  // token -> dll
+std::vector<std::pair<std::string, std::string>> g_procs;
+HleThreadRunner g_thread_runner;
+HleWndProcRunner g_wndproc_runner;
+
+struct CritSec {
+    std::recursive_mutex m;
+    std::thread::id owner{};
+    int count = 0;
+};
+std::unordered_map<uint64_t, std::shared_ptr<CritSec>>& crit_secs() {
+    static std::unordered_map<uint64_t, std::shared_ptr<CritSec>> map;
+    return map;
+}
+std::shared_ptr<CritSec> crit_sec(uint64_t ptr, bool create) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    auto it = crit_secs().find(ptr);
+    if (it != crit_secs().end()) return it->second;
+    if (!create) return nullptr;
+    auto cs = std::make_shared<CritSec>();
+    crit_secs()[ptr] = cs;
+    return cs;
+}
+
+// TLS slots: slot -> (thread hash -> value)
+std::vector<std::unordered_map<size_t, uint64_t>>& tls_slots() {
+    static std::vector<std::unordered_map<size_t, uint64_t>> slots;
+    return slots;
+}
+size_t thread_hash() {
+    return std::hash<std::thread::id>{}(std::this_thread::get_id());
+}
+
+std::string guest_basename(const std::string& path) {
+    size_t pos = path.find_last_of("\\/");
+    return pos == std::string::npos ? path : path.substr(pos + 1);
+}
+
+// Map a guest Windows path under the game root. Returns empty on
+// escape attempts (.. past root) or when no root is configured and
+// the path is not already a host path.
+std::string guest_to_host(const std::string& guest_path,
+                          bool for_create = false) {
+    std::string p = guest_path;
+    for (char& c : p)
+        if (c == '\\') c = '/';
+    bool absolute = false;
+    if (p.size() >= 2 && p[1] == ':') {
+        p = p.substr(2);
+        absolute = true;
+    }
+    if (!p.empty() && p[0] == '/') absolute = true;
+    if (!absolute) {
+        std::string cur = g_current_dir;
+        for (char& c : cur)
+            if (c == '\\') c = '/';
+        if (cur.size() >= 2 && cur[1] == ':') cur = cur.substr(2);
+        p = cur + "/" + p;
+    }
+    // Normalise components, rejecting escape past the root. The
+    // first component is the install folder name (ROTTR) and maps
+    // to the root itself.
+    std::vector<std::string> parts;
+    size_t i = 0;
+    while (i < p.size()) {
+        size_t j = p.find('/', i);
+        std::string part = p.substr(i, j == std::string::npos
+                                           ? std::string::npos
+                                           : j - i);
+        if (part == "..") {
+            if (!parts.empty()) parts.pop_back();
+        } else if (!part.empty() && part != ".") {
+            parts.push_back(part);
+        }
+        if (j == std::string::npos) break;
+        i = j + 1;
+    }
+    if (!parts.empty() && lower(parts[0]) == "rottr")
+        parts.erase(parts.begin());
+    if (g_game_root.empty()) return {};
+    std::string host = g_game_root;
+    for (size_t k = 0; k < parts.size(); ++k) {
+        std::string candidate = host + "/" + parts[k];
+#if defined(__linux__) || defined(__ANDROID__)
+        struct stat st {};
+        if (::stat(candidate.c_str(), &st) != 0 &&
+            !(for_create && k + 1 == parts.size())) {
+            // Case-insensitive component fallback (Windows semantics).
+            DIR* dir = opendir(host.c_str());
+            bool found = false;
+            if (dir) {
+                while (dirent* e = readdir(dir)) {
+                    if (lower(e->d_name) == lower(parts[k])) {
+                        candidate = host + "/" + e->d_name;
+                        found = true;
+                        break;
+                    }
+                }
+                closedir(dir);
+            }
+            if (!found && !for_create) {
+                // Keep the literal path so the caller reports
+                // ERROR_FILE_NOT_FOUND for the right name.
+            }
+        }
+#endif
+        host = candidate;
+    }
+    return host;
+}
+
+bool wildcard_match(const std::string& pattern, const std::string& name) {
+    std::string p = lower(pattern), n = lower(name);
+    size_t pi = 0, ni = 0, star = std::string::npos, mark = 0;
+    while (ni < n.size()) {
+        if (pi < p.size() && (p[pi] == '?' || p[pi] == n[ni])) {
+            ++pi; ++ni;
+        } else if (pi < p.size() && p[pi] == '*') {
+            star = pi++;
+            mark = ni;
+        } else if (star != std::string::npos) {
+            pi = star + 1;
+            ni = ++mark;
+        } else {
+            return false;
+        }
+    }
+    while (pi < p.size() && p[pi] == '*') ++pi;
+    return pi == p.size();
+}
+
+void fill_find_data(uint64_t ptr, bool wide, const std::string& name,
+                    uint64_t size, bool is_dir) {
+    if (!ptr) return;
+    uint8_t* p = reinterpret_cast<uint8_t*>(uintptr_t(ptr));
+    std::memset(p, 0, wide ? 592 : 320);
+    uint32_t attrs = is_dir ? 0x10 : 0x80;
+    std::memcpy(p, &attrs, 4);
+    uint32_t hi = uint32_t(size >> 32), lo = uint32_t(size);
+    std::memcpy(p + 28, &hi, 4);
+    std::memcpy(p + 32, &lo, 4);
+    if (wide) {
+        uint16_t* dst = reinterpret_cast<uint16_t*>(p + 44);
+        size_t n = std::min<size_t>(name.size(), 259);
+        for (size_t i = 0; i < n; ++i) dst[i] = uint16_t(name[i]);
+        dst[n] = 0;
+    } else {
+        std::memcpy(p + 44, name.c_str(),
+                    std::min<size_t>(name.size(), 259));
+    }
+}
+
+void queue_message_locked(uint64_t hwnd, uint32_t message,
+                          uint64_t wparam, uint64_t lparam) {
+    g_messages.push_back({hwnd, message, wparam, lparam});
+    g_message_cv.notify_all();
+}
+
+void fire_due_timers_locked() {
+    int64_t now = monotonic_ns();
+    for (TimerState& t : g_timers) {
+        if (now >= t.next_ns) {
+            queue_message_locked(t.hwnd, 0x0113 /*WM_TIMER*/, t.id,
+                                 t.proc);
+            t.next_ns = now + int64_t(t.interval_ms) * 1000000;
+        }
+    }
+}
+
+bool fill_msg(uint64_t ptr, const QueuedMessage& m) {
+    if (!ptr) return false;
+    uint8_t* p = reinterpret_cast<uint8_t*>(uintptr_t(ptr));
+    std::memset(p, 0, 48);
+    std::memcpy(p, &m.hwnd, 8);
+    std::memcpy(p + 8, &m.message, 4);
+    std::memcpy(p + 16, &m.wparam, 8);
+    std::memcpy(p + 24, &m.lparam, 8);
+    uint32_t time = uint32_t(monotonic_ns() / 1000000);
+    std::memcpy(p + 32, &time, 4);
+    std::memcpy(p + 36, &g_mouse_x, 4);
+    std::memcpy(p + 40, &g_mouse_y, 4);
+    return true;
+}
+
+uint64_t module_token_for(const std::string& dll_lower) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    for (const auto& [token, name] : g_modules)
+        if (name == dll_lower) return token;
+    uint64_t token = next_handle() | 0x4D4F440000000000ull;  // "MOD"
+    g_modules[token] = dll_lower;
+    return token;
+}
+
+
 const std::unordered_set<std::string>& implemented_set() {
     static const std::unordered_set<std::string> set = {
         // kernel32: error / identity / time
@@ -122,6 +392,55 @@ const std::unordered_set<std::string>& implemented_set() {
         // CRT errno
         "_errno", "__errno", "_get_errno", "_set_errno",
         "_invalid_parameter_noinfo",
+        // kernel32: files
+        "createfilea", "createfilew", "readfile", "writefile",
+        "closehandle", "getfilesize", "getfilesizeex",
+        "setfilepointer", "setfilepointerex", "getfileattributesa",
+        "getfileattributesw", "findfirstfilea", "findfirstfilew",
+        "findnextfilea", "findnextfilew", "findclose",
+        "createdirectorya", "createdirectoryw", "deletefilea",
+        "deletefilew", "removedirectorya", "removedirectoryw",
+        "movefilea", "movefilew", "copyfilea", "copyfilew",
+        "getcurrentdirectorya", "getcurrentdirectoryw",
+        "setcurrentdirectorya", "setcurrentdirectoryw",
+        "gettemppatha", "gettemppathw", "flushfilebuffers",
+        "createfilemappinga", "createfilemappingw", "mapviewoffile",
+        "unmapviewoffile", "getfiletype", "setendoffile",
+        // kernel32: threads / sync / TLS
+        "createthread", "createeventa", "createeventw", "setevent",
+        "resetevent", "pulseevent", "createmutexa", "createmutexw",
+        "releasemutex", "createsemaphorea", "createsemaphorew",
+        "releasesemaphore", "waitforsingleobject",
+        "waitforsingleobjectex", "waitformultipleobjects",
+        "waitformultipleobjectsex", "initializecriticalsection",
+        "initializecriticalsectionandspincount",
+        "entercriticalsection", "leavecriticalsection",
+        "tryentercriticalsection", "deletecriticalsection",
+        "setcriticalsectionspincount", "tlsalloc", "tlsfree",
+        "tlsgetvalue", "tlssetvalue", "getexitcodethread",
+        "suspendthread", "resumethread", "setthreadpriority",
+        "getthreadpriority", "setthreadaffinitymask", "sleepex",
+        "switchtothread", "loadlibrarya", "loadlibraryw",
+        "loadlibraryexa", "loadlibraryexw", "getprocaddress",
+        // user32: window / message / input
+        "registerclassa", "registerclassw", "registerclassexa",
+        "registerclassexw", "createwindowexa", "createwindowexw",
+        "defwindowproca", "defwindowprocw", "showwindow",
+        "updatewindow", "destroywindow", "getclientrect",
+        "getwindowrect", "adjustwindowrect", "adjustwindowrectex",
+        "setwindowtexta", "setwindowtextw", "getwindowtexta",
+        "getwindowtextw", "setwindowpos", "movewindow",
+        "getwindowlongptra", "getwindowlongptrw",
+        "setwindowlongptra", "setwindowlongptrw",
+        "peekmessagea", "peekmessagew", "getmessagea", "getmessagew",
+        "postmessagea", "postmessagew", "postthreadmessagea",
+        "postthreadmessagew", "sendmessagea", "sendmessagew",
+        "translatemessage", "dispatchmessagea", "dispatchmessagew",
+        "settimer", "killtimer", "registerrawinputdevices",
+        "getrawinputdata", "getrawinputdevicelist", "loadcursora",
+        "loadcursorw", "loadicona", "loadiconw", "messageboxa",
+        "messageboxw", "setcapture", "releasecapture", "getcapture",
+        "clipcursor", "getclipcursor", "postquitmessage",
     };
     return set;
 }
@@ -136,17 +455,87 @@ bool hle_implemented(const std::string& dll_name,
 
 uint32_t hle_last_error() { return g_last_error; }
 const std::string& hle_last_debug_string() { return g_debug_string; }
+void hle_set_game_root(const std::string& host_dir) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    g_game_root = host_dir;
+}
+void hle_set_screen_size(int width, int height) {
+    g_screen_w = width;
+    g_screen_h = height;
+}
+void hle_set_key_state(int virtual_key, bool down) {
+    if (virtual_key < 0 || virtual_key > 255) return;
+    g_key_state[virtual_key] =
+        down ? uint8_t(g_key_state[virtual_key] | 0x80)
+             : uint8_t(g_key_state[virtual_key] & 0x01);
+    if (down) g_key_state[virtual_key] ^= 0x01;
+}
+void hle_set_mouse_pos(int x, int y) {
+    g_mouse_x = x;
+    g_mouse_y = y;
+}
+void hle_queue_message(uint64_t hwnd, uint32_t message, uint64_t wparam,
+                       uint64_t lparam) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    queue_message_locked(hwnd, message, wparam, lparam);
+}
+void hle_set_thread_runner(HleThreadRunner runner) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    g_thread_runner = std::move(runner);
+}
+void hle_set_wndproc_runner(HleWndProcRunner runner) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    g_wndproc_runner = std::move(runner);
+}
+bool hle_proc_binding(uint64_t token, std::string& dll,
+                      std::string& symbol) {
+    if ((token & ~kThunkIndexMask) != kProcThunkBase) return false;
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    size_t idx = size_t(token & kThunkIndexMask);
+    if (idx >= g_procs.size()) return false;
+    dll = g_procs[idx].first;
+    symbol = g_procs[idx].second;
+    return true;
+}
+size_t hle_window_count() {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    return g_windows.size();
+}
+
 void hle_reset_state_for_tests() {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    g_last_error = 0;
-    g_debug_string.clear();
-    registry().clear();
-    open_keys().clear();
-    heap_sizes().clear();
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_last_error = 0;
+        g_debug_string.clear();
+        registry().clear();
+        open_keys().clear();
+        heap_sizes().clear();
+    }
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+#if defined(__linux__) || defined(__ANDROID__)
+    for (auto& [handle, f] : g_files)
+        if (f->fd >= 0) close(f->fd);
+    for (auto& [ptr, size] : g_views) munmap(ptr, size);
+#endif
+    g_files.clear();
+    g_finds.clear();
+    g_syncs.clear();
+    g_mappings.clear();
+    g_views.clear();
+    g_windows.clear();
+    g_classes.clear();
+    g_messages.clear();
+    g_timers.clear();
+    g_modules.clear();
+    g_procs.clear();
+    crit_secs().clear();
+    tls_slots().clear();
+    std::memset(g_key_state, 0, sizeof(g_key_state));
+    g_capture_hwnd = 0;
 }
 
 HleCallResult hle_call(const std::string& dll_name,
-                       const std::string& symbol, const uint64_t args[8],
+                       const std::string& symbol, const uint64_t args[12],
                        uint64_t& return_value) {
     return_value = 0;
     const std::string sym = lower(symbol);
@@ -403,6 +792,8 @@ HleCallResult hle_call(const std::string& dll_name,
         } else if (ln.find("d3d11") != std::string::npos ||
                    ln.find("dxgi") != std::string::npos) {
             return_value = 0xD3110000ull;  // DXVK bridge module token
+        } else if (hle_route(ln) != HleRoute::kUnknown) {
+            return_value = module_token_for(ln);
         } else {
             g_last_error = 126;  // ERROR_MOD_NOT_FOUND
             return_value = 0;
@@ -504,33 +895,1154 @@ HleCallResult hle_call(const std::string& dll_name,
     }
 
     // ---- user32 trivial --------------------------------------------
-    if (sym == "getactivewindow" || sym == "getforegroundwindow" ||
-        sym == "iswindow" || sym == "setcursor") {
+    if (sym == "getactivewindow" || sym == "getforegroundwindow") {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        if (!g_windows.empty()) return_value = g_windows.begin()->first;
+        return HleCallResult::kOk;
+    }
+    if (sym == "iswindow") {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        return_value = g_windows.count(args[0]) ? 1 : 0;
+        return HleCallResult::kOk;
+    }
+    if (sym == "setcursor") {
+        return_value = 0xC0FFEEull;
         return HleCallResult::kOk;
     }
     if (sym == "getsystemmetrics") {
-        // SM_CXSCREEN=0, SM_CYSCREEN=1: report 1920x1080 panel model;
-        // launcher resolution selection overrides render size.
-        return_value = args[0] == 0 ? 1920 : args[0] == 1 ? 1080 : 0;
+        // SM_CXSCREEN=0, SM_CYSCREEN=1 from the launcher panel model;
+        // SM_CMONITORS=80.
+        return_value = args[0] == 0    ? uint64_t(g_screen_w)
+                       : args[0] == 1  ? uint64_t(g_screen_h)
+                       : args[0] == 80 ? 1
+                                       : 0;
         return HleCallResult::kOk;
     }
     if (sym == "showcursor") { return_value = 0; return HleCallResult::kOk; }
     if (sym == "getcursorpos" || sym == "setcursorpos") {
         if (sym == "getcursorpos" && args[0]) {
-            write_u32(args[0], 0);
-            write_u32(args[0] + 4, 0);
+            write_u32(args[0], uint32_t(g_mouse_x));
+            write_u32(args[0] + 4, uint32_t(g_mouse_y));
+        }
+        if (sym == "setcursorpos") {
+            g_mouse_x = int32_t(args[0]);
+            g_mouse_y = int32_t(args[1]);
         }
         return_value = 1;
         return HleCallResult::kOk;
     }
     if (sym == "getkeystate" || sym == "getasynckeystate") {
-        return HleCallResult::kOk;  // no keys down in skeleton state
+        int vk = int32_t(args[0]) & 0xFF;
+        uint8_t state = g_key_state[vk];
+        return_value = uint64_t(uint16_t(
+            (state & 0x80 ? 0x8000 : 0) | (state & 0x01)));
+        return HleCallResult::kOk;
     }
     if (sym == "getkeyboardstate") {
         if (args[0])
-            std::memset(reinterpret_cast<void*>(uintptr_t(args[0])), 0,
-                        256);
+            std::memcpy(reinterpret_cast<void*>(uintptr_t(args[0])),
+                        g_key_state, 256);
         return_value = 1;
+        return HleCallResult::kOk;
+    }
+
+    // ---- files -----------------------------------------------------
+#if defined(__linux__) || defined(__ANDROID__)
+    if (sym == "createfilea" || sym == "createfilew") {
+        bool wide = sym.back() == 'w';
+        std::string guest = read_cstr(args[0], wide);
+        uint32_t access = uint32_t(args[1]);
+        uint32_t disposition = uint32_t(args[4]);
+        uint32_t flags = uint32_t(args[5]);
+        bool want_write = access & 0x40000000u;
+        bool want_read = access & 0x80000000u;
+        int oflags = want_write && want_read ? O_RDWR
+                     : want_write            ? O_WRONLY
+                                             : O_RDONLY;
+        switch (disposition) {
+            case 1: oflags |= O_CREAT | O_EXCL; break;   // CREATE_NEW
+            case 2: oflags |= O_CREAT | O_TRUNC; break;  // CREATE_ALWAYS
+            case 4: oflags |= O_CREAT; break;            // OPEN_ALWAYS
+            case 5: oflags |= O_TRUNC; break;            // TRUNCATE_EXISTING
+            default: break;                              // OPEN_EXISTING
+        }
+        if (flags & 0x02000000u) oflags |= O_DIRECTORY;
+        std::string host = guest_to_host(guest, want_write);
+        int fd = host.empty() ? -1 : open(host.c_str(), oflags, 0644);
+        if (fd < 0) {
+            g_last_error = errno == EEXIST ? 80 : 2;
+            return_value = ~uint64_t(0);  // INVALID_HANDLE_VALUE
+            return HleCallResult::kOk;
+        }
+        auto state = std::make_shared<FileState>();
+        state->fd = fd;
+        state->host_path = host;
+        struct stat st {};
+        state->is_dir = fstat(fd, &st) == 0 && S_ISDIR(st.st_mode);
+        uint64_t handle = next_handle();
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_files[handle] = state;
+        }
+        return_value = handle;
+        return HleCallResult::kOk;
+    }
+    auto file_state = [&](uint64_t handle) {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        auto it = g_files.find(handle);
+        return it == g_files.end() ? std::shared_ptr<FileState>()
+                                   : it->second;
+    };
+    if (sym == "readfile" || sym == "writefile") {
+        auto f = file_state(args[0]);
+        if (!f) { g_last_error = 6; return HleCallResult::kOk; }
+        size_t want = size_t(uint32_t(args[2]));
+        ssize_t done = sym == "readfile"
+                           ? read(f->fd, reinterpret_cast<void*>(
+                                             uintptr_t(args[1])), want)
+                           : write(f->fd, reinterpret_cast<const void*>(
+                                              uintptr_t(args[1])), want);
+        if (done < 0) {
+            g_last_error = 5;
+            write_u32(args[3], 0);
+            return HleCallResult::kOk;
+        }
+        write_u32(args[3], uint32_t(done));
+        if (args[4]) {  // OVERLAPPED: synchronous completion
+            write_u64(args[4], 0);
+            write_u64(args[4] + 8, uint64_t(done));
+        }
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    if (sym == "closehandle") {
+        uint64_t handle = args[0];
+        if (handle == ~uint64_t(0) || handle == ~uint64_t(1)) {
+            return_value = 1;
+            return HleCallResult::kOk;
+        }
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        auto fit = g_files.find(handle);
+        if (fit != g_files.end()) {
+            if (fit->second->fd >= 0) close(fit->second->fd);
+            g_files.erase(fit);
+            return_value = 1;
+            return HleCallResult::kOk;
+        }
+        if (g_finds.erase(handle) || g_syncs.erase(handle) ||
+            g_mappings.erase(handle)) {
+            return_value = 1;
+            return HleCallResult::kOk;
+        }
+        g_last_error = 6;
+        return HleCallResult::kOk;
+    }
+    if (sym == "getfilesizeex" || sym == "getfilesize") {
+        auto f = file_state(args[0]);
+        struct stat st {};
+        if (!f || fstat(f->fd, &st) != 0) {
+            g_last_error = 6;
+            return_value = sym == "getfilesize" ? 0xFFFFFFFFull : 0;
+            return HleCallResult::kOk;
+        }
+        if (sym == "getfilesizeex") {
+            return_value = write_u64(args[1], uint64_t(st.st_size)) ? 1 : 0;
+        } else {
+            write_u32(args[1], uint32_t(uint64_t(st.st_size) >> 32));
+            return_value = uint32_t(st.st_size);
+        }
+        return HleCallResult::kOk;
+    }
+    if (sym == "setfilepointerex" || sym == "setfilepointer") {
+        auto f = file_state(args[0]);
+        if (!f) {
+            g_last_error = 6;
+            return_value = sym == "setfilepointer" ? 0xFFFFFFFFull : 0;
+            return HleCallResult::kOk;
+        }
+        int64_t dist;
+        uint32_t method;
+        if (sym == "setfilepointerex") {
+            dist = int64_t(args[1]);
+            method = uint32_t(args[3]);
+        } else {
+            uint32_t hi = 0;
+            if (args[2])
+                std::memcpy(&hi, reinterpret_cast<void*>(
+                                     uintptr_t(args[2])), 4);
+            dist = int64_t((uint64_t(hi) << 32) | uint32_t(args[1]));
+            method = uint32_t(args[3]);
+        }
+        int whence = method == 1 ? SEEK_CUR : method == 2 ? SEEK_END
+                                                          : SEEK_SET;
+        off_t pos = lseek(f->fd, off_t(dist), whence);
+        if (pos < 0) {
+            g_last_error = 25;
+            return_value = sym == "setfilepointer" ? 0xFFFFFFFFull : 0;
+            return HleCallResult::kOk;
+        }
+        if (sym == "setfilepointerex") {
+            write_u64(args[2], uint64_t(pos));
+            return_value = 1;
+        } else {
+            write_u32(args[2], uint32_t(uint64_t(pos) >> 32));
+            return_value = uint32_t(pos);
+        }
+        return HleCallResult::kOk;
+    }
+    if (sym == "getfileattributesa" || sym == "getfileattributesw") {
+        std::string host =
+            guest_to_host(read_cstr(args[0], sym.back() == 'w'));
+        struct stat st {};
+        if (host.empty() || stat(host.c_str(), &st) != 0) {
+            g_last_error = 2;
+            return_value = 0xFFFFFFFFull;
+        } else {
+            return_value = S_ISDIR(st.st_mode) ? 0x10 : 0x80;
+        }
+        return HleCallResult::kOk;
+    }
+    if (sym == "findfirstfilea" || sym == "findfirstfilew" ||
+        sym == "findnextfilea" || sym == "findnextfilew") {
+        bool wide = sym.back() == 'w';
+        if (sym.rfind("findfirst", 0) == 0) {
+            std::string guest = read_cstr(args[0], wide);
+            std::string pattern = guest_basename(guest);
+            std::string dir_guest =
+                guest.substr(0, guest.size() - pattern.size());
+            std::string host_dir = guest_to_host(
+                dir_guest.empty() ? std::string("C:\\ROTTR") : dir_guest);
+            auto state = std::make_shared<FindState>();
+            DIR* dir = host_dir.empty() ? nullptr
+                                        : opendir(host_dir.c_str());
+            if (dir) {
+                while (dirent* e = readdir(dir)) {
+                    std::string name = e->d_name;
+                    if (name == "." || name == "..") continue;
+                    if (!wildcard_match(pattern, name)) continue;
+                    struct stat st {};
+                    std::string full = host_dir + "/" + name;
+                    uint64_t size = 0;
+                    bool is_dir = false;
+                    if (stat(full.c_str(), &st) == 0) {
+                        size = uint64_t(st.st_size);
+                        is_dir = S_ISDIR(st.st_mode);
+                    }
+                    state->entries.push_back({name, size});
+                    state->dirs.push_back(is_dir);
+                }
+                closedir(dir);
+            }
+            if (state->entries.empty()) {
+                g_last_error = 2;
+                return_value = ~uint64_t(0);
+                return HleCallResult::kOk;
+            }
+            std::sort(state->entries.begin(), state->entries.end());
+            fill_find_data(args[1], wide, state->entries[0].first,
+                           state->entries[0].second, state->dirs[0]);
+            state->index = 1;
+            uint64_t handle = next_handle();
+            {
+                std::lock_guard<std::mutex> lock(g_state_mutex);
+                g_finds[handle] = state;
+            }
+            return_value = handle;
+            return HleCallResult::kOk;
+        }
+        std::shared_ptr<FindState> state;
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            auto it = g_finds.find(args[0]);
+            if (it != g_finds.end()) state = it->second;
+        }
+        if (!state || state->index >= state->entries.size()) {
+            g_last_error = 18;  // ERROR_NO_MORE_FILES
+            return HleCallResult::kOk;
+        }
+        size_t i = state->index++;
+        fill_find_data(args[1], wide, state->entries[i].first,
+                       state->entries[i].second, state->dirs[i]);
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    if (sym == "findclose") {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        return_value = g_finds.erase(args[0]) ? 1 : 0;
+        return HleCallResult::kOk;
+    }
+    if (sym.rfind("createdirectory", 0) == 0 ||
+        sym.rfind("removedirectory", 0) == 0 ||
+        sym.rfind("deletefile", 0) == 0) {
+        std::string host = guest_to_host(
+            read_cstr(args[0], sym.back() == 'w'), true);
+        int rc = -1;
+        if (!host.empty()) {
+            if (sym.rfind("createdirectory", 0) == 0)
+                rc = mkdir(host.c_str(), 0755);
+            else if (sym.rfind("removedirectory", 0) == 0)
+                rc = rmdir(host.c_str());
+            else
+                rc = unlink(host.c_str());
+        }
+        if (rc != 0) g_last_error = errno == EEXIST ? 183 : 2;
+        return_value = rc == 0 ? 1 : 0;
+        return HleCallResult::kOk;
+    }
+    if (sym.rfind("movefile", 0) == 0 || sym.rfind("copyfile", 0) == 0) {
+        bool wide = sym.back() == 'w';
+        std::string src = guest_to_host(read_cstr(args[0], wide));
+        std::string dst =
+            guest_to_host(read_cstr(args[1], wide), true);
+        int rc = -1;
+        if (!src.empty() && !dst.empty()) {
+            if (sym.rfind("movefile", 0) == 0) {
+                rc = rename(src.c_str(), dst.c_str());
+            } else {
+                int in = open(src.c_str(), O_RDONLY);
+                int out = in < 0 ? -1
+                                 : open(dst.c_str(),
+                                        O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (in >= 0 && out >= 0) {
+                    char buf[65536];
+                    ssize_t n;
+                    rc = 0;
+                    while ((n = read(in, buf, sizeof buf)) > 0)
+                        if (write(out, buf, size_t(n)) != n) rc = -1;
+                }
+                if (in >= 0) close(in);
+                if (out >= 0) close(out);
+            }
+        }
+        if (rc != 0) g_last_error = 2;
+        return_value = rc == 0 ? 1 : 0;
+        return HleCallResult::kOk;
+    }
+    if (sym == "getcurrentdirectorya" || sym == "getcurrentdirectoryw") {
+        bool wide = sym.back() == 'w';
+        size_t cap = size_t(uint32_t(args[0]));
+        if (cap > g_current_dir.size() && args[1]) {
+            if (wide) {
+                uint16_t* p =
+                    reinterpret_cast<uint16_t*>(uintptr_t(args[1]));
+                for (size_t i = 0; i <= g_current_dir.size(); ++i)
+                    p[i] = i < g_current_dir.size()
+                               ? uint16_t(g_current_dir[i]) : 0;
+            } else {
+                std::memcpy(reinterpret_cast<void*>(uintptr_t(args[1])),
+                            g_current_dir.c_str(),
+                            g_current_dir.size() + 1);
+            }
+            return_value = g_current_dir.size();
+        } else {
+            return_value = g_current_dir.size() + 1;
+        }
+        return HleCallResult::kOk;
+    }
+    if (sym == "setcurrentdirectorya" || sym == "setcurrentdirectoryw") {
+        std::string guest = read_cstr(args[0], sym.back() == 'w');
+        std::string host = guest_to_host(guest);
+        struct stat st {};
+        if (!host.empty() && stat(host.c_str(), &st) == 0 &&
+            S_ISDIR(st.st_mode)) {
+            g_current_dir = guest;
+            return_value = 1;
+        } else {
+            g_last_error = 2;
+        }
+        return HleCallResult::kOk;
+    }
+    if (sym == "gettemppatha" || sym == "gettemppathw") {
+        const char* path = "C:\\ROTTR\\Temp\\";
+        std::string host = guest_to_host("C:\\ROTTR\\Temp", true);
+        if (!host.empty()) mkdir(host.c_str(), 0755);
+        size_t cap = size_t(uint32_t(args[0]));
+        size_t len = std::strlen(path);
+        if (cap > len && args[1]) {
+            if (sym.back() == 'w') {
+                uint16_t* p =
+                    reinterpret_cast<uint16_t*>(uintptr_t(args[1]));
+                for (size_t i = 0; i <= len; ++i) p[i] = uint16_t(path[i]);
+            } else {
+                std::memcpy(reinterpret_cast<void*>(uintptr_t(args[1])),
+                            path, len + 1);
+            }
+            return_value = len;
+        } else {
+            return_value = len + 1;
+        }
+        return HleCallResult::kOk;
+    }
+    if (sym == "flushfilebuffers") {
+        auto f = file_state(args[0]);
+        return_value = f && fsync(f->fd) == 0 ? 1 : 0;
+        return HleCallResult::kOk;
+    }
+    if (sym == "getfiletype") {
+        auto f = file_state(args[0]);
+        return_value = f ? (f->is_dir ? 0 : 1) : 0;  // FILE_TYPE_DISK=1
+        return HleCallResult::kOk;
+    }
+    if (sym == "setendoffile") {
+        auto f = file_state(args[0]);
+        off_t pos = f ? lseek(f->fd, 0, SEEK_CUR) : -1;
+        return_value =
+            f && pos >= 0 && ftruncate(f->fd, pos) == 0 ? 1 : 0;
+        return HleCallResult::kOk;
+    }
+    if (sym == "createfilemappinga" || sym == "createfilemappingw") {
+        auto state = std::make_shared<MappingState>();
+        state->size = (args[3] << 32) | uint32_t(args[4]);
+        if (args[0] && args[0] != ~uint64_t(0)) {
+            auto f = file_state(args[0]);
+            if (!f) { g_last_error = 6; return HleCallResult::kOk; }
+            state->fd = dup(f->fd);
+            if (state->size == 0) {
+                struct stat st {};
+                if (fstat(state->fd, &st) == 0)
+                    state->size = uint64_t(st.st_size);
+            }
+        }
+        if (state->size == 0) { g_last_error = 87; return HleCallResult::kOk; }
+        uint64_t handle = next_handle();
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_mappings[handle] = state;
+        }
+        return_value = handle;
+        return HleCallResult::kOk;
+    }
+    if (sym == "mapviewoffile") {
+        std::shared_ptr<MappingState> state;
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            auto it = g_mappings.find(args[0]);
+            if (it != g_mappings.end()) state = it->second;
+        }
+        if (!state) { g_last_error = 6; return HleCallResult::kOk; }
+        uint64_t offset = (args[2] << 32) | uint32_t(args[3]);
+        size_t bytes = size_t(args[4] ? args[4]
+                                      : state->size - offset);
+        void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
+                       state->fd >= 0 ? MAP_SHARED : MAP_PRIVATE |
+                           MAP_ANONYMOUS,
+                       state->fd, off_t(offset));
+        if (p == MAP_FAILED) { g_last_error = 8; return HleCallResult::kOk; }
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_views[p] = bytes;
+        }
+        return_value = uint64_t(uintptr_t(p));
+        return HleCallResult::kOk;
+    }
+    if (sym == "unmapviewoffile") {
+        void* p = reinterpret_cast<void*>(uintptr_t(args[0]));
+        size_t bytes = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            auto it = g_views.find(p);
+            if (it != g_views.end()) {
+                bytes = it->second;
+                g_views.erase(it);
+            }
+        }
+        return_value = bytes && munmap(p, bytes) == 0 ? 1 : 0;
+        return HleCallResult::kOk;
+    }
+#endif
+
+    // ---- threads / sync / TLS --------------------------------------
+    auto sync_state = [&](uint64_t handle) {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        auto it = g_syncs.find(handle);
+        return it == g_syncs.end() ? std::shared_ptr<SyncState>()
+                                   : it->second;
+    };
+    if (sym == "createeventa" || sym == "createeventw" ||
+        sym == "createmutexa" || sym == "createmutexw" ||
+        sym == "createsemaphorea" || sym == "createsemaphorew") {
+        auto state = std::make_shared<SyncState>();
+        if (sym.rfind("createevent", 0) == 0) {
+            state->kind = SyncState::kEvent;
+            state->manual_reset = args[1] != 0;
+            state->signaled = args[2] != 0;
+        } else if (sym.rfind("createmutex", 0) == 0) {
+            state->kind = SyncState::kMutex;
+            if (args[1]) {
+                state->owner = std::this_thread::get_id();
+                state->count = 1;
+            }
+        } else {
+            state->kind = SyncState::kSemaphore;
+            state->count = int32_t(args[1]);
+            state->max_count = int32_t(args[2]);
+        }
+        uint64_t handle = next_handle();
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_syncs[handle] = state;
+        }
+        return_value = handle;
+        return HleCallResult::kOk;
+    }
+    if (sym == "setevent" || sym == "resetevent" ||
+        sym == "pulseevent") {
+        auto state = sync_state(args[0]);
+        if (!state || state->kind != SyncState::kEvent) {
+            g_last_error = 6;
+            return HleCallResult::kOk;
+        }
+        {
+            std::lock_guard<std::mutex> lock(state->m);
+            state->signaled = sym != "resetevent";
+        }
+        state->cv.notify_all();
+        if (sym == "pulseevent") {
+            std::lock_guard<std::mutex> lock(state->m);
+            state->signaled = false;
+        }
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    if (sym == "releasemutex") {
+        auto state = sync_state(args[0]);
+        if (!state || state->kind != SyncState::kMutex) {
+            g_last_error = 6;
+            return HleCallResult::kOk;
+        }
+        {
+            std::lock_guard<std::mutex> lock(state->m);
+            if (state->owner != std::this_thread::get_id() ||
+                state->count <= 0) {
+                g_last_error = 288;  // ERROR_NOT_OWNER
+                return HleCallResult::kOk;
+            }
+            if (--state->count == 0) state->owner = {};
+        }
+        state->cv.notify_all();
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    if (sym == "releasesemaphore") {
+        auto state = sync_state(args[0]);
+        if (!state || state->kind != SyncState::kSemaphore) {
+            g_last_error = 6;
+            return HleCallResult::kOk;
+        }
+        {
+            std::lock_guard<std::mutex> lock(state->m);
+            write_u32(args[2], uint32_t(state->count));
+            state->count = std::min(state->max_count,
+                                    state->count + int32_t(args[1]));
+        }
+        state->cv.notify_all();
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    auto try_acquire = [](const std::shared_ptr<SyncState>& state) {
+        std::lock_guard<std::mutex> lock(state->m);
+        switch (state->kind) {
+            case SyncState::kEvent:
+                if (!state->signaled) return false;
+                if (!state->manual_reset) state->signaled = false;
+                return true;
+            case SyncState::kMutex:
+                if (state->count == 0 ||
+                    state->owner == std::this_thread::get_id()) {
+                    state->owner = std::this_thread::get_id();
+                    ++state->count;
+                    return true;
+                }
+                return false;
+            case SyncState::kSemaphore:
+                if (state->count <= 0) return false;
+                --state->count;
+                return true;
+            case SyncState::kThread:
+                return state->finished;
+        }
+        return false;
+    };
+    if (sym == "waitforsingleobject" || sym == "waitforsingleobjectex") {
+        auto state = sync_state(args[0]);
+        if (!state) {
+            g_last_error = 6;
+            return_value = 0xFFFFFFFFull;
+            return HleCallResult::kOk;
+        }
+        uint32_t timeout = uint32_t(args[1]);
+        int64_t deadline = monotonic_ns() + int64_t(timeout) * 1000000;
+        while (!try_acquire(state)) {
+            if (timeout == 0 ||
+                (timeout != 0xFFFFFFFFu && monotonic_ns() >= deadline)) {
+                return_value = 0x102;  // WAIT_TIMEOUT
+                return HleCallResult::kOk;
+            }
+            std::unique_lock<std::mutex> lock(state->m);
+            state->cv.wait_for(lock, std::chrono::milliseconds(5));
+        }
+        return_value = 0;  // WAIT_OBJECT_0
+        return HleCallResult::kOk;
+    }
+    if (sym == "waitformultipleobjects" ||
+        sym == "waitformultipleobjectsex") {
+        uint32_t count = uint32_t(args[0]);
+        bool wait_all = args[2] != 0;
+        uint32_t timeout = uint32_t(args[3]);
+        std::vector<std::shared_ptr<SyncState>> states;
+        for (uint32_t i = 0; i < count; ++i) {
+            uint64_t handle = 0;
+            std::memcpy(&handle,
+                        reinterpret_cast<const void*>(
+                            uintptr_t(args[1] + i * 8)), 8);
+            auto state = sync_state(handle);
+            if (!state) {
+                g_last_error = 6;
+                return_value = 0xFFFFFFFFull;
+                return HleCallResult::kOk;
+            }
+            states.push_back(state);
+        }
+        int64_t deadline = monotonic_ns() + int64_t(timeout) * 1000000;
+        while (true) {
+            if (wait_all) {
+                // Peek without acquiring: all must be acquirable.
+                bool all = true;
+                for (auto& st : states) {
+                    std::lock_guard<std::mutex> lock(st->m);
+                    bool ready =
+                        (st->kind == SyncState::kEvent && st->signaled) ||
+                        (st->kind == SyncState::kMutex &&
+                         (st->count == 0 ||
+                          st->owner == std::this_thread::get_id())) ||
+                        (st->kind == SyncState::kSemaphore &&
+                         st->count > 0) ||
+                        (st->kind == SyncState::kThread && st->finished);
+                    all = all && ready;
+                }
+                if (all) {
+                    for (auto& st : states) try_acquire(st);
+                    return_value = 0;
+                    return HleCallResult::kOk;
+                }
+            } else {
+                for (size_t i = 0; i < states.size(); ++i) {
+                    if (try_acquire(states[i])) {
+                        return_value = i;
+                        return HleCallResult::kOk;
+                    }
+                }
+            }
+            if (timeout == 0 ||
+                (timeout != 0xFFFFFFFFu && monotonic_ns() >= deadline)) {
+                return_value = 0x102;
+                return HleCallResult::kOk;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    if (sym == "createthread") {
+        HleThreadRunner runner;
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            runner = g_thread_runner;
+        }
+        if (!runner) {
+            // Honest: no guest-code runner bound yet (dispatch
+            // trampoline). Never spawn a do-nothing thread.
+            g_last_error = 50;  // ERROR_NOT_SUPPORTED
+            return HleCallResult::kOk;
+        }
+        auto state = std::make_shared<SyncState>();
+        state->kind = SyncState::kThread;
+        state->suspend_count = (args[4] & 0x4) ? 1 : 0;
+        uint64_t start_va = args[2], param = args[3];
+        std::thread([state, runner, start_va, param]() {
+            {
+                std::unique_lock<std::mutex> lock(state->m);
+                state->cv.wait(lock, [&] {
+                    return state->suspend_count == 0;
+                });
+            }
+            uint32_t code = runner(start_va, param);
+            {
+                std::lock_guard<std::mutex> lock(state->m);
+                state->exit_code = code;
+                state->finished = true;
+            }
+            state->cv.notify_all();
+        }).detach();
+        uint64_t handle = next_handle();
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_syncs[handle] = state;
+        }
+        write_u32(args[5], uint32_t(handle & 0x7FFFFFFF));
+        return_value = handle;
+        return HleCallResult::kOk;
+    }
+    if (sym == "getexitcodethread") {
+        auto state = sync_state(args[0]);
+        if (!state || state->kind != SyncState::kThread) {
+            g_last_error = 6;
+            return HleCallResult::kOk;
+        }
+        std::lock_guard<std::mutex> lock(state->m);
+        write_u32(args[1], state->finished ? state->exit_code
+                                           : 259 /*STILL_ACTIVE*/);
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    if (sym == "suspendthread" || sym == "resumethread") {
+        auto state = sync_state(args[0]);
+        if (!state || state->kind != SyncState::kThread) {
+            g_last_error = 6;
+            return_value = 0xFFFFFFFFull;
+            return HleCallResult::kOk;
+        }
+        uint32_t prev;
+        {
+            std::lock_guard<std::mutex> lock(state->m);
+            prev = uint32_t(state->suspend_count);
+            state->suspend_count += sym == "suspendthread" ? 1 : -1;
+            if (state->suspend_count < 0) state->suspend_count = 0;
+        }
+        state->cv.notify_all();
+        return_value = prev;
+        return HleCallResult::kOk;
+    }
+    if (sym == "setthreadpriority" || sym == "getthreadpriority" ||
+        sym == "setthreadaffinitymask") {
+        auto state = sync_state(args[0]);
+        if (sym == "getthreadpriority") {
+            return_value = state ? uint64_t(int64_t(state->priority)) : 0;
+            return HleCallResult::kOk;
+        }
+        if (sym == "setthreadaffinitymask") {
+            uint64_t prev = state ? state->affinity : ~uint64_t(0);
+            if (state) state->affinity = args[1];
+            return_value = prev;
+            return HleCallResult::kOk;
+        }
+        if (state) state->priority = int32_t(args[1]);
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    if (sym == "sleepex") {
+        if (args[0] != 0xFFFFFFFFull)
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(args[0]));
+        return HleCallResult::kOk;
+    }
+    if (sym == "switchtothread") {
+        std::this_thread::yield();
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    if (sym.rfind("criticalsection", 0) != std::string::npos ||
+        sym == "initializecriticalsection" ||
+        sym == "initializecriticalsectionandspincount" ||
+        sym == "entercriticalsection" ||
+        sym == "leavecriticalsection" ||
+        sym == "tryentercriticalsection" ||
+        sym == "deletecriticalsection" ||
+        sym == "setcriticalsectionspincount") {
+        if (sym.rfind("initializecriticalsection", 0) == 0) {
+            crit_sec(args[0], true);
+            return_value = 1;
+            return HleCallResult::kOk;
+        }
+        auto cs = crit_sec(args[0], true);
+        if (sym == "entercriticalsection") {
+            cs->m.lock();
+            cs->owner = std::this_thread::get_id();
+            ++cs->count;
+        } else if (sym == "tryentercriticalsection") {
+            if (cs->m.try_lock()) {
+                cs->owner = std::this_thread::get_id();
+                ++cs->count;
+                return_value = 1;
+            }
+        } else if (sym == "leavecriticalsection") {
+            if (cs->owner == std::this_thread::get_id() &&
+                cs->count > 0) {
+                if (--cs->count == 0) cs->owner = {};
+                cs->m.unlock();
+            }
+        } else if (sym == "deletecriticalsection") {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            crit_secs().erase(args[0]);
+        }
+        return HleCallResult::kOk;
+    }
+    if (sym == "tlsalloc" || sym == "tlsfree" || sym == "tlsgetvalue" ||
+        sym == "tlssetvalue") {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        auto& slots = tls_slots();
+        if (sym == "tlsalloc") {
+            slots.emplace_back();
+            return_value = slots.size() - 1;
+        } else if (size_t(args[0]) < slots.size()) {
+            if (sym == "tlsgetvalue")
+                return_value = slots[size_t(args[0])][thread_hash()];
+            else if (sym == "tlssetvalue") {
+                slots[size_t(args[0])][thread_hash()] = args[1];
+                return_value = 1;
+            } else {
+                slots[size_t(args[0])].clear();
+                return_value = 1;
+            }
+        } else {
+            g_last_error = 87;
+            return_value = sym == "tlsalloc" ? 0xFFFFFFFFull : 0;
+        }
+        return HleCallResult::kOk;
+    }
+
+    // ---- modules: LoadLibrary / GetProcAddress ---------------------
+    if (sym.rfind("loadlibrary", 0) == 0) {
+        bool wide = sym.find('w') != std::string::npos &&
+                    sym.back() == 'w';
+        std::string name = lower(guest_basename(read_cstr(args[0], wide)));
+        if (name.find("d3d11") != std::string::npos ||
+            name.find("dxgi") != std::string::npos) {
+            return_value = 0xD3110000ull;  // DXVK bridge module token
+        } else if (hle_route(name) != HleRoute::kUnknown) {
+            return_value = module_token_for(name);
+        } else {
+            g_last_error = 126;  // ERROR_MOD_NOT_FOUND
+        }
+        return HleCallResult::kOk;
+    }
+    if (sym == "getprocaddress") {
+        std::string dll;
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            auto it = g_modules.find(args[0]);
+            if (it != g_modules.end()) dll = it->second;
+        }
+        if (args[0] == 0xD3110000ull) dll = "d3d11.dll";
+        if (args[0] == 0x140000000ull) dll = "rottr.exe";
+        std::string symbol;
+        if (args[1] < 0x10000) {
+            symbol = "#" + std::to_string(args[1]);
+        } else {
+            symbol = read_cstr(args[1], false);
+        }
+        if (is_dx12_entry_point(symbol)) {
+            g_last_error = 127;  // DX12 never bound (DX11 forced)
+            return HleCallResult::kOk;
+        }
+        if (is_dx11_entry_point(symbol) ||
+            symbol == "CreateDXGIFactory" ||
+            symbol == "CreateDXGIFactory1" ||
+            symbol == "CreateDXGIFactory2") {
+            // DXVK bridge entry token; dxvk_available() stays honest
+            // until the library is loaded (dxvk_bridge).
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            size_t idx = g_procs.size();
+            g_procs.push_back({dll.empty() ? "d3d11.dll" : dll, symbol});
+            return_value = kDxvkThunkBase + idx;
+            return HleCallResult::kOk;
+        }
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        size_t idx = g_procs.size();
+        g_procs.push_back({dll, symbol});
+        return_value = kProcThunkBase + idx;
+        return HleCallResult::kOk;
+    }
+
+    // ---- window / message / input ----------------------------------
+    if (sym.rfind("registerclass", 0) == 0) {
+        bool wide = sym.back() == 'w';
+        uint64_t wndproc = 0, name_ptr = 0;
+        if (args[0]) {
+            std::memcpy(&wndproc,
+                        reinterpret_cast<const void*>(
+                            uintptr_t(args[0] + 8)), 8);
+            std::memcpy(&name_ptr,
+                        reinterpret_cast<const void*>(
+                            uintptr_t(args[0] + 64)), 8);
+        }
+        std::string name = name_ptr < 0x10000
+                               ? "#" + std::to_string(name_ptr)
+                               : read_cstr(name_ptr, wide);
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_classes[lower(name)] = wndproc;
+        }
+        return_value = 0xC000 + (std::hash<std::string>{}(name) & 0x3FF);
+        return HleCallResult::kOk;
+    }
+    if (sym == "createwindowexa" || sym == "createwindowexw") {
+        bool wide = sym.back() == 'w';
+        std::string class_name =
+            args[1] < 0x10000 ? "#" + std::to_string(args[1])
+                              : read_cstr(args[1], wide);
+        WindowState win;
+        win.class_name = class_name;
+        win.title = read_cstr(args[2], wide);
+        win.x = int32_t(args[4]);
+        win.y = int32_t(args[5]);
+        win.w = int32_t(args[6]);
+        win.h = int32_t(args[7]);
+        uint64_t hwnd = next_handle() | 0x57494E0000000000ull;  // "WIN"
+        HleWndProcRunner runner;
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            auto it = g_classes.find(lower(class_name));
+            win.wndproc = it == g_classes.end() ? 0 : it->second;
+            g_windows[hwnd] = win;
+            runner = g_wndproc_runner;
+        }
+        if (runner && win.wndproc)
+            runner(win.wndproc, hwnd, 0x0001 /*WM_CREATE*/, 0, args[11]);
+        return_value = hwnd;
+        return HleCallResult::kOk;
+    }
+    if (sym == "defwindowproca" || sym == "defwindowprocw") {
+        return HleCallResult::kOk;  // 0: default handling
+    }
+    if (sym == "showwindow" || sym == "updatewindow" ||
+        sym == "destroywindow" || sym == "setwindowtexta" ||
+        sym == "setwindowtextw" || sym == "getwindowtexta" ||
+        sym == "getwindowtextw" || sym == "setwindowpos" ||
+        sym == "movewindow" || sym == "getclientrect" ||
+        sym == "getwindowrect") {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        auto it = g_windows.find(args[0]);
+        if (it == g_windows.end()) {
+            g_last_error = 1400;  // ERROR_INVALID_WINDOW_HANDLE
+            return HleCallResult::kOk;
+        }
+        WindowState& win = it->second;
+        if (sym == "showwindow") {
+            return_value = win.visible ? 1 : 0;
+            win.visible = args[1] != 0;
+        } else if (sym == "updatewindow") {
+            return_value = 1;
+        } else if (sym == "destroywindow") {
+            queue_message_locked(args[0], 0x0002 /*WM_DESTROY*/, 0, 0);
+            g_windows.erase(it);
+            return_value = 1;
+        } else if (sym.rfind("setwindowtext", 0) == 0) {
+            win.title = read_cstr(args[1], sym.back() == 'w');
+            return_value = 1;
+        } else if (sym.rfind("getwindowtext", 0) == 0) {
+            size_t cap = size_t(int32_t(args[2]));
+            size_t n = std::min(cap ? cap - 1 : 0, win.title.size());
+            if (args[1] && cap) {
+                if (sym.back() == 'w') {
+                    uint16_t* p =
+                        reinterpret_cast<uint16_t*>(uintptr_t(args[1]));
+                    for (size_t i = 0; i < n; ++i)
+                        p[i] = uint16_t(win.title[i]);
+                    p[n] = 0;
+                } else {
+                    std::memcpy(reinterpret_cast<void*>(
+                                    uintptr_t(args[1])),
+                                win.title.c_str(), n);
+                    reinterpret_cast<char*>(uintptr_t(args[1]))[n] = 0;
+                }
+            }
+            return_value = n;
+        } else if (sym == "setwindowpos") {
+            win.x = int32_t(args[3]);
+            win.y = int32_t(args[4]);
+            win.w = int32_t(args[5]);
+            win.h = int32_t(args[6]);
+            return_value = 1;
+        } else if (sym == "movewindow") {
+            win.x = int32_t(args[1]);
+            win.y = int32_t(args[2]);
+            win.w = int32_t(args[3]);
+            win.h = int32_t(args[4]);
+            return_value = 1;
+        } else {  // rect queries
+            uint64_t rect = args[1];
+            bool client = sym == "getclientrect";
+            write_u32(rect, client ? 0 : uint32_t(win.x));
+            write_u32(rect + 4, client ? 0 : uint32_t(win.y));
+            write_u32(rect + 8,
+                      client ? uint32_t(win.w)
+                             : uint32_t(win.x + win.w));
+            write_u32(rect + 12,
+                      client ? uint32_t(win.h)
+                             : uint32_t(win.y + win.h));
+            return_value = 1;
+        }
+        return HleCallResult::kOk;
+    }
+    if (sym == "adjustwindowrect" || sym == "adjustwindowrectex") {
+        return_value = 1;  // borderless model: rect unchanged
+        return HleCallResult::kOk;
+    }
+    if (sym.rfind("getwindowlongptr", 0) == 0 ||
+        sym.rfind("setwindowlongptr", 0) == 0) {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        auto it = g_windows.find(args[0]);
+        if (it == g_windows.end()) {
+            g_last_error = 1400;
+            return HleCallResult::kOk;
+        }
+        int64_t index = int64_t(int32_t(args[1]));
+        return_value = it->second.longs[index];
+        if (sym.rfind("setwindowlongptr", 0) == 0)
+            it->second.longs[index] = args[2];
+        return HleCallResult::kOk;
+    }
+    if (sym.rfind("peekmessage", 0) == 0 ||
+        sym.rfind("getmessage", 0) == 0) {
+        bool peek = sym.rfind("peekmessage", 0) == 0;
+        std::unique_lock<std::mutex> lock(g_state_mutex);
+        fire_due_timers_locked();
+        if (!peek) {
+            // Block until a message arrives (timers re-checked).
+            while (g_messages.empty()) {
+                if (g_message_cv.wait_for(
+                        lock, std::chrono::milliseconds(10)) ==
+                    std::cv_status::timeout)
+                    fire_due_timers_locked();
+            }
+        }
+        if (g_messages.empty()) return HleCallResult::kOk;  // FALSE
+        QueuedMessage msg = g_messages.front();
+        bool remove = !peek || (args[4] & 0x1);
+        if (remove) g_messages.pop_front();
+        fill_msg(args[0], msg);
+        return_value = peek ? 1 : (msg.message == 0x0012 ? 0 : 1);
+        return HleCallResult::kOk;
+    }
+    if (sym.rfind("postmessage", 0) == 0 ||
+        sym.rfind("postthreadmessage", 0) == 0) {
+        bool thread_form = sym.rfind("postthreadmessage", 0) == 0;
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        queue_message_locked(thread_form ? 0 : args[0],
+                             uint32_t(args[1]), args[2], args[3]);
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    if (sym == "postquitmessage") {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        queue_message_locked(0, 0x0012 /*WM_QUIT*/, args[0], 0);
+        return HleCallResult::kOk;
+    }
+    if (sym.rfind("sendmessage", 0) == 0) {
+        HleWndProcRunner runner;
+        uint64_t wndproc = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            auto it = g_windows.find(args[0]);
+            if (it != g_windows.end()) wndproc = it->second.wndproc;
+            runner = g_wndproc_runner;
+        }
+        if (runner && wndproc)
+            return_value = runner(wndproc, args[0], uint32_t(args[1]),
+                                  args[2], args[3]);
+        return HleCallResult::kOk;
+    }
+    if (sym == "translatemessage") {
+        uint32_t message = 0;
+        if (args[0])
+            std::memcpy(&message,
+                        reinterpret_cast<const void*>(
+                            uintptr_t(args[0] + 8)), 4);
+        return_value =
+            (message >= 0x0100 && message <= 0x0109) ? 1 : 0;
+        return HleCallResult::kOk;
+    }
+    if (sym.rfind("dispatchmessage", 0) == 0) {
+        QueuedMessage msg;
+        if (args[0]) {
+            const uint8_t* p =
+                reinterpret_cast<const uint8_t*>(uintptr_t(args[0]));
+            std::memcpy(&msg.hwnd, p, 8);
+            std::memcpy(&msg.message, p + 8, 4);
+            std::memcpy(&msg.wparam, p + 16, 8);
+            std::memcpy(&msg.lparam, p + 24, 8);
+        }
+        HleWndProcRunner runner;
+        uint64_t wndproc = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            auto it = g_windows.find(msg.hwnd);
+            if (it != g_windows.end()) wndproc = it->second.wndproc;
+            runner = g_wndproc_runner;
+        }
+        if (runner && wndproc)
+            return_value = runner(wndproc, msg.hwnd, msg.message,
+                                  msg.wparam, msg.lparam);
+        return HleCallResult::kOk;
+    }
+    if (sym == "settimer" || sym == "killtimer") {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        if (sym == "settimer") {
+            uint64_t id = args[1] ? args[1] : next_handle();
+            g_timers.erase(
+                std::remove_if(g_timers.begin(), g_timers.end(),
+                               [&](const TimerState& t) {
+                                   return t.hwnd == args[0] &&
+                                          t.id == id;
+                               }),
+                g_timers.end());
+            g_timers.push_back({args[0], id, uint32_t(args[2]),
+                                monotonic_ns() +
+                                    int64_t(args[2]) * 1000000,
+                                args[3]});
+            return_value = id;
+        } else {
+            size_t before = g_timers.size();
+            g_timers.erase(
+                std::remove_if(g_timers.begin(), g_timers.end(),
+                               [&](const TimerState& t) {
+                                   return t.hwnd == args[0] &&
+                                          t.id == args[1];
+                               }),
+                g_timers.end());
+            return_value = g_timers.size() != before ? 1 : 0;
+        }
+        return HleCallResult::kOk;
+    }
+    if (sym == "registerrawinputdevices") {
+        return_value = 1;  // overlay feeds key/mouse state directly
+        return HleCallResult::kOk;
+    }
+    if (sym == "getrawinputdata" || sym == "getrawinputdevicelist") {
+        g_last_error = 87;
+        return_value = sym == "getrawinputdata" ? 0xFFFFFFFFull : 0;
+        return HleCallResult::kOk;
+    }
+    if (sym.rfind("loadcursor", 0) == 0 ||
+        sym.rfind("loadicon", 0) == 0) {
+        return_value = 0xC0FFEEull;  // stock cursor/icon token
+        return HleCallResult::kOk;
+    }
+    if (sym == "messageboxa" || sym == "messageboxw") {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_debug_string = read_cstr(args[1], sym.back() == 'w');
+        return_value = 1;  // IDOK: launcher policy, text logged above
+        return HleCallResult::kOk;
+    }
+    if (sym == "setcapture" || sym == "releasecapture" ||
+        sym == "getcapture" || sym == "clipcursor" ||
+        sym == "getclipcursor") {
+        if (sym == "setcapture") {
+            return_value = g_capture_hwnd;
+            g_capture_hwnd = args[0];
+        } else if (sym == "releasecapture") {
+            g_capture_hwnd = 0;
+            return_value = 1;
+        } else if (sym == "getcapture") {
+            return_value = g_capture_hwnd;
+        } else if (sym == "clipcursor") {
+            return_value = 1;
+        } else {
+            write_u32(args[0], 0);
+            write_u32(args[0] + 4, 0);
+            write_u32(args[0] + 8, uint32_t(g_screen_w));
+            write_u32(args[0] + 12, uint32_t(g_screen_h));
+            return_value = 1;
+        }
         return HleCallResult::kOk;
     }
 

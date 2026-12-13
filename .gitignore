@@ -19,3 +19,8 @@ build/
 # Local
 .DS_Store
 *.log
+
+# AOT bundles are game-derived — never commit
+*.raot
+# Fetched third-party source (tools/fetch_dxvk.sh)
+third_party/
