@@ -1,2 +1,4 @@
-rootProject.name="RiseOfTheTombRaiderAndroidAot"
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+rootProject.name = "RiseOfTheTombRaiderAndroidAot"
 include(":app")
