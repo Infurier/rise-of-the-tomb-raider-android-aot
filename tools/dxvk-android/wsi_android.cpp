@@ -10,14 +10,15 @@
 // 1920x1080@60; the panel is the only monitor.
 #if defined(DXVK_WSI_ANDROID)
 
+#define VK_USE_PLATFORM_ANDROID_KHR
+#include <vulkan/vulkan.h>
+#include <vulkan/vulkan_android.h>
+
 #include "../wsi_platform.h"
 
 #include <android/native_window.h>
 #include <cstdlib>
 #include <cstring>
-
-#define VK_USE_PLATFORM_ANDROID_KHR
-#include <vulkan/vulkan.h>
 
 namespace {
 
