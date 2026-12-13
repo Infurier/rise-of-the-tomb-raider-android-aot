@@ -1,7 +1,7 @@
 //! PE64 `.pdata` unwind-range parser & `iced-x86` CFG function decoder.
 //! Operates directly on the user's mapped PE image in RAM (zero game bytes in repo).
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, OpKind};
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 #[derive(Clone, Debug)]
@@ -22,6 +22,12 @@ pub struct MappedPe {
     pub logical: Vec<(u64, u64)>,
     /// Function start VAs whose `.pdata` unwind info carries UNW_FLAG_EHANDLER or UNW_FLAG_UHANDLER.
     pub eh_funcs: HashSet<u64>,
+    /// EH dispatch targets parsed from unwind info: language handler RVAs
+    /// plus C++ catch funclets (FH3 FuncInfo try-map / FH4 compressed).
+    /// eh64 dispatches catch funclets by exact address, and funclets
+    /// return continuation labels (lea targets, harvested by closure
+    /// scan of the funclet entry), so both need compiled entries.
+    pub eh_targets: Vec<u64>,
     /// Sorted non-writable PE section `[lo, hi)` ranges (`.text`, `.rdata`, `.pdata`) — immutable at runtime.
     pub ro_ranges: Vec<(u64, u64)>,
     pub code_lo: u64,
@@ -34,11 +40,165 @@ pub struct MappedPe {
 unsafe impl Send for MappedPe {}
 unsafe impl Sync for MappedPe {}
 
+fn rd_u32(slice: &[u8], rva: u32) -> Option<u32> {
+    let o = rva as usize;
+    slice.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+}
+fn rd_i32(slice: &[u8], rva: i32) -> Option<i32> {
+    if rva < 0 { return None; }
+    rd_u32(slice, rva as u32).map(|v| v as i32)
+}
+
+/// Parse EH dispatch targets from unwind info (mirrors runtime eh64.c):
+/// language handler RVA + C++ catch funclets. FH3: handler data is a
+/// FuncInfo RVA (magic 0x1993052x), try-map entries point at handler
+/// arrays whose entries carry the catch funclet RVA. FH4: compressed
+/// header/try-map (handler + continuation RVAs). SEH scope tables and
+/// GS handler data are not dispatched by eh64 and fail FH3/FH4
+/// validation here, so they contribute only the handler RVA itself.
+fn parse_eh_targets(
+    slice: &[u8],
+    base: u64,
+    code_lo: u64,
+    code_hi: u64,
+    unwind_rvas: &[u32],
+) -> Vec<u64> {
+    let in_code = |rva: i64| -> Option<u64> {
+        if rva <= 0 { return None; }
+        let va = base + rva as u64;
+        (va >= code_lo && va < code_hi).then_some(va)
+    };
+    let mut out: BTreeSet<u64> = BTreeSet::new();
+    // FH4 compressed unsigned (mirrors eh64 fh4_u).
+    fn fh4_u(slice: &[u8], p: &mut u32) -> Option<u32> {
+        const LEN: [u32; 16] = [1, 2, 1, 3, 1, 2, 1, 4, 1, 2, 1, 3, 1, 2, 1, 5];
+        const SH: [u32; 16] = [25, 18, 25, 11, 25, 18, 25, 4, 25, 18, 25, 11, 25, 18, 25, 0];
+        let lb = (*slice.get(*p as usize)? & 0x0f) as usize;
+        let v = rd_u32(slice, p.wrapping_add(LEN[lb]).wrapping_sub(4))? >> SH[lb];
+        *p = p.wrapping_add(LEN[lb]);
+        Some(v)
+    }
+    fn fh4_i(slice: &[u8], p: &mut u32) -> Option<i32> {
+        let v = rd_i32(slice, *p as i32)?;
+        *p = p.wrapping_add(4);
+        Some(v)
+    }
+    for &unw in unwind_rvas {
+        let Some(&ver_flags) = slice.get(unw as usize) else { continue };
+        let flags = (ver_flags >> 3) & 0x1f;
+        if flags & 0x01 == 0 { continue; } // no UNW_FLAG_EHANDLER
+        let Some(&ncodes) = slice.get(unw as usize + 2) else { continue };
+        let hd = unw + 4 + (((ncodes as u32 + 1) & !1) * 2);
+        let Some(handler) = rd_u32(slice, hd) else { continue };
+        if let Some(va) = in_code(handler as i64) { out.insert(va); }
+        let Some(lsda) = rd_u32(slice, hd + 4) else { continue };
+        if lsda == 0 { continue; }
+        // FH3 FuncInfo?
+        if let Some(magic) = rd_u32(slice, lsda) {
+            if magic & !0xfu32 == 0x1993_0520 {
+                let (Some(n_try), Some(try_map)) =
+                    (rd_i32(slice, lsda as i32 + 12), rd_i32(slice, lsda as i32 + 16))
+                else { continue };
+                if !(0..=4096).contains(&n_try) { continue; }
+                for t in 0..n_try {
+                    let e = try_map + 20 * t;
+                    let (Some(nc), Some(ha)) =
+                        (rd_i32(slice, e + 12), rd_i32(slice, e + 16)) else { continue };
+                    if !(0..=256).contains(&nc) { continue; }
+                    for k in 0..nc {
+                        if let Some(h) = rd_i32(slice, ha + 20 * k + 12) {
+                            if let Some(va) = in_code(h as i64) { out.insert(va); }
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        // FH4 compressed (validate strictly; GS/SEH data must not parse).
+        let mut p = lsda;
+        let Some(&hdr) = slice.get(p as usize) else { continue };
+        p += 1;
+        if hdr & 0x80 != 0 || hdr & 0x02 != 0 { continue; }
+        let mut ok = true;
+        if hdr & 0x04 != 0 { ok &= fh4_u(slice, &mut p).is_some(); }
+        if hdr & 0x08 != 0 { ok &= fh4_i(slice, &mut p).is_some(); }
+        let mut trymap = 0i32;
+        if hdr & 0x10 != 0 {
+            match fh4_i(slice, &mut p) { Some(v) => trymap = v, None => ok = false }
+        }
+        let ipmap = fh4_i(slice, &mut p);
+        if !ok || trymap <= 0 || ipmap.is_none() { continue; }
+        if rd_u32(slice, trymap as u32).is_none() { continue; }
+        let mut q = trymap as u32;
+        let Some(ntry) = fh4_u(slice, &mut q) else { continue };
+        if ntry > 4096 { continue; }
+        for _ in 0..ntry {
+            let (Some(_lo), Some(_hi), Some(_ch), Some(ha)) = (
+                fh4_u(slice, &mut q), fh4_u(slice, &mut q),
+                fh4_u(slice, &mut q), fh4_i(slice, &mut q),
+            ) else { break };
+            if ha <= 0 { continue; }
+            let mut r = ha as u32;
+            let Some(nh) = fh4_u(slice, &mut r) else { continue };
+            if nh > 256 { continue; }
+            for _ in 0..nh {
+                let Some(&h) = slice.get(r as usize) else { break };
+                r += 1;
+                if h & 1 != 0 { let _ = fh4_u(slice, &mut r); }
+                if h & 2 != 0 { let _ = fh4_i(slice, &mut r); }
+                if h & 4 != 0 { let _ = fh4_u(slice, &mut r); }
+                if let Some(handler) = fh4_i(slice, &mut r) {
+                    if let Some(va) = in_code(handler as i64) { out.insert(va); }
+                }
+                let ncont = (h >> 4) & 3;
+                for _ in 0..ncont {
+                    let cont = if h & 8 != 0 { fh4_i(slice, &mut r) } else {
+                        fh4_u(slice, &mut r).map(|v| v as i32)
+                    };
+                    if let Some(c) = cont {
+                        // cont_rva form is an RVA; offset form is relative
+                        // to the catching function (unknown here) and is
+                        // only harvested when it also lands in code as RVA.
+                        if h & 8 != 0 {
+                            if let Some(va) = in_code(c as i64) { out.insert(va); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn gpr_index(reg: Register) -> Option<usize> {
+    use Register::*;
+    Some(match reg {
+        RAX | EAX | AX | AL | AH => 0,
+        RCX | ECX | CX | CL | CH => 1,
+        RDX | EDX | DX | DL | DH => 2,
+        RBX | EBX | BX | BL | BH => 3,
+        RSP | ESP | SP | SPL => 4,
+        RBP | EBP | BP | BPL => 5,
+        RSI | ESI | SI | SIL => 6,
+        RDI | EDI | DI | DIL => 7,
+        R8 | R8D | R8W | R8L => 8,
+        R9 | R9D | R9W | R9L => 9,
+        R10 | R10D | R10W | R10L => 10,
+        R11 | R11D | R11W | R11L => 11,
+        R12 | R12D | R12W | R12L => 12,
+        R13 | R13D | R13W | R13L => 13,
+        R14 | R14D | R14W | R14L => 14,
+        R15 | R15D | R15W | R15L => 15,
+        _ => return None,
+    })
+}
+
 impl MappedPe {
     /// Parse PE64 headers directly from the mapped image in memory.
     pub unsafe fn from_memory(base: u64, bytes: *const u8, size: usize) -> Self {
         let mut pdata = Vec::new();
         let mut chained: Vec<bool> = Vec::new();
+        let mut unwind_rvas: Vec<u32> = Vec::new();
         let mut eh_funcs = HashSet::new();
         let mut ro_ranges = Vec::new();
         let mut code_lo = base.saturating_add(0x1000);
@@ -83,14 +243,20 @@ impl MappedPe {
                                     }
                                 }
                                 chained.push(is_chained);
+                                unwind_rvas.push(unw as u32);
                             }
                         }
-                        let mut paired: Vec<((u64, u64), bool)> =
-                            pdata.drain(..).zip(chained.drain(..)).collect();
-                        paired.sort_unstable_by_key(|&((lo, _), _)| lo);
-                        for (range, is_chained) in paired {
+                        let mut paired: Vec<((u64, u64), bool, u32)> = pdata
+                            .drain(..)
+                            .zip(chained.drain(..))
+                            .zip(unwind_rvas.drain(..))
+                            .map(|((range, is_chained), unw)| (range, is_chained, unw))
+                            .collect();
+                        paired.sort_unstable_by_key(|&((lo, _), _, _)| lo);
+                        for (range, is_chained, unw) in paired {
                             pdata.push(range);
                             chained.push(is_chained);
+                            unwind_rvas.push(unw);
                         }
                     }
                     // Find executable section bounds
@@ -147,6 +313,8 @@ impl MappedPe {
             logical.push((lo, hi));
         }
 
+        let eh_targets = parse_eh_targets(slice, base, code_lo, code_hi, &unwind_rvas);
+
         Self {
             base,
             bytes,
@@ -154,6 +322,7 @@ impl MappedPe {
             pdata,
             logical,
             eh_funcs,
+            eh_targets,
             ro_ranges,
             code_lo,
             code_hi,
@@ -275,6 +444,131 @@ impl MappedPe {
                 }
             }
         }
+        self.scan_jump_tables(entry, entry_logical, &decoded, out);
+    }
+
+    /// Switch jump tables: `lea base,[rip..]; mov edx,[base+idx*4+disp];
+    /// add rdx,base; jmp rdx` (RVA table, disp = table offset from base)
+    /// and the movsxd/offset and pointer-table variants. Case labels are
+    /// internal to the logical function, so direct-branch harvest never
+    /// sees them, but the indirect jmp dispatches by exact address and
+    /// AOT-only mode misses (device log 2026-12-13 22:38: table[3] =
+    /// 0x1403c5de6 inside 0x1403c5d60..0x1403c5e64, rbp=3). Harvest every
+    /// validated table entry as its own compiled entry.
+    fn scan_jump_tables(
+        &self,
+        entry: u64,
+        entry_logical: Option<(u64, u64)>,
+        decoded: &DecodedFunction,
+        out: &mut BTreeSet<u64>,
+    ) {
+        let insns: Vec<&Instruction> = decoded.instructions.values().collect();
+        let imm_of = |ins: &Instruction| -> Option<i64> {
+            if ins.op_count() < 2 { return None; }
+            Some(match ins.op_kind(1) {
+                OpKind::Immediate8 => ins.immediate8() as i64,
+                OpKind::Immediate16 => ins.immediate16() as i64,
+                OpKind::Immediate32 => ins.immediate32() as i64,
+                OpKind::Immediate64 => ins.immediate64() as i64,
+                OpKind::Immediate8to16 => ins.immediate8to16() as i64,
+                OpKind::Immediate8to32 => ins.immediate8to32() as i64,
+                OpKind::Immediate8to64 => ins.immediate8to64(),
+                OpKind::Immediate32to64 => ins.immediate32to64(),
+                _ => return None,
+            })
+        };
+        for (i, ins) in insns.iter().enumerate() {
+            if ins.flow_control() != FlowControl::IndirectBranch
+                || ins.op_count() != 1
+                || ins.op_kind(0) != OpKind::Register
+            {
+                continue;
+            }
+            let Some(jmp_reg) = gpr_index(ins.op_register(0)) else { continue };
+            let start = i.saturating_sub(16);
+            // Find the table load feeding the jmp register.
+            for j in (start..i).rev() {
+                let ld = insns[j];
+                if !matches!(ld.mnemonic(), Mnemonic::Mov | Mnemonic::Movsxd)
+                    || ld.op_count() < 2
+                    || ld.op_kind(0) != OpKind::Register
+                    || gpr_index(ld.op_register(0)) != Some(jmp_reg)
+                    || ld.op_kind(1) != OpKind::Memory
+                {
+                    continue;
+                }
+                let (Some(base_reg), Some(idx_reg)) =
+                    (gpr_index(ld.memory_base()), gpr_index(ld.memory_index()))
+                else { continue };
+                let scale = ld.memory_index_scale();
+                if scale != 4 && scale != 8 { continue; }
+                // lea base_reg, [rip+..] before the load.
+                let mut lea_target = None;
+                for k in (start..j).rev() {
+                    let a = insns[k];
+                    if a.mnemonic() == Mnemonic::Lea
+                        && a.op_count() >= 2
+                        && a.op_kind(0) == OpKind::Register
+                        && gpr_index(a.op_register(0)) == Some(base_reg)
+                        && a.is_ip_rel_memory_operand()
+                    {
+                        lea_target = Some(a.ip_rel_memory_address());
+                        break;
+                    }
+                }
+                let Some(lea) = lea_target else { continue };
+                // RVA/offset tables add the base back after the load.
+                let has_add = insns[j + 1..i].iter().any(|a| {
+                    a.mnemonic() == Mnemonic::Add
+                        && a.op_count() >= 2
+                        && a.op_kind(0) == OpKind::Register
+                        && gpr_index(a.op_register(0)) == Some(jmp_reg)
+                        && a.op_kind(1) == OpKind::Register
+                        && gpr_index(a.op_register(1)) == Some(base_reg)
+                });
+                if scale == 4 && !has_add { continue; }
+                // Bound from cmp idx, imm before the jmp (ja/jb guard).
+                let mut count: Option<usize> = None;
+                for a in &insns[start..i] {
+                    if a.mnemonic() == Mnemonic::Cmp
+                        && a.op_count() >= 2
+                        && a.op_kind(0) == OpKind::Register
+                        && gpr_index(a.op_register(0)) == Some(idx_reg)
+                    {
+                        if let Some(imm) = imm_of(a) {
+                            if (0..=4096).contains(&imm) {
+                                count = Some(imm as usize + 1);
+                            }
+                        }
+                    }
+                }
+                let table = lea.wrapping_add(ld.memory_displacement64());
+                let max = count.unwrap_or(2048).min(4096);
+                for n in 0..max {
+                    let Some(bytes) = self.slice_from(table + (n as u64) * (scale as u64), scale as usize)
+                    else { break };
+                    if bytes.len() < scale as usize { break; }
+                    let target = if scale == 8 {
+                        u64::from_le_bytes(bytes.try_into().unwrap())
+                    } else if ld.mnemonic() == Mnemonic::Movsxd {
+                        lea.wrapping_add(i32::from_le_bytes(bytes.try_into().unwrap()) as i64 as u64)
+                    } else {
+                        lea + u32::from_le_bytes(bytes.try_into().unwrap()) as u64
+                    };
+                    let plausible = self.valid_leaf_entry(target)
+                        && match entry_logical {
+                            Some((lo, hi)) => target >= lo && target < hi,
+                            None => target.abs_diff(entry) < 1_048_576,
+                        };
+                    if plausible {
+                        out.insert(target);
+                    } else if count.is_none() {
+                        break;
+                    }
+                }
+                break;
+            }
+        }
     }
 
     /// AOT harvest closure. Leaf helpers have no unwind entry, so
@@ -290,14 +584,20 @@ impl MappedPe {
     /// sections (vtables) that are not logical starts + closure over
     /// direct call/jmp/cond and RIP-relative `lea` targets found by
     /// decoding every harvested entry, iterated until no new leaf
-    /// appears (leaves call leaves). Indirect targets with no static
-    /// reference (jump tables, EH funclets) are not covered yet and
-    /// trap/log as misses.
+    /// appears (leaves call leaves). Switch jump-table case labels and
+    /// EH catch funclets are harvested too (scan_jump_tables /
+    /// parse_eh_targets): both dispatch by exact internal address.
+    /// Remaining uncovered indirect targets trap/log as named misses.
     pub fn harvest_targets(&self) -> Vec<u64> {
         let mut set: BTreeSet<u64> = self.logical.iter().map(|&(lo, _)| lo)
             .filter(|&lo| self.contains_code(lo)).collect();
         if self.valid_leaf_entry(self.entry_va) {
             set.insert(self.entry_va);
+        }
+        for &t in &self.eh_targets {
+            if self.valid_leaf_entry(t) {
+                set.insert(t);
+            }
         }
         for &(lo, hi) in &self.ro_ranges {
             if lo >= self.code_lo && lo < self.code_hi { continue; } // skip .text itself
