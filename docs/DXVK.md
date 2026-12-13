@@ -93,7 +93,7 @@ fall back to the v2.6.2 pin (commit
 5. **Present path**: `IDXGISwapChain::Present` thunk notes real
    presents (`present_stats()`), frame pacer aligns to the 120 Hz
    grid; ZeroFG (optional, off by default) sits in the Vulkan
-   presenter exactly as in the SOTTR port, fail-open.
+   presenter exactly as in the ROTTR port, fail-open.
 
 ## Verification gates
 

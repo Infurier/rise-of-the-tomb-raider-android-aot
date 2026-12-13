@@ -10,7 +10,7 @@ Adreno 825, 12/256 GB.
   re-add a JIT.
 - **New repo from scratch.** The old `ROTTR-Recomp-Android` interpreter
   work is not reused (measured 7.96 MIPS on device — far too slow for
-  gameplay), and this is not a fork of the Shadow of the Tomb Raider
+  gameplay), and this is not a fork of the Rise of the Tomb Raider
   Android port. Only the launcher-icon concept carries over
   (placeholder in `assets/`).
 - DX11 forced (the game also offers DX12 — do not use it).
@@ -24,7 +24,7 @@ Adreno 825, 12/256 GB.
   Census must use a current Steam exe (AppID 391220).
 - DirectX 11 by default (DX12 optional toggle).
 - Minimum spec: i3-2100, 6 GB RAM, GTX 650 2 GB, 25 GB storage. Much
-  lighter than Shadow of the Tomb Raider.
+  lighter than Rise of the Tomb Raider.
 - Census done 2026-12-13 (`docs/CENSUS.md`): 27,582,000 bytes,
   72,050 `.pdata` functions, 6,433 direct targets outside `.pdata`
   (78,483 minimum harvest entries), zero AVX/YMM (417,352 XMM),

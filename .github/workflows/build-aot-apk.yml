@@ -1,0 +1,33 @@
+name: Build AOT APK (boot test)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Audit clean tree (zero game files)
+        run: python3 tools/audit_clean_tree.py
+      - name: Build builder image
+        run: docker build -t rottrrecomp-build:1 -f docker/Dockerfile docker
+      - name: Build AOT-only APK
+        run: |
+          mkdir -p .ci-cache/ccache .ci-cache/gradle work/cargo jit/target third_party
+          docker run --rm -v "$PWD:/w" -w /w \
+            -e ROTTR_VERSION_CODE=$((1000 + ${{ github.run_number }})) \
+            -e CCACHE_DIR=/w/.ci-cache/ccache -e GRADLE_USER_HOME=/w/.ci-cache/gradle \
+            rottrrecomp-build:1 sh tools/build.sh --aot-only
+      - name: Verify artifact (AOT marker, package, no game files)
+        run: |
+          ls -lh out/
+          unzip -l out/*.apk | grep -E "libmain.so|libdxvk" | head
+          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m2 "aot.*precompile\|AOT-only" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rise-of-the-tomb-raider-android-aot-apk
+          path: out/*.apk

@@ -1,0 +1,969 @@
+/*
+ * android_main.c - SDL3 entry on Android for Rise of the Tomb Raider (RE Engine, DX11).
+ * SDLActivity calls SDL_main on its SDLThread with <game dir> <user dir>.
+ */
+#define _GNU_SOURCE
+#include "w64.h"
+#include <SDL3/SDL.h>
+#include <android/log.h>
+#include <android/native_window.h>
+#include <dlfcn.h>
+#include <jni.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/system_properties.h>
+#include <ucontext.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <stdatomic.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <sched.h>
+#include <stdio.h>
+
+void *hp_wsi_set_window(ANativeWindow *window);
+int hp_wsi_has_window(void);
+void hp_wsi_set_screen(uint32_t w, uint32_t h);
+void hp_wsi_pause(int paused, int wait_ms);
+void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
+void rottrLoadCustomVulkanDriver(const char *tempDir);
+const char *rottrGetVulkanDriverSummary(void);
+const char *rottrGetDetectedGpu(void);
+void w64_user32_set_screen(int w, int h);
+void w64_user32_post_input(uint32_t msg, uint64_t wp, uint64_t lp);
+void w64_user32_key_state(int vk, int down);
+void w64_user32_mouse_pos(int x, int y);
+void w64_user32_raw_mouse(int dx, int dy, uint16_t buttons, int16_t wheel);
+void w64_user32_key(int vk, int down);
+void w64_user32_click(int x, int y);
+void w64_user32_hold_frames(int n);
+unsigned long hp_present_count(void);
+void w64_xinput_set(int idx, int connected, uint16_t buttons, uint8_t lt, uint8_t rt,
+                    int16_t lx, int16_t ly, int16_t rx, int16_t ry);
+
+extern __thread uint8_t *w64_teb;
+CPU *w64_cpu(void);
+const char *w64_current_hostfn(void);
+int w64_user32_mode(int i, int *w, int *h);
+
+static void on_fault(int sig, siginfo_t *si, void *uc)
+{
+    void *hpc = NULL;
+    unsigned long long lr = 0, sp = 0;
+#if defined(__aarch64__)
+    if (uc) {
+        const mcontext_t *mc = &((ucontext_t *)uc)->uc_mcontext;
+        hpc = (void *)(uintptr_t)mc->pc;
+        lr = (unsigned long long)mc->regs[30];
+        sp = (unsigned long long)mc->sp;
+    }
+#elif defined(__x86_64__)
+    if (uc) hpc = (void *)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP];
+#endif
+    Dl_info dli;
+    memset(&dli, 0, sizeof dli);
+    const char *hsym = (hpc && dladdr(hpc, &dli) && dli.dli_sname) ? dli.dli_sname : "?";
+    const char *hobj = (hpc && dli.dli_fname) ? dli.dli_fname : "?";
+    uint64_t gva = 0;
+    size_t goff = 0;
+#ifdef W64_LAZY_JIT
+    extern uint64_t w64_jit_lookup_host_pc(size_t host_pc, size_t *off_out);
+    if (hpc) gva = w64_jit_lookup_host_pc((size_t)(uintptr_t)hpc, &goff);
+#endif
+    { extern void w64_log_set_force(int); w64_log_set_force(1); }
+    w64_log("[CRASH] signal %d addr=%p host_pc=%p (%s in %s) lr=%#llx sp=%#llx guest_fn=%#llx+%#zx last_hostfn=%s",
+            sig, si ? si->si_addr : NULL, hpc, hsym, hobj, lr, sp,
+            (unsigned long long)gva, goff, w64_current_hostfn());
+#ifdef W64_LAZY_JIT
+    { void w64_jit_sync_fault(CPU *c); if (w64_teb) w64_jit_sync_fault(w64_cpu()); }
+#endif
+    if (w64_teb) w64_backtrace(w64_cpu());
+    fflush(stderr);
+    _exit(128 + sig);
+}
+
+void w64_shutdown(int code)
+{
+    w64_log("[android] exit %d", code);
+    _exit(code);
+}
+
+static void env_from_property(void)
+{
+    char v[PROP_VALUE_MAX] = "";
+    __system_property_get("debug.rottrrecomp.env", v);
+    if (!v[0]) return;
+    char *save = NULL;
+    for (char *t = strtok_r(v, ";", &save); t; t = strtok_r(NULL, ";", &save)) {
+        char *eq = strchr(t, '=');
+        if (!eq) continue;
+        *eq = 0;
+        setenv(t, eq + 1, 1);
+        __android_log_print(ANDROID_LOG_INFO, "ROTTRRecomp", "env %s=%s", t, eq + 1);
+    }
+}
+
+static int g_rc = -1;
+/* Split perf switch: W64_PERF_<name>=0 off, =1 on, unset inherits legacy W64_PERF_TWEAKS. */
+static int perf_on(const char *name)
+{
+    const char *e = getenv(name);
+    if (e && *e) return e[0] != '0';
+    e = getenv("W64_PERF_TWEAKS");
+    return !(e && e[0] == '0');
+}
+/* Pin game (and inherited guest) threads to big cores: read cpu_capacity, keep cores
+ * >=60% of max (prime+gold on 8s Gen 4), fall back to top half. W64_PERF_AFFINITY only. */
+static void pin_big_cores(void)
+{
+    if (!perf_on("W64_PERF_AFFINITY")) return;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 4 || n > 64) return;
+    long cap[64] = {0}, mx = 0;
+    for (long i = 0; i < n; i++) {
+        char path[128]; snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%ld/cpu_capacity", i);
+        FILE *f = fopen(path, "r");
+        if (f) { if (fscanf(f, "%ld", &cap[i]) != 1) cap[i] = 0; fclose(f); }
+        if (cap[i] > mx) mx = cap[i];
+    }
+    cpu_set_t set; CPU_ZERO(&set); int kept = 0;
+    for (long i = 0; i < n; i++)
+        if (mx ? cap[i] * 100 >= mx * 60 : i >= n / 2) { CPU_SET((int)i, &set); kept++; }
+    if (kept >= 2 && sched_setaffinity(0, sizeof set, &set) == 0)
+        w64_log("[perf] CPU affinity: %d/%ld big cores", kept, n);
+}
+static void *game_thread(void *arg)
+{
+    (void)arg;
+    pin_big_cores();
+    if (w64_load(w64_gamedir)) { w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
+    g_rc = w64_run_entry();
+    w64_log("[android] game returned %d", g_rc);
+    w64_shutdown(g_rc);
+    return NULL;
+}
+
+static SDL_Window *g_win;
+static SDL_AudioStream *g_astream;
+static int g_ach = 2;
+static pthread_mutex_t g_audio_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void attach_surface(void)
+{
+    ANativeWindow *nw = SDL_GetPointerProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
+    hp_wsi_set_window(nw);
+    w64_log("[android] surface %p", (void *)nw);
+}
+
+#define WM_ACTIVATEAPP 0x001C
+
+static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
+{
+    (void)userdata;
+    if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+        if (g_astream) {
+            SDL_PauseAudioStreamDevice(g_astream);
+            SDL_ClearAudioStream(g_astream);
+        }
+        w64_user32_post_input(WM_ACTIVATEAPP, 0, 0);
+        hp_wsi_pause(1, 2000);
+        hp_wsi_set_window(NULL);
+        if (hp_dxvk_save_pipeline_cache) hp_dxvk_save_pipeline_cache();
+        w64_log("[android] paused (surface detached)");
+    } else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+        attach_surface();
+        hp_wsi_pause(0, 0);
+        if (g_astream) SDL_ResumeAudioStreamDevice(g_astream);
+        w64_user32_post_input(WM_ACTIVATEAPP, 1, 0);
+    }
+    return true;
+}
+
+/* ---- audio: WASAPI -> single smooth SDL3 stereo float stream ---- */
+static int g_dev_frames = 1024;
+int w64_audio_sink_open(int rate, int channels)
+{
+    pthread_mutex_lock(&g_audio_mu);
+    if (g_astream) {
+        pthread_mutex_unlock(&g_audio_mu);
+        return 0;
+    }
+    const char *ll_env = getenv("W64_AUDIO_LL");
+    int low_latency = (ll_env && *ll_env) ? atoi(ll_env) : 1;
+    SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, low_latency ? "1" : "0");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, low_latency ? "512" : "1024");
+    SDL_AudioSpec spec = { SDL_AUDIO_F32, channels, rate };
+    g_astream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    if (!g_astream && low_latency) {
+        low_latency = 0;
+        SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, "0");
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
+        g_astream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    }
+    if (!g_astream) {
+        w64_log("[android] audio: %s", SDL_GetError());
+        pthread_mutex_unlock(&g_audio_mu);
+        return -1;
+    }
+    g_ach = channels;
+    SDL_AudioSpec dev_spec = { 0 };
+    int dev_frames = 0;
+    SDL_AudioDeviceID dev_id = SDL_GetAudioStreamDevice(g_astream);
+    if (dev_id && SDL_GetAudioDeviceFormat(dev_id, &dev_spec, &dev_frames) && dev_frames > 0)
+        g_dev_frames = dev_frames;
+    w64_log("[android] audio opened: driver=%s dev=%dHz %dch frames=%d (req=%dHz %dch) ll=%d",
+            SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?",
+            dev_spec.freq, dev_spec.channels, g_dev_frames, rate, channels, low_latency);
+    SDL_ResumeAudioStreamDevice(g_astream);
+    pthread_mutex_unlock(&g_audio_mu);
+    return 0;
+}
+void w64_audio_sink_write(const float *frames, int n) { if (g_astream) SDL_PutAudioStreamData(g_astream, frames, n * g_ach * (int)sizeof(float)); }
+int w64_audio_sink_queued(void) { return g_astream ? SDL_GetAudioStreamQueued(g_astream) / (g_ach * (int)sizeof(float)) : 0; }
+int w64_audio_sink_dev_frames(void) { return g_dev_frames; }
+
+/* ---- gamepads -> XInput pad 0 (up to 4 SDL hardware gamepads merged + on-screen PadView) ---- */
+#define MAX_HW_PADS 4
+typedef struct { uint16_t buttons; uint8_t lt, rt; int16_t lx, ly, rx, ry; } pad_state_t;
+static SDL_Gamepad *g_pads[MAX_HW_PADS];
+static pad_state_t  g_hw_pads[MAX_HW_PADS];
+static pad_state_t  g_vpad;
+static pthread_mutex_t g_pad_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_sw, g_sh;
+
+static int is_phantom_gamepad_name(const char *name)
+{
+    if (!name || !*name) return 0;
+    static const char *const kBad[] = {
+        "uinput-fpc", "fingerprint", "fpc", "goodix", "gpio-keys", "touchscreen",
+        "synaptics", "focaltech", "atmel", "elan", "sensor", "virtual", "qwerty"
+    };
+    for (size_t i = 0; i < sizeof kBad / sizeof kBad[0]; i++) {
+        if (strcasestr(name, kBad[i])) return 1;
+    }
+    return 0;
+}
+
+static int16_t pick_axis(int16_t a, int16_t b)
+{
+    int aa = a < 0 ? -(int)a : (int)a;
+    int bb = b < 0 ? -(int)b : (int)b;
+    return bb > aa ? b : a;
+}
+
+static void pad_publish(void)
+{
+    { static int logged; if (!logged) { logged = 1;
+        w64_log("[xinput] pad 0 connected (touch + hardware merged): %s VID=%04x PID=%04x subtype=GAMEPAD",
+                W64_PAD_NAME, W64_PAD_VID, W64_PAD_PID); } }
+    pthread_mutex_lock(&g_pad_mu);
+    pad_state_t hw = { 0 };
+    for (int i = 0; i < MAX_HW_PADS; i++) {
+        if (!g_pads[i]) continue;
+        hw.buttons |= g_hw_pads[i].buttons;
+        if (g_hw_pads[i].lt > hw.lt) hw.lt = g_hw_pads[i].lt;
+        if (g_hw_pads[i].rt > hw.rt) hw.rt = g_hw_pads[i].rt;
+        hw.lx = pick_axis(hw.lx, g_hw_pads[i].lx);
+        hw.ly = pick_axis(hw.ly, g_hw_pads[i].ly);
+        hw.rx = pick_axis(hw.rx, g_hw_pads[i].rx);
+        hw.ry = pick_axis(hw.ry, g_hw_pads[i].ry);
+    }
+    #define PICK(f) (g_vpad.f ? g_vpad.f : hw.f)
+    w64_xinput_set(0, 1, hw.buttons | g_vpad.buttons,
+                   hw.lt > g_vpad.lt ? hw.lt : g_vpad.lt,
+                   hw.rt > g_vpad.rt ? hw.rt : g_vpad.rt,
+                   PICK(lx), PICK(ly), PICK(rx), PICK(ry));
+    #undef PICK
+    pthread_mutex_unlock(&g_pad_mu);
+}
+
+static uint16_t xbutton(int b)
+{
+    switch (b) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return 0x1000; case SDL_GAMEPAD_BUTTON_EAST: return 0x2000;
+    case SDL_GAMEPAD_BUTTON_WEST: return 0x4000; case SDL_GAMEPAD_BUTTON_NORTH: return 0x8000;
+    case SDL_GAMEPAD_BUTTON_BACK: return 0x20; case SDL_GAMEPAD_BUTTON_START: return 0x10;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return 0x40; case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return 0x80;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return 0x100; case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return 0x200;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return 0x1; case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return 0x2;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return 0x4; case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return 0x8;
+    }
+    return 0;
+}
+
+static int16_t inv(int16_t v) { return v == -32768 ? 32767 : (int16_t)-v; }
+
+/* Mirror hardware-pad buttons to keyboard too, same map as PadView.KEY_MAP,
+ * so early keyboard-only dialogs register a real controller as well.
+ * A/Menu share Enter: track the merged hw button mask for that VK. */
+static uint16_t g_hw_btn_mask;
+static void hw_pad_key(uint16_t bit, int down)
+{
+    static const struct { uint16_t bit; int vk; } map[] = {
+        {0x1000,0x0D},{0x0010,0x0D},{0x2000,0x1B},                 /* A Menu=Enter B=Esc */
+        {0x0001,0x26},{0x0002,0x28},{0x0004,0x25},{0x0008,0x27},   /* D-Pad arrows */
+        {0x4000,0x52},{0x8000,0x09},{0x0100,0x51},{0x0200,0x45},   /* X=R Y=Tab LB=Q RB=E */
+        {0x0040,0x10},{0x0080,0x43},{0x0020,0x4D},                 /* LS=Shift RS=C View=M */
+    };
+    uint16_t prev = g_hw_btn_mask;
+    if (down) g_hw_btn_mask |= bit; else g_hw_btn_mask &= (uint16_t)~bit;
+    for (unsigned i = 0; i < sizeof map / sizeof *map; i++) {
+        if (map[i].vk == 0x0D && map[i].bit != 0x1000) continue;   /* Enter once */
+        int vk_down = 0, vk_was = 0;
+        for (unsigned j = 0; j < sizeof map / sizeof *map; j++) {
+            if (map[j].vk != map[i].vk) continue;
+            if (g_hw_btn_mask & map[j].bit) vk_down = 1;
+            if (prev & map[j].bit) vk_was = 1;
+        }
+        if (vk_down != vk_was) {
+            w64_log("[input] hw pad->key vk=%#x down=%d (bit=%#x)", map[i].vk, vk_down, bit);
+            w64_user32_key(map[i].vk, vk_down);
+        }
+    }
+}
+
+static int find_pad_slot(SDL_JoystickID id)
+{
+    for (int i = 0; i < MAX_HW_PADS; i++)
+        if (g_pads[i] && SDL_GetGamepadID(g_pads[i]) == id) return i;
+    return -1;
+}
+
+static void gamepad_event(const SDL_Event *e)
+{
+    switch (e->type) {
+    case SDL_EVENT_GAMEPAD_ADDED: {
+        const char *gname = SDL_GetGamepadNameForID(e->gdevice.which);
+        if (is_phantom_gamepad_name(gname)) {
+            w64_log("[android] ignoring phantom OEM gamepad '%s'", gname ? gname : "?");
+            return;
+        }
+        if (find_pad_slot(e->gdevice.which) >= 0) return;
+        for (int i = 0; i < MAX_HW_PADS; i++) {
+            if (!g_pads[i]) {
+                SDL_Gamepad *p = SDL_OpenGamepad(e->gdevice.which);
+                if (p) {
+                    const char *nm = SDL_GetGamepadName(p);
+                    if (is_phantom_gamepad_name(nm)) {
+                        w64_log("[android] closing phantom OEM gamepad '%s'", nm ? nm : "?");
+                        SDL_CloseGamepad(p);
+                        return;
+                    }
+                    pthread_mutex_lock(&g_pad_mu);
+                    g_pads[i] = p;
+                    memset(&g_hw_pads[i], 0, sizeof g_hw_pads[i]);
+                    pthread_mutex_unlock(&g_pad_mu);
+                    w64_log("[android] gamepad[%d] '%s' opened (merged -> XInput 0)", i, nm ? nm : "?");
+                }
+                break;
+            }
+        }
+        break;
+    }
+    case SDL_EVENT_GAMEPAD_REMOVED: {
+        int s = find_pad_slot(e->gdevice.which);
+        if (s >= 0) {
+            pthread_mutex_lock(&g_pad_mu);
+            SDL_CloseGamepad(g_pads[s]);
+            g_pads[s] = NULL;
+            memset(&g_hw_pads[s], 0, sizeof g_hw_pads[s]);
+            pthread_mutex_unlock(&g_pad_mu);
+        }
+        break;
+    }
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        int s = find_pad_slot(e->gbutton.which);
+        if (s < 0) return;
+        uint16_t m = xbutton(e->gbutton.button);
+        pthread_mutex_lock(&g_pad_mu);
+        if (e->gbutton.down) g_hw_pads[s].buttons |= m; else g_hw_pads[s].buttons &= (uint16_t)~m;
+        pthread_mutex_unlock(&g_pad_mu);
+        if (m) hw_pad_key(m, e->gbutton.down ? 1 : 0);
+        break;
+    }
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        int s = find_pad_slot(e->gaxis.which);
+        if (s < 0) return;
+        int16_t v = e->gaxis.value;
+        pthread_mutex_lock(&g_pad_mu);
+        switch (e->gaxis.axis) {
+        case SDL_GAMEPAD_AXIS_LEFTX: g_hw_pads[s].lx = v; break;
+        case SDL_GAMEPAD_AXIS_LEFTY: g_hw_pads[s].ly = inv(v); break;
+        case SDL_GAMEPAD_AXIS_RIGHTX: g_hw_pads[s].rx = v; break;
+        case SDL_GAMEPAD_AXIS_RIGHTY: g_hw_pads[s].ry = inv(v); break;
+        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: g_hw_pads[s].lt = (uint8_t)(v > 0 ? v >> 7 : 0); break;
+        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: g_hw_pads[s].rt = (uint8_t)(v > 0 ? v >> 7 : 0); break;
+        }
+        pthread_mutex_unlock(&g_pad_mu);
+        break;
+    }
+    default: return;
+    }
+    pad_publish();
+}
+
+JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeSetPad(JNIEnv *env, jclass cls, jint buttons, jint lt, jint rt,
+                                                                       jint lx, jint ly, jint rx, jint ry)
+{
+    (void)env; (void)cls;
+    { static int prev_buttons; if (buttons != prev_buttons) { prev_buttons = buttons;
+        w64_log("[input] touch pad buttons=%#x lt=%d rt=%d", buttons, lt, rt); } }
+    pthread_mutex_lock(&g_pad_mu);
+    g_vpad.buttons = (uint16_t)buttons; g_vpad.lt = (uint8_t)lt; g_vpad.rt = (uint8_t)rt;
+    g_vpad.lx = (int16_t)lx; g_vpad.ly = (int16_t)ly; g_vpad.rx = (int16_t)rx; g_vpad.ry = (int16_t)ry;
+    pthread_mutex_unlock(&g_pad_mu);
+    pad_publish();
+}
+
+static void *tap_thread(void *arg)
+{
+    uint64_t packed = (uint64_t)(uintptr_t)arg;
+    int px = (int)(uint32_t)(packed & 0xFFFFFFFFu);
+    int py = (int)(uint32_t)(packed >> 32);
+    w64_user32_click(px, py);
+    return NULL;
+}
+
+JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeTap(JNIEnv *env, jclass cls, jfloat x, jfloat y)
+{
+    (void)env; (void)cls;
+    int px = (int)(x * (float)(g_sw > 0 ? g_sw : 1280));
+    int py = (int)(y * (float)(g_sh > 0 ? g_sh : 720));
+    uint64_t packed = (uint64_t)(uint32_t)px | ((uint64_t)(uint32_t)py << 32);
+    pthread_t th;
+    if (pthread_create(&th, NULL, tap_thread, (void *)(uintptr_t)packed) == 0) pthread_detach(th);
+}
+
+JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeLook(JNIEnv *env, jclass cls, jfloat dx, jfloat dy)
+{
+    (void)env; (void)cls;
+    int mx = (int)(dx * (float)(g_sw > 0 ? g_sw : 1280) * 1.2f);
+    int my = (int)(dy * (float)(g_sh > 0 ? g_sh : 720) * 1.2f);
+    if (mx || my) w64_user32_raw_mouse(mx, my, 0, 0);
+}
+
+extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out) __attribute__((weak));
+extern uint64_t hp_native_present_count(void) __attribute__((weak));
+extern void hp_frame_stats(uint64_t *frames, uint64_t *interval_us, int64_t *age_ms) __attribute__((weak));
+
+JNIEXPORT jlongArray JNICALL Java_com_rottr_android_RottrActivity_nativeBootStats(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    uint64_t comp = 0, cached = 0;
+    if (w64_jit_stats) w64_jit_stats(&comp, &cached);
+    uint64_t presents = hp_native_present_count ? hp_native_present_count() : 0;
+    jlong vals[3] = { (jlong)comp, (jlong)cached, (jlong)presents };
+    jlongArray out = (*env)->NewLongArray(env, 3);
+    if (out) (*env)->SetLongArrayRegion(env, out, 0, 3, vals);
+    return out;
+}
+
+
+/* GPU busy % for the HUD. kgsl sysfs load nodes are blocked for apps on the
+ * test device (Redmi Turbo 4 Pro / Adreno 825), so sample the KGSL memstore
+ * instead, the approach Winlator Ludashi 5.0 / Bannerlator use (proven in the
+ * ROTTR port on this device: 73-95% under load): any client may map the
+ * memstore read-only (KGSL_PROP_DEVICE_SHADOW); each context entry holds
+ * start/end-of-pipe timestamps, start != end means work is on the GPU.
+ * A 1 ms sampler thread turns that into a busy share. -1 when unavailable. */
+struct kgsl_shadowprop { unsigned long gpuaddr; size_t size; unsigned int flags; };
+struct kgsl_getproperty { unsigned int type; void *value; size_t sizebytes; };
+static _Atomic uint64_t g_gpu_busy_samples, g_gpu_samples;
+static _Atomic int g_gpu_sampler_state; /* 0 untried, 1 running, -1 unavailable */
+
+static void *gpu_sampler_thread(void *arg)
+{
+    (void)arg;
+    int fd = open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC);
+    if (fd < 0) { atomic_store(&g_gpu_sampler_state, -1); return NULL; }
+    struct kgsl_shadowprop shadow = {0};
+    struct kgsl_getproperty prop = { 2 /* KGSL_PROP_DEVICE_SHADOW */, &shadow, sizeof(shadow) };
+    if (ioctl(fd, _IOWR(0x09, 0x02, struct kgsl_getproperty), &prop) != 0 || shadow.size == 0) {
+        close(fd); atomic_store(&g_gpu_sampler_state, -1); return NULL;
+    }
+    void *map = mmap(NULL, shadow.size, PROT_READ, MAP_SHARED, fd, (off_t)shadow.gpuaddr);
+    if (map == MAP_FAILED) {
+        close(fd); atomic_store(&g_gpu_sampler_state, -1); return NULL;
+    }
+    /* Entries are 10 words; word 0 = start-of-pipe, word 2 = end-of-pipe.
+     * Ringbuffer entries sit at the end; context entries below them
+     * (hardware-scheduled gen8 kernels only write the context entries). */
+    const size_t entry_words = 10;
+    const size_t entries = shadow.size / (entry_words * sizeof(uint32_t));
+    if (entries < 8) { atomic_store(&g_gpu_sampler_state, -1); return NULL; }
+    const volatile uint32_t *mem = (const volatile uint32_t *)map;
+    const size_t first_ring = entries - 6;
+    int live[96];
+    int n_live = 0, until_scan = 0;
+    for (;;) {
+        if (until_scan-- <= 0) {
+            n_live = 0;
+            for (size_t id = 1; id < entries && n_live < 96; id++) {
+                const volatile uint32_t *e = mem + id * entry_words;
+                if (e[0] != 0 || id >= first_ring) live[n_live++] = (int)id;
+            }
+            until_scan = 200;
+        }
+        int busy = 0;
+        for (int i = 0; i < n_live; i++) {
+            const volatile uint32_t *e = mem + (size_t)live[i] * entry_words;
+            if (e[0] != e[2]) { busy = 1; break; }
+        }
+        if (busy) atomic_fetch_add_explicit(&g_gpu_busy_samples, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&g_gpu_samples, 1, memory_order_relaxed);
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+
+static int gpu_busy_percent(void)
+{
+    int expected = 0;
+    if (atomic_compare_exchange_strong(&g_gpu_sampler_state, &expected, 1)) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, gpu_sampler_thread, NULL) == 0) pthread_detach(th);
+        else atomic_store(&g_gpu_sampler_state, -1);
+    }
+    if (atomic_load(&g_gpu_sampler_state) < 0) return -1;
+    static uint64_t last_busy, last_samples;
+    uint64_t busy = atomic_load_explicit(&g_gpu_busy_samples, memory_order_relaxed);
+    uint64_t samples = atomic_load_explicit(&g_gpu_samples, memory_order_relaxed);
+    uint64_t d = samples - last_samples;
+    if (d < 50) return -1;
+    int pct = (int)((busy - last_busy) * 100 / d);
+    last_busy = busy;
+    last_samples = samples;
+    return pct;
+}
+
+/* HUD stats: {frames, EMA frame interval us, age of last present ms, GPU busy % (-1 = n/a)} */
+JNIEXPORT jlongArray JNICALL Java_com_rottr_android_RottrActivity_nativeHudStats(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    uint64_t frames = 0, interval_us = 0;
+    int64_t age_ms = -1;
+    if (hp_frame_stats) hp_frame_stats(&frames, &interval_us, &age_ms);
+    jlong vals[4] = { (jlong)frames, (jlong)interval_us, (jlong)age_ms, (jlong)gpu_busy_percent() };
+    jlongArray out = (*env)->NewLongArray(env, 4);
+    if (out) (*env)->SetLongArrayRegion(env, out, 0, 4, vals);
+    return out;
+}
+
+
+/* HUD badge: actual running Vulkan driver name, derived from the loader summary
+ * (custom driver name as imported, bundled Turnip, or system driver). */
+JNIEXPORT jstring JNICALL Java_com_rottr_android_RottrActivity_nativeHudBadge(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    const char *sum = rottrGetVulkanDriverSummary();
+    char badge[64] = "VULKAN";
+    if (sum) {
+        const char *custom = strstr(sum, "Custom '");
+        if (custom) {
+            const char *start = custom + 8;
+            const char *end = strchr(start, '\'');
+            size_t n = end ? (size_t)(end - start) : strlen(start);
+            if (n >= sizeof(badge)) n = sizeof(badge) - 1;
+            memcpy(badge, start, n);
+            badge[n] = '\0';
+        } else if (strstr(sum, "Mesa Turnip")) {
+            snprintf(badge, sizeof(badge), "TURNIP");
+        } else if (strstr(sum, "System")) {
+            snprintf(badge, sizeof(badge), "SYSTEM VK");
+        }
+    }
+    return (*env)->NewStringUTF(env, badge);
+}
+
+JNIEXPORT jint JNICALL Java_com_rottr_android_RottrActivity_nativeInputContext(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    extern int w64_user32_input_context(void);
+    return w64_user32_input_context();
+}
+
+JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeMouseButton(JNIEnv *env, jclass cls, jint btn, jboolean down)
+{
+    (void)env; (void)cls;
+    extern void w64_user32_mouse_button(int btn, int down);
+    w64_user32_mouse_button((int)btn, down ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeKey(JNIEnv *env, jclass cls, jint vk, jboolean down)
+{
+    (void)env; (void)cls;
+    w64_log("[input] nativeKey vk=%#x down=%d", vk, down ? 1 : 0);
+    if (vk) w64_user32_key((int)vk, down ? 1 : 0);
+}
+
+static int vk_from_scancode(int sc)
+{
+    if (sc >= 4 && sc <= 29) return 'A' + (sc - 4);
+    if (sc >= 30 && sc <= 38) return '1' + (sc - 30);
+    if (sc == 39) return '0';
+    if (sc >= 58 && sc <= 69) return 0x70 + (sc - 58);
+    switch (sc) {
+    case 40: return 0x0D; case 41: return 0x1B; case 42: return 0x08; case 43: return 0x09; case 44: return 0x20;
+    case 45: return 0xBD; case 46: return 0xBB; case 47: return 0xDB; case 48: return 0xDD; case 49: return 0xDC;
+    case 51: return 0xBA; case 52: return 0xDE; case 53: return 0xC0; case 54: return 0xBC; case 55: return 0xBE;
+    case 56: return 0xBF; case 57: return 0x14;
+    case 73: return 0x2D; case 74: return 0x24; case 75: return 0x21; case 76: return 0x2E; case 77: return 0x23;
+    case 78: return 0x22; case 79: return 0x27; case 80: return 0x25; case 81: return 0x28; case 82: return 0x26;
+    case 224: case 228: return 0x11;
+    case 225: case 229: return 0x10;
+    case 226: case 230: return 0x12;
+    }
+    return 0;
+}
+
+static void key(const SDL_KeyboardEvent *k)
+{
+    int vk = vk_from_scancode(k->scancode);
+    if (vk) w64_user32_key(vk, k->type == SDL_EVENT_KEY_DOWN);
+}
+
+static void mkdirs(const char *path)
+{
+    char buf[1400];
+    snprintf(buf, sizeof buf, "%s", path);
+    for (char *p = buf + 1; *p; p++) {
+        if (*p == '/') { *p = '\0'; mkdir(buf, 0777); *p = '/'; }
+    }
+    mkdir(buf, 0777);
+}
+
+/* Seed rottr_config.ini into <userdir>/game_overlay/ on first run or whenever the user
+ * switches Resolution, Graphics Preset, or FPS cap in the launcher (original PC folder stays RO).
+ * Uses exact RE Engine DX11 INI keys & inverted boolean indices (0 = On, 1 = Off) verified on device. */
+static void seed_rottr_config(const char *userdir, int sw, int sh, int fps_cap, const char *preset)
+{
+    char dir[1400], p[1500], mp[1500];
+    snprintf(dir, sizeof dir, "%s/game_overlay", userdir);
+    mkdirs(dir);
+    snprintf(p, sizeof p, "%s/rottr_config.ini", dir);
+    snprintf(mp, sizeof mp, "%s/.cfg_rottr_v9", userdir);
+    long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
+    uint64_t ram = (pages > 0 && ps > 0) ? (uint64_t)pages * (uint64_t)ps : (8ull << 30);
+    const char *panvk_env = getenv("ROTTR_PANVK");
+    int is_panvk = (panvk_env && panvk_env[0] == '1');
+    int low_ram = (ram <= (9ull << 30)) || is_panvk;
+    int is_low = (preset && strcmp(preset, "low") == 0);
+    int is_high = (preset && strcmp(preset, "high") == 0);
+    const char *il_env = getenv("HP_ROTTR_INTERLACED");
+    /* Use RE Engine native temporal Interlaced rendering by default on Low, and on <=8 GB / 30 FPS
+     * mobile thermal profiles at Balanced/900p+ (cuts G-buffer & deferred lighting ~42% while TAA
+     * reconstructs a crisp frame; >=12 GB flagships like Odin 3 stay full Progressive). */
+    int auto_il = is_low || is_panvk || (low_ram && (fps_cap == 30 || sw >= 1600));
+    int rmethod = (il_env && *il_env) ? (atoi(il_env) != 0 ? 1 : 0) : (auto_il ? 1 : 0);
+    const char *fsr_env = getenv("HP_ROTTR_FSR");
+    int fsr_ovr = (fsr_env && *fsr_env) ? atoi(fsr_env) : -1;
+    char want_sig[128], have_sig[128] = "";
+    int perf = perf_on("W64_PERF_LIGHT"); /* light Balanced switch; sig change reseeds config */
+    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d:perf%d\n",
+             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr, perf);
+    FILE *mf = fopen(mp, "rb");
+    if (mf) {
+        size_t n = fread(have_sig, 1, sizeof have_sig - 1, mf);
+        have_sig[n] = 0;
+        fclose(mf);
+    }
+    if (access(p, F_OK) == 0 && strcmp(have_sig, want_sig) == 0) return;
+
+    int res_idx = 0;
+    for (int i = 0, mw = 0, mh = 0; w64_user32_mode(i, &mw, &mh); i++) {
+        if (mw == sw && mh == sh) res_idx = i;
+    }
+
+    /* Default: Balanced.
+     * - >=12 GB flagships (e.g. Odin 3 / Adreno 830): full Progressive, 3 GB tex, 8x AF, High mesh/shadows,
+     *   HBAO+, Mid Volumetrics, SSR, SSSS, Contact Shadows, FXAA+TAA, FSR Ultra Quality.
+     * - <=8 GB devices (e.g. Tab S8 Ultra / Adreno 730): mobile thermal Balanced — High 1 GB tex, 8x AF,
+     *   Mid mesh, 512px Shadows + Shadow Cache, SSAO, Low Volumetrics, Bloom, TAA, Lens Distortion off
+     *   (sharper + faster), Interlaced + resolution-scaled FSR (UQ @ <=720p, Quality @ 900p, Balanced @ 1080p+)
+     *   for sustained locked 30 fps even at 900p/1080p under Snapdragon 8 Gen 1 thermal equilibrium. */
+    int tex = 5, samp = 4, mesh = 2, aa = 3, shd = 3, ao = 2, flare = 0;
+    int vol = 1, refl = 0, ssss = 0, dof = 1, lens = 2, cshd = 0, part = 0, fsr = 1;
+    if (is_low) {
+        /* 0.25 GB textures on <=8 GB devices (avoids LMK kills), 1 GB on >=12 GB + 2x AF + FSR. */
+        tex = low_ram ? 1 : 3; samp = 2; mesh = 1; aa = 1; shd = 1; ao = 0; flare = 1;
+        vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
+        fsr = (low_ram && sw >= 1920) ? 3 : 2;
+    } else if (is_high) {
+        /* High PC fidelity: 4 GB textures (2 GB on <=8 GB RAM), 16x AF, HBAO+, SSR, Volumetrics. */
+        tex = low_ram ? 4 : 6; samp = 5; mesh = low_ram ? 2 : 3; aa = 3;
+        shd = low_ram ? 2 : 4; ao = 2; flare = 0; vol = low_ram ? 1 : 2;
+        refl = 0; ssss = 0; dof = 0; lens = 2; cshd = 0; part = 0;
+        fsr = (low_ram && sw >= 1920) ? 1 : 0;
+    } else if (low_ram || perf) {
+        /* Light Balanced: mobile-thermal balanced even on 12 GB (device proof: flagship
+         * balanced at 720p pins GPU 100%, 16-26 FPS, 42C). Lighter tex/shadow/AO/FSR. */
+        tex = 3; samp = 3; mesh = 1; aa = 2; shd = 1; ao = 1; flare = 1;
+        vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
+        fsr = (sw >= 1920) ? 3 : (sw >= 1500) ? 2 : 1;
+    }
+    if (is_panvk && tex > 2) tex = 2; /* PanVK: cap texture pool at 0.5 GB to avoid ~2.7 GB VRAM OOM */
+    if (fsr_ovr >= 0 && fsr_ovr <= 4) fsr = fsr_ovr;
+    /* Always use PCFrame_Rate=2 (Variable) in the game so the precision monotonic pacer in
+     * hp_native_present() is the single source of truth for 30/60 FPS pacing (avoids double-limiting
+     * with the game's FIXING30 sleeper and prevents 150-300 fps menu thermal spikes on 120 Hz MAILBOX). */
+    int fr = 2;
+    FILE *f = fopen(p, "wb");
+    if (!f) return;
+    fprintf(f,
+        "[Render]\r\n"
+        "Capability=DirectX11\r\n"
+        "TargetPlatform=DirectX11\r\n"
+        "MainMenu=True\r\n"
+        "LastCrashReport=\r\n"
+        "[RenderConfig]\r\n"
+        "RenderConfigEnable=True\r\n"
+        "NormalWindowResolution=%d,%d\r\n"
+        "FullScreenMode=False\r\n"
+        "WindowMode=Borderless\r\n"
+        "VSync=False\r\n"
+        "FramerateSetting=%s\r\n"
+        "PCDXver=DirectX11\r\n"
+        "PCColorSpace=0\r\n"
+        "PCWindowMode=2\r\n"
+        "PCResolution=%d\r\n"
+        "PCRefreshRate=0\r\n"
+        "PCFrame_Rate=%d\r\n"
+        "PCVSync=1\r\n"
+        "PCRenderingMethod=%d\r\n"
+        "PCImage_Quality=5\r\n"
+        "PCTextureQuality=%d\r\n"
+        "PCSamplerQuality=%d\r\n"
+        "PCMeshQuality=%d\r\n"
+        "PCAntiAliasing=%d\r\n"
+        "PCMotionBlurEnable=1\r\n"
+        "PCShadowQuality=%d\r\n"
+        "PCShadowCacheEnable=0\r\n"
+        "PCAOSetting=%d\r\n"
+        "PCBloomEnable=0\r\n"
+        "PCLensFlareEnable=%d\r\n"
+        "PCVolumeLight=%d\r\n"
+        "PCReflection=%d\r\n"
+        "PCSSSS=%d\r\n"
+        "PCDOF=%d\r\n"
+        "PCLensDistortion=%d\r\n"
+        "PCFilmGrainNoise=1\r\n"
+        "PCContactShadow=%d\r\n"
+        "PCParticleLight=%d\r\n"
+        "PCGIReflection=0\r\n"
+        "PCRaytracingReflection=0\r\n"
+        "PCFidelityFXResolution=%d\r\n"
+        "PCRaytracingAO=0\r\n"
+        "[Display]\r\n"
+        "HDRmode=0\r\n",
+        sw, sh, "VARIABLE",
+        res_idx, fr, rmethod, tex, samp, mesh, aa, shd, ao, flare, vol, refl, ssss, dof, lens, cshd, part, fsr);
+    fclose(f);
+    mf = fopen(mp, "wb");
+    if (mf) { fputs(want_sig, mf); fclose(mf); }
+    w64_log("[android] wrote rottr_config.ini (DX11 Borderless %dx%d, preset=%s, %d fps, rmethod=%d, fsr=%d, tex=%d, low_ram=%d)",
+            sw, sh, preset ? preset : "balanced", fps_cap, rmethod, fsr, tex, low_ram);
+}
+
+__attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
+{
+    env_from_property();
+    snprintf(w64_gamedir, sizeof w64_gamedir, "%s", argc > 1 ? argv[1] : "/sdcard/Android/data/com.rottr.android/files/game");
+    snprintf(w64_userdir, sizeof w64_userdir, "%s", argc > 2 ? argv[2] : "/sdcard/Android/data/com.rottr.android/files/user");
+    mkdir(w64_userdir, 0777);
+    setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
+    setenv("DXVK_LOG_PATH", w64_userdir, 0);
+    setenv("DXVK_LOG_LEVEL", "none", 0); /* errors-only release: no DXVK log file churn */
+    /* Explicit 1/0 per switch: DXVK async defaults ON on Android, so off must say 0.
+     * overwrite=0 keeps a debug-property override (env_from_property) winning. */
+    setenv("DXVK_ASYNC", perf_on("W64_PERF_ASYNC") ? "1" : "0", 0);
+    setenv("DXVK_STATE_CACHE", perf_on("W64_PERF_CACHE") ? "1" : "0", 0);
+    if (perf_on("W64_PERF_CACHE"))
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
+    {
+        const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
+        char mcache[1200];
+        if (mcache_env && *mcache_env)
+            snprintf(mcache, sizeof mcache, "%s", mcache_env);
+        else
+            snprintf(mcache, sizeof mcache, "%s/mesa_cache", w64_userdir);
+        mkdirs(mcache);
+        setenv("MESA_SHADER_CACHE_DIR", mcache, 0);
+        setenv("XDG_CACHE_HOME", mcache, 0);
+    }
+    /* Avoid unnecessary mid-frame render-pass splits on tile-based mobile GPUs (Adreno/Mali). */
+    setenv("HP_DXVK_IMPLICIT_FLUSH", "0", 0);
+    {
+        char errp[1200];
+        snprintf(errp, sizeof errp, "%s/stderr.log", w64_userdir);
+        /* Append, never truncate: a second launch in the same export
+         * window used to erase the first launch's evidence (2026-12-13
+         * log: two launches, only the second one's marker survived). */
+        if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+    }
+    /* Visible build/feature marker in stderr.log: proves what env the game
+     * process actually received (2026-12-13 ZeroFG crash log had no
+     * ROTTRZeroFG line, so hook-vs-env could not be separated). */
+    fprintf(stderr, "===== launch =====\n[ROTTRZeroFG] SDL_main start ROTTR_ZEROFG=%s\n",
+            getenv("ROTTR_ZEROFG") ? getenv("ROTTR_ZEROFG") : "<unset>");
+    fflush(stderr);
+    /* Release logging is errors-only (v1.0.2): DXVK info/warn was forced
+     * on while ZeroFG was being debugged (2026-12-13) and is now off;
+     * HP_DXVK_LOG defaults to error level, DXVK_LOG_LEVEL=none above,
+     * runtime w64_log drops verbose unless W64_LOG=1. ZeroFG ready /
+     * generated summary lines stay on the error channel. */
+    {
+        static uint8_t altstack[1 << 16];
+        stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
+        sigaltstack(&ss, NULL);
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = on_fault;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigaction(SIGSEGV, &sa, NULL);
+        sigaction(SIGBUS, &sa, NULL);
+        sigaction(SIGILL, &sa, NULL);
+        sigaction(SIGFPE, &sa, NULL);
+        sigaction(SIGABRT, &sa, NULL);
+    }
+    char logp[1200];
+    snprintf(logp, sizeof logp, "%s/runtime.log", w64_userdir);
+    /* Append with separator instead of unlink: keep previous launch. */
+    { FILE *lf = fopen(logp, "a"); if (lf) { fputs("===== launch =====\n", lf); fclose(lf); } }
+    setenv("W64_LOGFILE", logp, 0);
+    { const char *z = getenv("ROTTR_ZEROFG");
+      if (z && (z[0] == '2' || z[0] == '3' || z[0] == '4')) {
+        extern void rottr_zerofg_reset(void);
+        rottr_zerofg_reset();
+      } }
+    if (getenv("W64_TRACE")) w64_trace = atoi(getenv("W64_TRACE"));
+    { extern int g_eh_trace; if (getenv("W64_EH_TRACE")) g_eh_trace = 1; }
+    if (chdir(w64_gamedir)) {}
+
+    /* Load selected Vulkan driver (Auto Adreno-6xx Turnip / System / Custom user .zip/.so) BEFORE DXVK init. */
+    const char *vk_tmp = getenv("ROTTR_VK_TEMP_DIR");
+    rottrLoadCustomVulkanDriver(vk_tmp ? vk_tmp : w64_userdir);
+    int is_panvk = (rottrGetVulkanDriverSummary() && strcasestr(rottrGetVulkanDriverSummary(), "panvk"))
+                || (rottrGetDetectedGpu() && strcasestr(rottrGetDetectedGpu(), "panvk"));
+    if (is_panvk) {
+        setenv("ROTTR_PANVK", "1", 1);
+        w64_log("[diag] PanVK detected: capping VRAM budget to 1536 MiB, low-RAM textures & 32 MiB DXVK chunks");
+    }
+
+    if (!getenv("DXVK_CONFIG_FILE")) {
+        const char *fe0 = getenv("W64_FPS_CAP");
+        int fcap0 = (fe0 && atoi(fe0) == 30) ? 30 : 60;
+        long pages0 = sysconf(_SC_PHYS_PAGES), ps0 = sysconf(_SC_PAGESIZE);
+        uint64_t ram0 = (pages0 > 0 && ps0 > 0) ? (uint64_t)pages0 * (uint64_t)ps0 : (8ull << 30);
+        int low_ram0 = (ram0 <= (9ull << 30));
+        char confp[1200];
+        snprintf(confp, sizeof confp, "%s/dxvk.conf", w64_userdir);
+        FILE *cf = fopen(confp, "w");
+        if (cf) {
+            fprintf(cf,
+                "d3d11.disableMsaa = True\n"
+                "d3d11.relaxedBarriers = True\n"
+                "d3d11.floatControls = False\n"
+                "dxgi.maxFrameLatency = %d\n"
+                "dxvk.enableStateCache = %s\n",
+                (fcap0 <= 30 && perf_on("W64_PERF_LATENCY")) ? 1 : 2, /* latency switch: 1 at 30 = tighter pacing */
+                perf_on("W64_PERF_CACHE") ? "True" : "False");
+            if (perf_on("W64_PERF_ASYNC"))
+                fprintf(cf, "dxvk.numCompilerThreads = 2\n"); /* async on: 2 threads, less heat than 3-4 */
+            if (is_panvk) {
+                fprintf(cf,
+                    "dxvk.maxChunkSize = 32\n"
+                    "dxgi.maxDeviceMemory = 1536\n");
+            } else if (low_ram0) {
+                /* <=8 GB devices (e.g. One UI + RADV): 32 MiB DXVK allocator slabs & 2048 MiB
+                 * DXGI VRAM cap reduce fragmentation spikes and prevent Android LMK kills. */
+                fprintf(cf,
+                    "dxvk.maxChunkSize = 32\n"
+                    "dxgi.maxDeviceMemory = 2048\n");
+            }
+            fclose(cf);
+            setenv("DXVK_CONFIG_FILE", confp, 0);
+        }
+    }
+
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { w64_log("[android] SDL_Init: %s", SDL_GetError()); return 1; }
+    g_win = SDL_CreateWindow("Rise of the Tomb Raider", 0, 0, SDL_WINDOW_FULLSCREEN);
+    if (!g_win) { w64_log("[android] SDL_CreateWindow: %s", SDL_GetError()); return 1; }
+    SDL_GetWindowSizeInPixels(g_win, &g_sw, &g_sh);
+    const char *rs = getenv("W64_RENDER_SIZE");
+    if (rs) sscanf(rs, "%dx%d", &g_sw, &g_sh);
+    if (g_sw < g_sh) { int t = g_sw; g_sw = g_sh; g_sh = t; }
+    const char *fps_env = getenv("W64_FPS_CAP");
+    int fps_cap = (fps_env && atoi(fps_env) == 30) ? 30 : 60;
+    const char *preset = getenv("W64_GFX_PRESET");
+    if (!preset || !*preset) preset = "balanced";
+    w64_user32_set_screen(g_sw, g_sh);
+    hp_wsi_set_screen((uint32_t)g_sw, (uint32_t)g_sh);
+    char scr[32];
+    snprintf(scr, sizeof scr, "%dx%d", g_sw, g_sh);
+    setenv("W64_SCREEN", scr, 1);
+    { extern void rottr_apply_gfx_switches(void); rottr_apply_gfx_switches(); }
+    seed_rottr_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
+    { extern void w64_seed_profile(void); w64_seed_profile(); }
+
+    /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
+    w64_log("[diag] GPU: %s", rottrGetDetectedGpu());
+    w64_log("[diag] %s", rottrGetVulkanDriverSummary());
+    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | JIT: rottrjit-v4", g_sw, g_sh, preset, fps_cap);
+    w64_log("[diag] Game: %s | User: %s | Saves: %s", w64_gamedir, w64_userdir,
+            getenv("W64_SAVEDIR") ? getenv("W64_SAVEDIR") : "(default)");
+    {
+        char diagp[1200];
+        snprintf(diagp, sizeof diagp, "%s/last_diag.txt", w64_userdir);
+        FILE *df = fopen(diagp, "w");
+        if (df) {
+            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | JIT: rottrjit-v4\n",
+                    rottrGetDetectedGpu(), rottrGetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap);
+            fclose(df);
+        }
+    }
+    attach_surface();
+    SDL_AddEventWatch(app_lifecycle_watch, NULL);
+    pad_publish();
+
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 64u << 20);
+    pthread_t th;
+    if (pthread_create(&th, &at, game_thread, NULL)) { w64_log("[android] pthread_create failed"); return 1; }
+
+    for (;;) {
+        SDL_Event e;
+        if (!SDL_WaitEvent(&e)) break;
+        switch (e.type) {
+        case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
+            key(&e.key);
+            break;
+        case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_REMOVED: case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP: case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            gamepad_event(&e);
+            break;
+        case SDL_EVENT_WINDOW_RESTORED:
+        case SDL_EVENT_WINDOW_SHOWN:
+        case SDL_EVENT_WINDOW_EXPOSED:
+            if (!hp_wsi_has_window()) {
+                attach_surface();
+                if (hp_wsi_has_window()) {
+                    hp_wsi_pause(0, 0);
+                    w64_user32_post_input(WM_ACTIVATEAPP, 1, 0);
+                }
+            }
+            break;
+        case SDL_EVENT_TERMINATING:
+        case SDL_EVENT_QUIT:
+            w64_shutdown(0);
+            break;
+        default:
+            break;
+        }
+    }
+    return 0;
+}

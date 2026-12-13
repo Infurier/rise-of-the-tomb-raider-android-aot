@@ -29,7 +29,7 @@ never committed).
 - Minimum harvest set: 72,050 + 6,433 = **78,483 entry points**, before
   indirect-target discovery (vtables, jump tables, callbacks).
 
-Comparison: Shadow of the Tomb Raider was 88,490 functions / 38 MiB.
+Comparison: Rise of the Tomb Raider was 88,490 functions / 38 MiB.
 ROTTR is smaller on every axis.
 
 ## Instruction set

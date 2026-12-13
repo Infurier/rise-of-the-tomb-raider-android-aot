@@ -15,7 +15,7 @@ claimed until a device log + HUD screenshot prove it on this build.
 - **No Wine/Box64 layer**: Win64 imports bind to HLE at the import
   boundary only; the hot loop is translated game code.
 - **DX11 → Vulkan** is the GPU path (DX12 never bound). ROTTR is far
-  lighter than SOTTR (GTX 650 minimum), so GPU headroom at 540p–720p
+  lighter than ROTTR (GTX 650 minimum), so GPU headroom at 540p–720p
   is where 80–120 FPS has to come from.
 - Translator coverage is measured against the real exe, not guessed:
   the hot integer core (mov/add/sub/cmp/test/logic/shifts/lea/

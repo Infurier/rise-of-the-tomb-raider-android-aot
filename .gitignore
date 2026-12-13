@@ -1,29 +1,27 @@
-# Game files — never commit
+build/
+work/
+out/
+ref/
+gen/
+third_party/
+jit/target/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/aot/
+android/local.properties
+*.apk
+*.so
+*.a
+*.o
 *.exe
 *.dll
-*.tiger
-*.000
-*.bigfile
-game/
-gamedata/
-
-# Build output
-build/
-.gradle/
-*.apk
-*.aab
-*.so
-*.o
-*.a
-
-# Local
-.DS_Store
+*.pak
+*.keystore
+*.jks
 *.log
-
-# AOT bundles are game-derived — never commit
-*.raot
-# Fetched third-party source (tools/fetch_dxvk.sh)
-third_party/
-
-# Staged DXVK build output (tools/build_dxvk_android.sh)
-app/src/main/jniLibs/
+__pycache__/
+*.pyc
+.DS_Store
+.ci-cache/
