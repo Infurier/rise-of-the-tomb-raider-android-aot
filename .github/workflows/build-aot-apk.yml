@@ -158,6 +158,13 @@ jobs:
           strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "auto-Enter OFF (no profile/game pulses"
           ! strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q "profile dialog YES"
           unzip -p out/*.apk 'classes*.dex' | strings | grep -m1 "remake-menu-v1"
+          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "core-only-v1"
+          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "FROZEN in game"
+          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "host std fd kept"
+          ! strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q "ZeroFG x"
+          ! strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q "ROTTR_ZEROFG"
+          unzip -p out/*.apk 'classes*.dex' | strings | grep -m1 "core=core-only-v1"
+          unzip -l out/*.apk | grep -E "ic_launcher" | head
           ! unzip -l out/*.apk | grep -Ei '\.(exe|tiger)$'
       # ---- Save caches even if the build failed ----
       - name: Fix cache ownership for save

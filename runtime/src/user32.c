@@ -26,6 +26,9 @@ static void screen_init(void)
     done = 1;
     const char *s = getenv("W64_SCREEN");
     if (s) sscanf(s, "%dx%d", &g_sw, &g_sh);
+    const char *fe = getenv("W64_FPS_CAP");
+    int hz = fe ? atoi(fe) : 60;
+    g_hz = (hz == 30 || hz == 60 || hz == 90 || hz == 120) ? hz : 60;
 }
 void w64_user32_set_screen(int w, int h) { screen_init(); g_sw = w; g_sh = h; }
 

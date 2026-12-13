@@ -404,7 +404,7 @@ int w64_reported_cpus(void)
     {
         const char *fe = getenv("W64_FPS_CAP");
         int fcap = (fe && *fe) ? atoi(fe) : 0;
-        int cap = (fcap > 0 && fcap <= 30) ? 4 : 6;
+        int cap = (fcap > 0 && fcap <= 30) ? 4 : fcap >= 90 ? (int)online : 6;
         if ((int)online > cap) {
             cached = cap;
             w64_log("[cpu] reporting %d/%ld logical CPUs (mobile thermal cap, fps=%d)", cached, online, fcap);

@@ -119,6 +119,7 @@ void w64_log_error(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void w64_log_set_force(int on);
 void w64_fatal(CPU *c, const char *fmt, ...) __attribute__((format(printf, 2, 3), noreturn));
 void w64_backtrace(CPU *c);
+void w64_note_io(const char *op, const char *path, long long n); /* freeze watchdog: last file IO */
 
 /* ---- strings ---- */
 size_t w16len(const uint16_t *s);

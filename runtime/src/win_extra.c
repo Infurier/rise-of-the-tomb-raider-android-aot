@@ -1212,6 +1212,19 @@ void w64_reg_force(const char *key, const char *name, uint32_t type, const void 
     pthread_mutex_unlock(&g_reg_mu);
     w64_log("[reg] forced %s", name);
 }
+
+/* Delete one stored value; returns 1 if it existed. */
+int w64_reg_delete(const char *key, const char *name)
+{
+    pthread_mutex_lock(&g_reg_mu); reg_load();
+    regval_t *v = val_find(key, name);
+    if (!v) { pthread_mutex_unlock(&g_reg_mu); return 0; }
+    free(v->key); free(v->name); free(v->data);
+    *v = g_reg[--g_nreg];
+    reg_save();
+    pthread_mutex_unlock(&g_reg_mu);
+    return 1;
+}
 static void RegSetValueExW_(CPU *c) { reg_set(c, 1); }
 static void RegSetValueExA_(CPU *c) { reg_set(c, 0); }
 static void reg_delete_value(CPU *c, int wide)

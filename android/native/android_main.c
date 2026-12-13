@@ -106,38 +106,9 @@ static void env_from_property(void)
 }
 
 static int g_rc = -1;
-/* Split perf switch: W64_PERF_<name>=0 off, =1 on, unset inherits legacy W64_PERF_TWEAKS. */
-static int perf_on(const char *name)
-{
-    const char *e = getenv(name);
-    if (e && *e) return e[0] != '0';
-    e = getenv("W64_PERF_TWEAKS");
-    return !(e && e[0] == '0');
-}
-/* Pin game (and inherited guest) threads to big cores: read cpu_capacity, keep cores
- * >=60% of max (prime+gold on 8s Gen 4), fall back to top half. W64_PERF_AFFINITY only. */
-static void pin_big_cores(void)
-{
-    if (!perf_on("W64_PERF_AFFINITY")) return;
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    if (n < 4 || n > 64) return;
-    long cap[64] = {0}, mx = 0;
-    for (long i = 0; i < n; i++) {
-        char path[128]; snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%ld/cpu_capacity", i);
-        FILE *f = fopen(path, "r");
-        if (f) { if (fscanf(f, "%ld", &cap[i]) != 1) cap[i] = 0; fclose(f); }
-        if (cap[i] > mx) mx = cap[i];
-    }
-    cpu_set_t set; CPU_ZERO(&set); int kept = 0;
-    for (long i = 0; i < n; i++)
-        if (mx ? cap[i] * 100 >= mx * 60 : i >= n / 2) { CPU_SET((int)i, &set); kept++; }
-    if (kept >= 2 && sched_setaffinity(0, sizeof set, &set) == 0)
-        w64_log("[perf] CPU affinity: %d/%ld big cores", kept, n);
-}
 static void *game_thread(void *arg)
 {
     (void)arg;
-    pin_big_cores();
     if (w64_load(w64_gamedir)) { w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
     g_rc = w64_run_entry();
     w64_log("[android] game returned %d", g_rc);
@@ -661,9 +632,8 @@ static void seed_rottr_config(const char *userdir, int sw, int sh, int fps_cap, 
     const char *fsr_env = getenv("HP_ROTTR_FSR");
     int fsr_ovr = (fsr_env && *fsr_env) ? atoi(fsr_env) : -1;
     char want_sig[128], have_sig[128] = "";
-    int perf = perf_on("W64_PERF_LIGHT"); /* light Balanced switch; sig change reseeds config */
-    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d:perf%d\n",
-             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr, perf);
+    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d:core1\n",
+             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr);
     FILE *mf = fopen(mp, "rb");
     if (mf) {
         size_t n = fread(have_sig, 1, sizeof have_sig - 1, mf);
@@ -697,7 +667,7 @@ static void seed_rottr_config(const char *userdir, int sw, int sh, int fps_cap, 
         shd = low_ram ? 2 : 4; ao = 2; flare = 0; vol = low_ram ? 1 : 2;
         refl = 0; ssss = 0; dof = 0; lens = 2; cshd = 0; part = 0;
         fsr = (low_ram && sw >= 1920) ? 1 : 0;
-    } else if (low_ram || perf) {
+    } else if (low_ram) {
         /* Light Balanced: mobile-thermal balanced even on 12 GB (device proof: flagship
          * balanced at 720p pins GPU 100%, 16-26 FPS, 42C). Lighter tex/shadow/AO/FSR. */
         tex = 3; samp = 3; mesh = 1; aa = 2; shd = 1; ao = 1; flare = 1;
@@ -779,12 +749,6 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
      * Vulkan/device init is visible in the exported log instead of silence.
      * Revisit errors-only once menu/gameplay are device-verified. */
     setenv("DXVK_LOG_LEVEL", "info", 0);
-    /* Explicit 1/0 per switch: DXVK async defaults ON on Android, so off must say 0.
-     * overwrite=0 keeps a debug-property override (env_from_property) winning. */
-    setenv("DXVK_ASYNC", perf_on("W64_PERF_ASYNC") ? "1" : "0", 0);
-    setenv("DXVK_STATE_CACHE", perf_on("W64_PERF_CACHE") ? "1" : "0", 0);
-    if (perf_on("W64_PERF_CACHE"))
-        setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
     {
         const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -806,16 +770,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
          * log: two launches, only the second one's marker survived). */
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
-    /* Visible build/feature marker in stderr.log: proves what env the game
-     * process actually received (2026-12-13 ZeroFG crash log had no
-     * ROTTRZeroFG line, so hook-vs-env could not be separated). */
-    fprintf(stderr, "===== launch =====\n[ROTTRZeroFG] SDL_main start ROTTR_ZEROFG=%s\n",
-            getenv("ROTTR_ZEROFG") ? getenv("ROTTR_ZEROFG") : "<unset>");
+    fprintf(stderr, "===== launch =====\n[core] core-only-v1 (no ZeroFG, no gfx/perf switches)\n");
     fflush(stderr);
-    /* Boot logging: runtime w64_log is verbose until first Present then
-     * errors-only (core.c), DXVK_LOG_LEVEL=info above, boot watchdog dumps
-     * guest threads every 15 s until first Present. ZeroFG ready /
-     * generated summary lines stay on the error channel. */
+    /* Boot verbose until first Present (core.c); freeze watchdog stays armed after. */
     {
         static uint8_t altstack[1 << 16];
         stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
@@ -835,11 +792,6 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Append with separator instead of unlink: keep previous launch. */
     { FILE *lf = fopen(logp, "a"); if (lf) { fputs("===== launch =====\n", lf); fclose(lf); } }
     setenv("W64_LOGFILE", logp, 0);
-    { const char *z = getenv("ROTTR_ZEROFG");
-      if (z && (z[0] == '2' || z[0] == '3' || z[0] == '4')) {
-        extern void rottr_zerofg_reset(void);
-        rottr_zerofg_reset();
-      } }
     if (getenv("W64_TRACE")) w64_trace = atoi(getenv("W64_TRACE"));
     { extern int g_eh_trace; if (getenv("W64_EH_TRACE")) g_eh_trace = 1; }
     if (chdir(w64_gamedir)) {}
@@ -855,8 +807,6 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     }
 
     if (!getenv("DXVK_CONFIG_FILE")) {
-        const char *fe0 = getenv("W64_FPS_CAP");
-        int fcap0 = (fe0 && atoi(fe0) == 30) ? 30 : 60;
         long pages0 = sysconf(_SC_PHYS_PAGES), ps0 = sysconf(_SC_PAGESIZE);
         uint64_t ram0 = (pages0 > 0 && ps0 > 0) ? (uint64_t)pages0 * (uint64_t)ps0 : (8ull << 30);
         int low_ram0 = (ram0 <= (9ull << 30));
@@ -864,16 +814,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         snprintf(confp, sizeof confp, "%s/dxvk.conf", w64_userdir);
         FILE *cf = fopen(confp, "w");
         if (cf) {
-            fprintf(cf,
-                "d3d11.disableMsaa = True\n"
-                "d3d11.relaxedBarriers = True\n"
-                "d3d11.floatControls = False\n"
-                "dxgi.maxFrameLatency = %d\n"
-                "dxvk.enableStateCache = %s\n",
-                (fcap0 <= 30 && perf_on("W64_PERF_LATENCY")) ? 1 : 2, /* latency switch: 1 at 30 = tighter pacing */
-                perf_on("W64_PERF_CACHE") ? "True" : "False");
-            if (perf_on("W64_PERF_ASYNC"))
-                fprintf(cf, "dxvk.numCompilerThreads = 2\n"); /* async on: 2 threads, less heat than 3-4 */
+            /* core-only-v1: no forced MSAA/barriers/latency/cache/compiler
+             * lines (DXVK defaults); only low-RAM/PanVK memory caps stay.
+             * Rewritten every launch so a stale conf cannot re-force them. */
             if (is_panvk) {
                 fprintf(cf,
                     "dxvk.maxChunkSize = 32\n"
@@ -899,7 +842,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     if (rs) sscanf(rs, "%dx%d", &g_sw, &g_sh);
     if (g_sw < g_sh) { int t = g_sw; g_sw = g_sh; g_sh = t; }
     const char *fps_env = getenv("W64_FPS_CAP");
-    int fps_cap = (fps_env && atoi(fps_env) == 30) ? 30 : 60;
+    int fps_cap = fps_env ? atoi(fps_env) : 60;
+    if (fps_cap != 30 && fps_cap != 60 && fps_cap != 90 && fps_cap != 120) fps_cap = 60;
     const char *preset = getenv("W64_GFX_PRESET");
     if (!preset || !*preset) preset = "balanced";
     w64_user32_set_screen(g_sw, g_sh);
@@ -907,7 +851,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     char scr[32];
     snprintf(scr, sizeof scr, "%dx%d", g_sw, g_sh);
     setenv("W64_SCREEN", scr, 1);
-    { extern void rottr_apply_gfx_switches(void); rottr_apply_gfx_switches(); }
+    { extern void rottr_purge_forced_gfx(void); rottr_purge_forced_gfx(); }
     seed_rottr_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
     { extern void w64_seed_profile(void); w64_seed_profile(); }
 

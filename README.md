@@ -4,7 +4,7 @@ Native Android ARM64 port-in-progress of **Rise of the Tomb Raider** (PC Steam, 
 
 ## How it works
 - **CPU: AOT only.** At first launch the clean-room Cranelift engine precompiles every harvested (.pdata) x86-64 function of your ROTTR.exe to ARM64 into a persistent cache, then **locks**: gameplay runs pure native code and unharvested targets trap/log (`[aot] MISS ...`) instead of compiling. No lazy JIT during gameplay.
-- **Graphics:** DXVK-Native 1.9.2b, D3D11 → Vulkan (mobile TBDR-tuned), Turnip driver support, optional ZeroFG frame generation (off by default).
+- **Graphics:** DXVK-Native 1.9.2b, D3D11 → Vulkan (mobile TBDR-tuned), Turnip driver support. FPS cap 30/60/90/120. Core only for now: no frame generation or forced graphics switches until gameplay works.
 - **Runtime:** clean-room Win64 HLE (KERNEL32/USER32/MSVCP140/CRT/SEH/input/audio), Steam/EOS offline-honest, Bink/Tobii/OpenVR stubbed.
 - Package `com.rottr.android`, version 0.1.0 (boot-test stage).
 
@@ -15,7 +15,7 @@ Native Android ARM64 port-in-progress of **Rise of the Tomb Raider** (PC Steam, 
 Boot test pending on Redmi Turbo 4 Pro (Snapdragon 8s Gen 4, Adreno 825). No FPS claim yet; target is the owner's GameHub benchmark (80–100 stable, 120 peak) — target only until device log + HUD prove it.
 
 ## Credits
-Runtime architecture adapted from [zwaetschge/resident-evil-2-android](https://github.com/zwaetschge/resident-evil-2-android) (MIT) via the author's Shadow of the Tomb Raider Android port. ZeroFG by hy300leosquizz-ctrl (Apache-2.0). See `THIRD_PARTY_NOTICES.md`.
+Runtime architecture adapted from [zwaetschge/resident-evil-2-android](https://github.com/zwaetschge/resident-evil-2-android) (MIT) via the author's Shadow of the Tomb Raider Android port. See `THIRD_PARTY_NOTICES.md`.
 
 ## Build
 CI: `.github/workflows/build-aot-apk.yml` → artifact `rise-of-the-tomb-raider-android-aot-apk`. Local: `./build.sh --aot-only` (Docker).

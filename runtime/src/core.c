@@ -809,36 +809,77 @@ int w64_load(const char *gamedir)
     return 0;
 }
 
+/* Last guest file IO, for the freeze dump (updated on open/read/write). */
+static pthread_mutex_t g_io_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_last_io[1200] = "(none)";
+static uint64_t g_last_io_ns;
+void w64_note_io(const char *op, const char *path, long long n)
+{
+    pthread_mutex_lock(&g_io_mu);
+    snprintf(g_last_io, sizeof g_last_io, "%s %s (%lld)", op, path ? path : "?", n);
+    g_last_io_ns = w64_now_ns();
+    pthread_mutex_unlock(&g_io_mu);
+}
+
+static void dump_threads(const char *why, unsigned long presents, uint64_t stalled_s)
+{
+    char io[1200]; uint64_t io_ns;
+    pthread_mutex_lock(&g_io_mu);
+    snprintf(io, sizeof io, "%s", g_last_io); io_ns = g_last_io_ns;
+    pthread_mutex_unlock(&g_io_mu);
+    w64_log_error("[freeze] %s: presents=%lu unchanged %llus, %d threads, last IO %llus ago: %s",
+                  why, presents, (unsigned long long)stalled_s, g_live_threads,
+                  (unsigned long long)(io_ns ? (w64_now_ns() - io_ns) / 1000000000ull : 0), io);
+    pthread_mutex_lock(&g_slot_mu);
+    for (int i = 0; i < g_nthreads; i++) {
+        treg_t *t = &g_threads[i];
+        CPU *c = t->c;
+        if (!c) continue;
+        char buf[512];
+        size_t o = 0;
+        uint64_t base = rd64((uint64_t)(uintptr_t)t->teb + TEB_STACK_BASE);
+        int n = 0;
+        for (uint64_t pp = c->rsp; pp + 8 <= base && n < 8 && pp < c->rsp + 0x4000; pp += 8) {
+            uint64_t v = rd64(pp);
+            if (w64_module_by_va(v) && v > w64_module_by_va(v)->base + 0x1000) {
+                o += (size_t)snprintf(buf + o, sizeof buf - o, " %llx", (unsigned long long)v); n++;
+            }
+        }
+        buf[o] = 0;
+        w64_log_error("[freeze] tid %#llx rip %#llx in %s |%s", (unsigned long long)t->tid, (unsigned long long)c->rip,
+                t->slot >= 0 ? (g_slots[t->slot].name ? g_slots[t->slot].name : "?") : "-", buf);
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+}
+
+/* Boot + freeze watchdog. The old one exited at first Present, so the
+ * 2026-12-14 Mountain Peak freeze (1000 presents, then 0 FPS, CPU 16%,
+ * GPU 0%) exported no thread state at all. Now it stays armed: 1 s tick,
+ * dump when the present count has not moved for 5 s (boot or in game),
+ * then again every 15 s while still stalled, and log recovery. Idle cost
+ * is one atomic read per second. */
 static void *watchdog(void *arg)
 {
-    int secs = (int)(intptr_t)arg;
+    uint64_t threshold_s = (uint64_t)(intptr_t)arg;
+    if (!threshold_s) threshold_s = 5;
+    unsigned long last = 0;
+    uint64_t since = w64_now_ns(), last_dump = 0;
+    int stalled = 0;
     for (;;) {
-        sleep((unsigned)secs);
-        /* Boot watchdog only: once frames present, the game is in its loop
-         * and periodic dumps would just cost FPS/heat. */
-        if (hp_present_count && hp_present_count() > 0) return NULL;
-        { void w64_live_dump(void); if (getenv("W64_ALLOCLOG")) w64_live_dump(); }
-        pthread_mutex_lock(&g_slot_mu);
-        w64_log_error("[watch] ---- %d threads, 0 presents yet (stuck boot?) ----", g_live_threads);
-        for (int i = 0; i < g_nthreads; i++) {
-            treg_t *t = &g_threads[i];
-            CPU *c = t->c;
-            if (!c) continue;
-            char buf[512];
-            size_t o = 0;
-            uint64_t base = rd64((uint64_t)(uintptr_t)t->teb + TEB_STACK_BASE);
-            int n = 0;
-            for (uint64_t p = c->rsp; p + 8 <= base && n < 8 && p < c->rsp + 0x4000; p += 8) {
-                uint64_t v = rd64(p);
-                if (w64_module_by_va(v) && v > w64_module_by_va(v)->base + 0x1000) {
-                    o += (size_t)snprintf(buf + o, sizeof buf - o, " %llx", (unsigned long long)v); n++;
-                }
-            }
-            buf[o] = 0;
-            w64_log_error("[watch] tid %#llx rip %#llx in %s |%s", (unsigned long long)t->tid, (unsigned long long)c->rip,
-                    t->slot >= 0 ? (g_slots[t->slot].name ? g_slots[t->slot].name : "?") : "-", buf);
+        sleep(1);
+        unsigned long now_p = hp_present_count ? hp_present_count() : 0;
+        uint64_t now = w64_now_ns();
+        if (now_p != last) {
+            if (stalled) w64_log_error("[freeze] recovered: presents %lu -> %lu", last, now_p);
+            last = now_p; since = now; stalled = 0; last_dump = 0;
+            continue;
         }
-        pthread_mutex_unlock(&g_slot_mu);
+        uint64_t still_s = (now - since) / 1000000000ull;
+        if (still_s >= threshold_s && (!last_dump || now - last_dump >= 15ull * 1000000000ull)) {
+            stalled = 1; last_dump = now;
+            { void w64_live_dump(void); if (getenv("W64_ALLOCLOG")) w64_live_dump(); }
+            dump_threads(now_p ? "FROZEN in game" : "stuck boot, 0 presents", now_p, still_s);
+        }
     }
     return NULL;
 }
@@ -919,11 +960,10 @@ int w64_run_entry(void)
 {
     if (getenv("W64_PROF")) { pthread_t th; pthread_create(&th, NULL, profiler, NULL); }
     { const char *w = getenv("W64_WATCH");
-      int secs = w ? atoi(w) : 5; /* default: boot watchdog, exits at first Present.
-                                     15 s produced no dump in the 23:15 log (user
-                                     exits sooner); 5 s + armed line proves it runs. */
+      int secs = w ? atoi(w) : 5; /* 0 disables; dump after 5 s without a Present,
+                                     boot or in game (see watchdog above). */
       if (secs > 0) { pthread_t th; int e = pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs);
-                      w64_log_error("[watch] boot watchdog armed %ds (pthread_create=%d)", secs, e); } }
+                      w64_log_error("[watch] boot+freeze watchdog armed (dump at %ds without Present) (pthread_create=%d)", secs, e); } }
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);
     if (w64_module_attach(&g_mods[0])) w64_fatal(c, "module initialisation failed");

@@ -277,7 +277,19 @@ static void get_stream_buffer_pointers_(CPU *c)
     if (A(3)) wr64(A(3), (uint64_t)(uintptr_t)&g_sbp_count);
     RETV();
 }
-static void dup2_(CPU *c) { RET((uint32_t)(dup2(AI(0), AI(1)) < 0 ? -1 : 0)); }
+static void dup2_(CPU *c)
+{
+    /* The game _wfopen()s its own log then _dup2()s it over fds 1 and 2.
+     * Host fd 2 IS stderr.log, so every device export's stderr section
+     * stopped dead at crashpad (2026-12-14 log: last stderr lines are the
+     * two _dup2 boot-imp lines) while the game ran on to Mountain Peak.
+     * Refuse to hand the guest the host std fds; its FILE* log still works. */
+    if (AI(1) >= 0 && AI(1) <= 2) {
+        w64_log_error("[crt] _dup2(%d, %d) refused: host std fd kept (stderr.log stays alive)", AI(0), AI(1));
+        RET(0);
+    }
+    RET((uint32_t)(dup2(AI(0), AI(1)) < 0 ? -1 : 0));
+}
 static int g_fmode = 0x4000;    /* _O_TEXT, the CRT default */
 static void p_fmode_(CPU *c) { RET((uint64_t)(uintptr_t)&g_fmode); }
 

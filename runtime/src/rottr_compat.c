@@ -22,58 +22,33 @@ extern void w64_reg_default(const char *key, const char *name, uint32_t type,
 extern void w64_reg_force(const char *key, const char *name, uint32_t type,
                           const void *data, uint32_t size);
 
-/* Graphics compression switches (Graphics & Controls, each on/off singly).
- * The game stores graphics settings as DWORDs under
- * HKCU\Software\Crystal Dynamics\Rise of the Tomb Raider\Graphics
- * (value names verified against a real PC registry dump; enum order is the
- * in-game option order, lowest first). Each switch forces its value at
- * launch: ON = compressed/cheap value, OFF = normal value, so toggling a
- * switch off deterministically restores quality. Unset env = ON (launcher
- * always sends explicit 1/0). Called from SDL_main after Java setenv and
- * after w64_userdir is known, before the guest reads the registry.
- * No frame generation / FSR upscaling switch: this DX11 build has neither
- * (DLSS/XeSS are DX12-only stubs here); FidelityFX CAS sharpening is the
- * supported companion to Resolution Scale. MSAA is already disabled in
- * dxvk.conf (d3d11.disableMsaa). */
-static int gfx_on(const char *name)
+/* core-only-v1 (2026-12-14, user: remove extra features): the graphics
+ * compression switches forced 12 game registry DWORDs every launch --
+ * even with every switch off they wrote the "off" values, and w64_reg_force
+ * persists them, so simply not forcing would leave stale forced settings
+ * in the registry file. One-time purge of exactly those 12 values (marker
+ * in userdir); the game then writes/uses its own defaults and in-game
+ * changes persist normally. Resolution/preset/FPS cap stay core. */
+extern int w64_reg_delete(const char *key, const char *name);
+void rottr_purge_forced_gfx(void)
 {
-    const char *e = getenv(name);
-    return !(e && e[0] == '0');
-}
-void rottr_apply_gfx_switches(void)
-{
-    const char *k = "hkcu\\software\\crystal dynamics\\rise of the tomb raider\\graphics";
-    const char *se = getenv("W64_GFX_SCALE");
-    int scale = se ? atoi(se) : 100;
-    if (scale != 50 && scale != 75) scale = 100;
-    struct { const char *env, *name; uint32_t on, off; } sw[] = {
-        { NULL,                  "ResolutionModifier",        (uint32_t)scale * 10u, 1000 },
-        { "W64_GFX_TEX_LOW",     "TextureQuality",            0, 1 }, /* Low / Normal */
-        { "W64_GFX_ANISO_TRI",   "TextureFiltering",          0, 2 }, /* Trilinear / 4x AF */
-        { "W64_GFX_SHADOW_LOW",  "ShadowQuality",             1, 2 }, /* Low / Normal */
-        { "W64_GFX_CONTACT_OFF", "ScreenSpaceContactShadows", 0, 1 },
-        { "W64_GFX_AO_OFF",      "AmbientOcclusionQuality",   0, 1 }, /* Off / BTAO */
-        { "W64_GFX_AA_SMAA",     "AA",                        1, 2 }, /* SMAA / TAA (no MSAA) */
-        { "W64_GFX_CAS",         "CAS",                       1, 0 }, /* FidelityFX CAS sharpen */
-        { "W64_GFX_VOL_OFF",     "VolumetricLighting",        0, 1 },
-        { "W64_GFX_TESS_OFF",    "Tessellation",              0, 1 },
-        { "W64_GFX_SSR_OFF",     "ScreenSpaceReflections",    0, 1 },
-        { "W64_GFX_LOD_LOW",     "LevelOfDetail",             1, 2 }, /* Low / Normal */
-    };
-    for (size_t i = 0; i < sizeof sw / sizeof sw[0]; i++) {
-        uint32_t v = (!sw[i].env || gfx_on(sw[i].env)) ? sw[i].on : sw[i].off;
-        w64_reg_force(k, sw[i].name, 4 /* REG_DWORD */, &v, 4);
+    char marker[1400];
+    snprintf(marker, sizeof marker, "%s/.core_gfx_purge_v1", w64_userdir);
+    if (access(marker, F_OK) == 0) {
+        w64_log_error("[core] core-only-v1: no forced graphics registry values");
+        return;
     }
-    /* Loud (w64_log_error): logger-off release dropped the w64_log line, so
-     * the 2026-12-13 log could not prove the switches were applied at all.
-     * One line per launch is not a perf cost. */
-    w64_log_error("[gfx] compression switches applied (scale=%d%% tex_low=%d shadow_low=%d contact_off=%d ao_off=%d aa_smaa=%d aniso_tri=%d cas=%d vol_off=%d tess_off=%d ssr_off=%d lod_low=%d)",
-            scale, gfx_on("W64_GFX_TEX_LOW"), gfx_on("W64_GFX_SHADOW_LOW"),
-            gfx_on("W64_GFX_CONTACT_OFF"), gfx_on("W64_GFX_AO_OFF"),
-            gfx_on("W64_GFX_AA_SMAA"), gfx_on("W64_GFX_ANISO_TRI"),
-            gfx_on("W64_GFX_CAS"), gfx_on("W64_GFX_VOL_OFF"),
-            gfx_on("W64_GFX_TESS_OFF"), gfx_on("W64_GFX_SSR_OFF"),
-            gfx_on("W64_GFX_LOD_LOW"));
+    const char *k = "hkcu\\software\\crystal dynamics\\rise of the tomb raider\\graphics";
+    static const char *const names[] = {
+        "ResolutionModifier", "TextureQuality", "TextureFiltering",
+        "ShadowQuality", "ScreenSpaceContactShadows", "AmbientOcclusionQuality",
+        "AA", "CAS", "VolumetricLighting", "Tessellation",
+        "ScreenSpaceReflections", "LevelOfDetail",
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) n += w64_reg_delete(k, names[i]);
+    FILE *m = fopen(marker, "wb"); if (m) fclose(m);
+    w64_log_error("[core] core-only-v1: purged %d previously forced graphics registry values", n);
 }
 
 static void ret_zero_(CPU *c) { RET(0); }
@@ -151,7 +126,18 @@ static void eos_tick_(CPU *c)
 static void eos_create_lobby_search_(CPU *c) { if (A(2)) wr64(A(2), 0); RET(10); }
 
 /* ---- bink2w64.dll: no decoder yet; BinkOpen fails, movies are skipped ---- */
-static void bink_open_(CPU *c) { w64_log("[rottr] BinkOpen stubbed (no Bink decoder)"); RET(0); }
+static void bink_open_(CPU *c)
+{
+    /* Loud: movies happen after first Present, when verbose logging is off,
+     * so the old w64_log line never appeared in a device export. A freeze
+     * on a movie gate must name the movie. Arg may be a filename or a
+     * memory pointer (BINKFROMMEMORY flag), so only print printable text. */
+    const char *a = AS(0); char name[160] = "?";
+    if (a) { size_t i = 0; for (; i < sizeof name - 1 && a[i] >= 32 && a[i] < 127; i++) name[i] = a[i];
+             name[i] = 0; if (i < 3) snprintf(name, sizeof name, "ptr=%#llx", (unsigned long long)A(0)); }
+    w64_log_error("[bink] BinkOpen(%s, flags=%#x) -> NULL (no decoder, movie skipped)", name, AU(1));
+    RET(0);
+}
 static void bink_should_skip_(CPU *c) { RET(1); }
 
 /* ---- AnselSDK64.dll (delay): report unavailable ---- */

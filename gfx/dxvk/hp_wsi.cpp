@@ -7,6 +7,7 @@
 // The game's Win32 HWND (from user32 CreateWindowExW) is only a token; the real
 // presentation target is set by the platform layer (hp_wsi_set_window on
 // Android, hp_wsi_host_open on the host).
+#include <cstdlib>
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -198,6 +199,11 @@ VkResult createSurface(HWND window, const Rc<vk::InstanceFn>& vki, VkSurfaceKHR*
 #endif
 }
 
+static uint32_t hp_refresh() {
+    const char* e = std::getenv("W64_FPS_CAP");
+    int v = e ? std::atoi(e) : 60;
+    return (v == 30 || v == 60 || v == 90 || v == 120) ? (uint32_t)v : 60u;
+}
 HMONITOR getDefaultMonitor() { return monitor(); }
 HMONITOR enumMonitors(uint32_t index) { return index ? nullptr : monitor(); }
 bool getDisplayName(HMONITOR h, WCHAR (&name)[32]) {
@@ -211,7 +217,7 @@ bool getDesktopCoordinates(HMONITOR h, RECT* r) {
 }
 bool getCurrentDisplayMode(HMONITOR h, WsiMode* m) {
     if (h != monitor() || !m) return false;
-    std::lock_guard<std::mutex> l(g_mu); *m = {g_screen_w, g_screen_h, {60, 1}, 32, false}; return true;
+    std::lock_guard<std::mutex> l(g_mu); *m = {g_screen_w, g_screen_h, {hp_refresh(), 1}, 32, false}; return true;
 }
 bool getDesktopDisplayMode(HMONITOR h, WsiMode* m) { return getCurrentDisplayMode(h, m); }
 extern "C" int w64_user32_mode(int i, int* w, int* h);   // runtime/src/user32.c: the same list as EnumDisplaySettings
@@ -219,7 +225,7 @@ bool getDisplayMode(HMONITOR h, uint32_t i, WsiMode* m) {
     if (h != monitor() || !m) return false;
     int w = 0, hh = 0;
     if (!w64_user32_mode((int)i, &w, &hh)) return false;
-    *m = {(uint32_t)w, (uint32_t)hh, {60, 1}, 32, false};
+    *m = {(uint32_t)w, (uint32_t)hh, {hp_refresh(), 1}, 32, false};
     return true;
 }
 void getWindowSize(HWND window, uint32_t* w, uint32_t* h) {

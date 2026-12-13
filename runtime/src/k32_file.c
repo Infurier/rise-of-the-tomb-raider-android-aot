@@ -100,11 +100,14 @@ void w64_host_path(const char *win, char *out, size_t cap)
         if (norm[0] == '/') {
             snprintf(tmp, sizeof tmp, "%s", norm);
         } else if (ieq_prefix(norm, "C:\\Users\\Player\\Documents\\Rise of the Tomb Raider")
-                   && (norm[51] == 0 || norm[51] == '\\' || norm[51] == '/')
+                   && (norm[49] == 0 || norm[49] == '\\' || norm[49] == '/')
                    && getenv("W64_SAVEDIR") && *getenv("W64_SAVEDIR")) {
             /* Documents saves live in Android/media/<pkg>/saves (accessible,
              * where bundled profile.dat is seeded on app open) */
-            snprintf(tmp, sizeof tmp, "%s%s", getenv("W64_SAVEDIR"), norm + 51);
+            /* 49, not 51: 51 was SOTTR's "Shadow of the Tomb Raider"
+             * length, so this route NEVER matched ROTTR and saves landed
+             * in <userdir>/C/Users/... instead of Android/media saves. */
+            snprintf(tmp, sizeof tmp, "%s%s", getenv("W64_SAVEDIR"), norm + 49);
             { static int once; if (!once) { once = 1;
               w64_log("[path] Documents saves -> %s (W64_SAVEDIR)", tmp); } }
         } else if (ieq_prefix(norm, VGAME) && (norm[7] == 0 || norm[7] == '\\' || norm[7] == '/')) {
@@ -317,10 +320,11 @@ static void CreateFileW_(CPU *c)
     if (!strcmp(u, "CONIN$")) { free(u); RET(STD_IN); }
     w64_host_path(u, p, sizeof p);
     uint64_t h = open_file(p, AU(1), AU(4), AU(5));
+    w64_note_io("open", p, 0);
     static int ftrace = -1;
     if (ftrace < 0) ftrace = getenv("W64_FILES") != NULL;
     if (ftrace) w64_log("[file] CreateFileW %s acc %#x disp %u -> %#llx", u, AU(1), AU(4), (unsigned long long)h);
-    else if (strstr(u, ".dat")) w64_log("[file] CreateFileW %s -> %s acc %#x disp %u h=%#llx err=%u", u, p, AU(1), AU(4), (unsigned long long)h, w64_get_last_error());
+    else if (strstr(u, ".dat")) w64_log_error("[file] CreateFileW %s -> %s acc %#x disp %u h=%#llx err=%u", u, p, AU(1), AU(4), (unsigned long long)h, w64_get_last_error());
     else if (h == INVALID_HANDLE && w64_trace) w64_log("[file] CreateFileW %s (%s) failed %u", u, p, w64_get_last_error());
     free(u);
     RET(h);
@@ -363,6 +367,7 @@ static void ReadFile_(CPU *c)
         n = read(o->fd, AP(1), AU(2));
     }
     ov_complete(A(0), ov, n);
+    w64_note_io("read", o->path, (long long)n);
     { static int io_logged;   /* capped: short/EOF reads around boot scan */
       if (n < (ssize_t)AU(2) && io_logged < 50) { io_logged++;
         w64_log("[io] ReadFile h=%#llx req %u -> %zd ov=%#llx from %#llx",
@@ -415,6 +420,7 @@ static void WriteFile_(CPU *c)
         n = write(o->fd, AP(1), AU(2));
     }
     ov_complete(A(0), ov, n);
+    w64_note_io("write", o->path, (long long)n);
     if (n < 0) { w64_set_last_error(errno_to_win(errno)); RET(0); }
     if (A(3)) wr32(A(3), (uint32_t)n);
     RET(1);
