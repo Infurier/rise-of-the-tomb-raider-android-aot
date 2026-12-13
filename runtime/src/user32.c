@@ -46,6 +46,14 @@ static pthread_mutex_t g_wmu2 = PTHREAD_MUTEX_INITIALIZER;
 #define HMONITOR_1 0x10001ull
 #define HDC_FAKE 0x5DCull
 static uint64_t g_focus, g_capture;
+/* Identity of the FIRST NxApp (launcher) window. HWND alone is not enough:
+ * device log 2026-12-13 23:49 shows the game window reusing the launcher's
+ * 0x10010 slot, so the launcher Play thread also checks the creation seq
+ * and a permanent stop flag set when the game window appears. */
+static uint64_t g_launcher_hwnd;
+static uint32_t g_launcher_seq;
+static volatile int g_launcher_enter_stop;
+static int q_purge_enter(uint64_t hwnd);
 
 static wnd_t *wnd(uint64_t h)
 {
@@ -247,13 +255,25 @@ static void create_window(CPU *c, int wide)
         static int launcher_enter_sent;
         if (!launcher_enter_sent) {
             launcher_enter_sent = 1;
-            w64_log("[user32] %s launcher window: auto Enter (Play) pulses", cls->name);
+            g_launcher_hwnd = hwnd;
+            g_launcher_seq = wn->seq;
+            w64_log_error("[auto-enter] %s launcher window: Play pulses (first NxApp only)", cls->name);
             extern void w64_user32_launcher_enter_start(uint64_t);
             w64_user32_launcher_enter_start(hwnd);
         } else {
-            w64_log("[user32] %s game window (profile auto-Enter armed)", cls->name);
-            extern void w64_user32_auto_enter_start(void);
-            w64_user32_auto_enter_start();
+            /* Game window: NO auto input of any kind. The SOTTR-carried
+             * profile thread used to press Enter+A here after 30 presents
+             * and repeat until profile.dat existed -- that was the repeated
+             * clicking the user heard in game (2026-12-13 23:49), hidden in
+             * the log because verbose logging turns off at first Present.
+             * Stop the launcher thread permanently (the game reuses its
+             * HWND) and drop any unconsumed launcher Enter messages so they
+             * cannot be dispatched into the game either. */
+            g_launcher_enter_stop = 1;
+            int purged = q_purge_enter(hwnd);
+            w64_log_error("[auto-enter] %s game window: auto-Enter OFF (no profile/game pulses, purged %d queued Enter msgs)", cls->name, purged);
+            extern void w64_user32_game_window_seen(void);
+            w64_user32_game_window_seen();
         }
     }
     RET(hwnd);
@@ -426,6 +446,22 @@ static void q_post_tid(uint32_t tid, uint64_t hwnd, uint32_t msg, uint64_t wp, u
     pthread_mutex_unlock(&g_qmu);
 }
 static void q_post(uint64_t hwnd, uint32_t msg, uint64_t wp, uint64_t lp) { q_post_tid(0, hwnd, msg, wp, lp); }
+/* Drop queued Enter key/char messages for a window (launcher leftovers
+ * that would otherwise dispatch into the game window reusing the HWND). */
+static int q_purge_enter(uint64_t hwnd)
+{
+    int dropped = 0;
+    pthread_mutex_lock(&g_qmu);
+    for (int k = 0; k < g_qn; ) {
+        qmsg_t *q = &g_q[(g_qh + k) % Q_CAP];
+        if (q->hwnd == hwnd && q->wp == 0x0D && q->msg >= 0x0100 && q->msg <= 0x0102) {
+            for (int j = k; j + 1 < g_qn; j++) g_q[(g_qh + j) % Q_CAP] = g_q[(g_qh + j + 1) % Q_CAP];
+            g_qn--; dropped++;
+        } else k++;
+    }
+    pthread_mutex_unlock(&g_qmu);
+    return dropped;
+}
 /* Host input (SDL / Android touch) -> messages for the main window.
  * Unity 6's New Input System (Win32MouseAndKeyboard) uses WM_POINTER* (EnableMouseInPointer)
  * for mouse buttons & cursor position, while legacy InputManager uses WM_LBUTTON* / WM_MOUSEMOVE.
@@ -1562,27 +1598,33 @@ void w64_user32_key(int vk, int down)
     if (down) { int ch = vk_char(vk, (g_keys[0x10] | g_keys[0xA0]) & 0x80); if (ch) w64_user32_post_input(0x0102, (uint64_t)ch, lp); }
 }
 
-/* ---- NxApp launcher auto-Enter pulses ----
+/* ---- NxApp launcher Play pulses (first window only) ----
  * One Enter queued at CreateWindow can land before ShowWindow/paint and
- * be ignored by the launcher; pulse until the launcher window is gone
- * (Play accepted / game window created) or frames present. */
+ * be ignored by the launcher, so retry every 1 s -- but only while that
+ * exact launcher window (HWND + creation seq) is still alive, and never
+ * after the game window appears or a frame presents. Device log
+ * 2026-12-13 23:49: pulse 0 was accepted, launcher destroyed, game
+ * window reused HWND 0x10010; an HWND-only check would have kept
+ * pulsing into the game until first Present. Markers use w64_log_error
+ * (always emitted) because boot verbose turns off at first Present. */
 static void *launcher_enter_thread(void *arg)
 {
     uint64_t hwnd = (uint64_t)(uintptr_t)arg;
     for (int pulse = 0; pulse < 60; pulse++) {
         usleep(pulse ? 1000000 : 300000);
-        if (!wnd(hwnd) || hp_present_count() > 0) {
-            w64_log("[user32] launcher auto-Enter: done after %d pulses (presents=%lu)",
+        wnd_t *w = wnd(hwnd);
+        if (g_launcher_enter_stop || hwnd != g_launcher_hwnd || !w || w->seq != g_launcher_seq || hp_present_count() > 0) {
+            w64_log_error("[auto-enter] launcher Play stopped after %d pulses (presents=%lu)",
                     pulse, hp_present_count());
             return NULL;
         }
-        w64_log("[user32] launcher auto-Enter pulse %d -> %#llx", pulse, (unsigned long long)hwnd);
+        w64_log_error("[auto-enter] launcher Play pulse %d -> %#llx", pulse, (unsigned long long)hwnd);
         post_activation(hwnd, "launcher-enter");
         q_post(hwnd, 0x0100 /* WM_KEYDOWN */, 0x0D /* VK_RETURN */, 0x001C0001ull);
         q_post(hwnd, 0x0102 /* WM_CHAR */, 0x0D, 0x001C0001ull);
         q_post(hwnd, 0x0101 /* WM_KEYUP */, 0x0D, 0xC01C0001ull);
     }
-    w64_log("[user32] launcher auto-Enter: gave up after 60 pulses");
+    w64_log_error("[auto-enter] launcher Play: gave up after 60 pulses");
     return NULL;
 }
 void w64_user32_launcher_enter_start(uint64_t hwnd)
@@ -1591,13 +1633,13 @@ void w64_user32_launcher_enter_start(uint64_t hwnd)
     if (!pthread_create(&th, NULL, launcher_enter_thread, (void *)(uintptr_t)hwnd)) pthread_detach(th);
 }
 
-/* ---- ROTTR profile-create dialog auto-Enter ----
- * First boot (no profile.dat in the Steam save dir) stops at
- * "Failed to load profile. Create new? [Enter] YES [Esc] NO" and touch
- * input has proven unreliable there. Inject Enter+A natively on a
- * schedule after the game window appears, stopping as soon as
- * profile.dat exists (dialog accepted) or after ~90 s. Later launches
- * with an existing profile get no injection at all. */
+/* ---- profile existence (touch-overlay context only) ----
+ * No auto input is injected into the game/profile window: the former
+ * SOTTR profile thread (Enter+A after 30 presents, repeating every 4 s
+ * until profile.dat existed) was removed 2026-12-13 at the user's
+ * direction -- it was the repeated clicking heard in game. The user
+ * presses A/Enter themselves; this only tells the overlay whether a
+ * profile dialog is likely on screen. */
 static int nonempty_file(const char *path)
 {
     struct stat st;
@@ -1624,35 +1666,10 @@ static int profile_exists(void)
     }
     return 0;
 }
-static void *auto_enter_thread(void *arg)
-{
-    (void)arg;
-    extern void w64_xinput_set(int, int, uint16_t, uint8_t, uint8_t, int16_t, int16_t, int16_t, int16_t);
-    /* pulse even if bundled profile exists: failed-load dialog still needs YES */
-    /* wait for first presents (logos) then pulse */
-    for (int i = 0; i < 120 && hp_present_count() < 30; i++) usleep(500000);
-    for (int pulse = 0; pulse < 40; pulse++) {
-        /* Stop as soon as the game has written its profile: later pulses would press YES/Start
-         * through the main menu and drop straight into gameplay. */
-        if (profile_exists()) {
-            w64_log("[input] auto-Enter: profile.dat exists, stopping after %d pulses", pulse);
-            return NULL;
-        }
-        w64_log("[input] auto-Enter pulse %d (profile dialog YES) qn=%d enter_dispatched=%u", pulse, g_qn, g_enter_dispatched);
-        w64_user32_key(0x0D, 1);
-        w64_xinput_set(0, 1, 0x1000 /* XINPUT_GAMEPAD_A */, 0, 0, 0, 0, 0, 0);
-        usleep(300000);
-        w64_user32_key(0x0D, 0);
-        w64_xinput_set(0, 1, 0, 0, 0, 0, 0, 0, 0);
-        usleep(3700000);
-    }
-    w64_log("[input] auto-Enter: gave up after 40 pulses enter_dispatched=%u", g_enter_dispatched);
-    return NULL;
-}
-static int g_auto_enter_armed;
+static int g_game_window_seen;
 /* Input-context bits for the touch overlay's prompt detection:
  * 1 = mouse cursor shown (menus/dialogs), 2 = profile-create dialog
- * likely on screen (auto-Enter armed, no profile yet: it prompts
+ * likely on screen (game window seen, no profile yet: it prompts
  * "[Enter] YES [Esc] NO"), 4 = cursor hidden (gameplay). The overlay
  * shows YES/NO/arrows context buttons for 1|2 and the action cluster
  * otherwise. */
@@ -1663,21 +1680,16 @@ int w64_user32_input_context(void)
      * profile.dat may exist yet dialog still shows (failed load), and
      * context off made A send Space and Menu send Esc=NO quit. */
     static uint64_t armed_ns;
-    if (g_auto_enter_armed && !armed_ns) armed_ns = w64_now_ns();
+    if (g_game_window_seen && !armed_ns) armed_ns = w64_now_ns();
     static uint64_t chk_ns; static int has_profile;
     uint64_t nw = w64_now_ns();
     if (!has_profile && nw - chk_ns > 1000000000ull) { chk_ns = nw; has_profile = profile_exists(); }
-    if (g_auto_enter_armed && !has_profile && (nw - armed_ns) < 180ull*1000000000ull) ctx |= 2;
+    if (g_game_window_seen && !has_profile && (nw - armed_ns) < 180ull*1000000000ull) ctx |= 2;
     return ctx;
 }
-void w64_user32_auto_enter_start(void)
+void w64_user32_game_window_seen(void)
 {
-    static int started;
-    if (started) return;
-    started = 1;
-    g_auto_enter_armed = 1;
-    pthread_t th;
-    if (!pthread_create(&th, NULL, auto_enter_thread, NULL)) pthread_detach(th);
+    g_game_window_seen = 1;
 }
 static void *input_script(void *arg)
 {

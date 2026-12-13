@@ -155,6 +155,8 @@ jobs:
           unzip -l out/*.apk | grep -E "libmain.so|libdxvk" | head
           strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m2 "aot.*precompile\|AOT-only"
           strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "logical-function+leaf+jump-table+EH+data-ptr harvest closure"
+          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "auto-Enter OFF (no profile/game pulses"
+          ! strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q "profile dialog YES"
       # ---- Save caches even if the build failed ----
       - name: Fix cache ownership for save
         if: always()
