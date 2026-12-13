@@ -136,6 +136,43 @@ impl MappedPe {
         }
     }
 
+    /// AOT harvest: .pdata starts PLUS leaf functions referenced by aligned
+    /// code pointers (vtables etc.) in non-writable sections. Leaf helpers
+    /// (e.g. `mov al,1; ret`) have no unwind entry, so .pdata-only harvest
+    /// missed them and AOT-only mode trapped on first virtual call
+    /// (device log 2026-12-13: target 0x140b39b40, 50 misses, then crash).
+    pub fn harvest_targets(&self) -> Vec<u64> {
+        let mut set: BTreeSet<u64> = self.pdata.iter().map(|&(lo, _)| lo)
+            .filter(|&lo| self.contains_code(lo)).collect();
+        for &(lo, hi) in &self.ro_ranges {
+            if lo >= self.code_lo && lo < self.code_hi { continue; } // skip .text itself
+            let mut va = lo;
+            while va + 8 <= hi {
+                if let Some(b) = self.slice_from(va, 8) {
+                    if b.len() == 8 {
+                        let v = u64::from_le_bytes(b.try_into().unwrap());
+                        if self.contains_code(v) && self.pdata_range_for(v).is_none()
+                            && !set.contains(&v) {
+                            // Filter data-that-looks-like-a-pointer: first byte
+                            // must decode as a real instruction, not int3/table.
+                            if let Some(cb) = self.slice_from(v, 15) {
+                                if !cb.is_empty() && cb[0] != 0xcc {
+                                    let mut dec = Decoder::with_ip(64, cb, v, DecoderOptions::NONE);
+                                    let ins = dec.decode();
+                                    if !ins.is_invalid() && ins.len() > 0 {
+                                        set.insert(v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                va += 8;
+            }
+        }
+        set.into_iter().collect()
+    }
+
     #[inline]
     pub fn slice_from(&self, va: u64, max_len: usize) -> Option<&[u8]> {
         if va < self.base {

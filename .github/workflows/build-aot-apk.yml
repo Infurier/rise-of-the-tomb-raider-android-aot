@@ -119,10 +119,33 @@ jobs:
           for path, t in seen.items():
               if os.path.isfile(path): os.utime(path, (t, t))
           PY
+      # Stable signing (SOTTR pattern): persistent keystore from repo
+      # secrets so every APK installs in-place over the previous build
+      # without wiping imported game data. Fail loudly, never ephemeral.
+      - name: Restore stable signing keystore from secrets
+        env:
+          ROTTR_KEYSTORE_BASE64: ${{ secrets.ROTTR_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ROTTR_KEYSTORE_BASE64" ]; then
+            echo "::error::ROTTR_KEYSTORE_BASE64 secret missing — refusing ephemeral signing key (would break in-place updates)."
+            exit 1
+          fi
+          mkdir -p work
+          printf '%s' "$ROTTR_KEYSTORE_BASE64" | base64 -d > work/release.keystore
+          test -s work/release.keystore
+          echo "Stable signing keystore restored ($(stat -c%s work/release.keystore) bytes)."
       - name: Build AOT-only APK
+        env:
+          ROTTR_KEYSTORE_PASSWORD: ${{ secrets.ROTTR_KEYSTORE_PASSWORD }}
+          ROTTR_KEY_PASSWORD: ${{ secrets.ROTTR_KEY_PASSWORD }}
         run: |
           docker run --rm -v "$PWD:/w" -w /w \
             -e ROTTR_VERSION_CODE=$((1000 + ${{ github.run_number }})) \
+            -e ROTTR_KEYSTORE=/w/work/release.keystore \
+            -e ROTTR_KEYSTORE_TYPE=PKCS12 \
+            -e ROTTR_KEY_ALIAS=rottrrecomp \
+            -e ROTTR_KEYSTORE_PASSWORD \
+            -e ROTTR_KEY_PASSWORD \
             -e CCACHE_DIR=/w/.ci-cache/ccache -e GRADLE_USER_HOME=/w/.ci-cache/gradle \
             -e CARGO_HOME=/w/work/cargo \
             rottrrecomp-build:1 sh tools/build.sh --aot-only
@@ -131,6 +154,7 @@ jobs:
           ls -lh out/
           unzip -l out/*.apk | grep -E "libmain.so|libdxvk" | head
           strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m2 "aot.*precompile\|AOT-only"
+          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "leaf-vtable harvest"
       # ---- Save caches even if the build failed ----
       - name: Fix cache ownership for save
         if: always()

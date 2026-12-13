@@ -73,18 +73,14 @@ impl JitEngine {
         {
             let imgs = self.images.read().unwrap();
             for pe in imgs.iter() {
-                for &(lo, _) in &pe.pdata {
-                    if pe.contains_code(lo) {
-                        targets.push(lo);
-                    }
-                }
+                targets.extend(pe.harvest_targets());
             }
         }
         targets.sort_unstable();
         targets.dedup();
         let total = targets.len();
         let cached = self.cache_loaded_count.load(Ordering::Relaxed);
-        eprintln!("[aot] precompile start targets={total} cache_loaded={cached} (AOT-only, no JIT during gameplay)");
+        eprintln!("[aot] precompile start targets={total} (pdata+leaf-vtable harvest) cache_loaded={cached} (AOT-only, no JIT during gameplay)");
         let next = AtomicUsize::new(0);
         let ok = AtomicUsize::new(0);
         let fail = AtomicUsize::new(0);
@@ -279,8 +275,7 @@ pub unsafe extern "C" fn w64_jit_add_image(
     }
     let eng = engine();
     let pe = MappedPe::from_memory(image_base, image_bytes, image_size);
-    let targets: Vec<u64> = pe.pdata.iter().map(|&(lo, _)| lo)
-        .filter(|&lo| pe.contains_code(lo)).collect();
+    let targets: Vec<u64> = pe.harvest_targets();
     eng.images.write().unwrap().push(pe);
     if eng.aot_locked.load(Ordering::Acquire) {
         // Load-time AOT for a newly mapped guest DLL: compile its harvested
