@@ -636,7 +636,7 @@ public class Launcher extends Activity {
         if (kids == null) return;
         for (File f : kids) {
             if (f.isDirectory()) collectSaves(f, depth + 1, out, seen);
-            else if (f.length() > 0 && f.getName().toLowerCase(Locale.US).matches("save[0-9]+\.dat")) {
+            else if (f.length() > 0 && f.getName().toLowerCase(Locale.US).matches("save[0-9]+\\.dat")) {
                 String key;
                 try { key = f.getCanonicalPath(); } catch (Exception e) { key = f.getAbsolutePath(); }
                 if (seen.add(key)) out.add(f);
