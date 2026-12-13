@@ -11,6 +11,15 @@ pub struct MappedPe {
     pub size: usize,
     /// Sorted non-overlapping `(lo, hi)` `.pdata` RUNTIME_FUNCTION ranges (absolute VAs).
     pub pdata: Vec<(u64, u64)>,
+    /// Logical function ranges: a primary `.pdata` range merged with its
+    /// contiguous UNW_FLAG_CHAININFO fragments. MSVC splits one logical
+    /// function into many chained unwind fragments (ROTTR: 34,240 of
+    /// 72,050 ranges are chained; e.g. the CRT thread-safe-static init at
+    /// 0x1403c6ba0 is 10 fragments spanning 0x1403c6ba0..0x1403c6e08).
+    /// Decoding/compiling per-fragment made branches back into the middle
+    /// of another fragment (jne 0x1403c6bf7 from 0x1403c6de5, device log
+    /// 2026-12-13 22:31) dispatch to a non-entry address and AOT-miss.
+    pub logical: Vec<(u64, u64)>,
     /// Function start VAs whose `.pdata` unwind info carries UNW_FLAG_EHANDLER or UNW_FLAG_UHANDLER.
     pub eh_funcs: HashSet<u64>,
     /// Sorted non-writable PE section `[lo, hi)` ranges (`.text`, `.rdata`, `.pdata`) — immutable at runtime.
@@ -29,6 +38,7 @@ impl MappedPe {
     /// Parse PE64 headers directly from the mapped image in memory.
     pub unsafe fn from_memory(base: u64, bytes: *const u8, size: usize) -> Self {
         let mut pdata = Vec::new();
+        let mut chained: Vec<bool> = Vec::new();
         let mut eh_funcs = HashSet::new();
         let mut ro_ranges = Vec::new();
         let mut code_lo = base.saturating_add(0x1000);
@@ -62,15 +72,26 @@ impl MappedPe {
                             let unw = u32::from_le_bytes(slice[off + 8..off + 12].try_into().unwrap()) as usize;
                             if beg < end && (end as usize) <= size {
                                 pdata.push((base + beg, base + end));
+                                let mut is_chained = false;
                                 if unw > 0 && unw < size {
                                     let flags = (slice[unw] >> 3) & 0x1f;
+                                    // UNW_FLAG_CHAININFO = 0x04: fragment of the
+                                    // preceding primary function, not a new function.
+                                    is_chained = (flags & 0x04) != 0;
                                     if (flags & 0x03) != 0 {
                                         eh_funcs.insert(base + beg);
                                     }
                                 }
+                                chained.push(is_chained);
                             }
                         }
-                        pdata.sort_unstable_by_key(|&(lo, _)| lo);
+                        let mut paired: Vec<((u64, u64), bool)> =
+                            pdata.drain(..).zip(chained.drain(..)).collect();
+                        paired.sort_unstable_by_key(|&((lo, _), _)| lo);
+                        for (range, is_chained) in paired {
+                            pdata.push(range);
+                            chained.push(is_chained);
+                        }
                     }
                     // Find executable section bounds
                     let sec_off = opt + opt_size;
@@ -109,11 +130,29 @@ impl MappedPe {
             }
         }
 
+        // Merge each primary range with its contiguous chained fragments
+        // into one logical function range (verified on ROTTR.exe: all
+        // 34,240 chained fragments are contiguous with the previous range,
+        // giving 37,810 logical functions).
+        let mut logical: Vec<(u64, u64)> = Vec::new();
+        for (i, &(lo, hi)) in pdata.iter().enumerate() {
+            if chained.get(i).copied().unwrap_or(false) {
+                if let Some(last) = logical.last_mut() {
+                    if last.1 == lo {
+                        last.1 = hi;
+                        continue;
+                    }
+                }
+            }
+            logical.push((lo, hi));
+        }
+
         Self {
             base,
             bytes,
             size,
             pdata,
+            logical,
             eh_funcs,
             ro_ranges,
             code_lo,
@@ -146,6 +185,25 @@ impl MappedPe {
         }
     }
 
+    /// Return the logical-function `[lo, hi)` span containing `va`, if any.
+    pub fn logical_range_for(&self, va: u64) -> Option<(u64, u64)> {
+        let idx = self.logical.partition_point(|&(lo, _)| lo <= va);
+        if idx == 0 {
+            return None;
+        }
+        let (lo, hi) = self.logical[idx - 1];
+        if va >= lo && va < hi {
+            Some((lo, hi))
+        } else {
+            None
+        }
+    }
+
+    /// True if `va` is the start of a logical function (primary range).
+    pub fn is_logical_start(&self, va: u64) -> bool {
+        self.logical.binary_search_by_key(&va, |&(lo, _)| lo).is_ok()
+    }
+
     /// True if `v` plausibly starts a leaf function: in code, not int3
     /// padding, first instruction decodes.
     fn valid_leaf_entry(&self, v: u64) -> bool {
@@ -162,15 +220,20 @@ impl MappedPe {
         }
     }
 
-    /// Scan one decoded entry for outgoing targets that have no `.pdata`
-    /// entry of their own: direct near call/jmp/cond-branch targets and
-    /// RIP-relative `lea` code addresses (function pointers taken by
-    /// address, e.g. callbacks). Internal branch targets inside a
-    /// `.pdata` range are already covered by that function's CFG.
+    /// Scan one decoded entry for outgoing targets that need their own
+    /// compiled entry: direct near call targets and RIP-relative `lea`
+    /// code addresses (function pointers taken by address) that are not
+    /// logical-function starts, plus jmp/cond-branch targets that leave
+    /// the entry's logical function for a non-start address (chained
+    /// fragment starts and mid-fragment labels of another logical
+    /// function dispatch by exact address and would otherwise AOT-miss).
+    /// Branch targets inside the same logical function are internal
+    /// blocks, already covered by that function's CFG.
     fn scan_entry_targets(&self, entry: u64, out: &mut BTreeSet<u64>) {
         let Ok(decoded) = decode_function(self, entry, 0) else {
             return;
         };
+        let entry_logical = self.logical_range_for(entry);
         for ins in decoded.instructions.values() {
             match ins.flow_control() {
                 FlowControl::Call
@@ -183,8 +246,23 @@ impl MappedPe {
                         )
                     {
                         let t = ins.near_branch_target();
-                        if self.pdata_range_for(t).is_none() && self.valid_leaf_entry(t) {
+                        if self.is_logical_start(t) || !self.valid_leaf_entry(t) {
+                            continue;
+                        }
+                        if ins.flow_control() == FlowControl::Call {
                             out.insert(t);
+                        } else {
+                            let t_logical = self.logical_range_for(t);
+                            let internal = match (entry_logical, t_logical) {
+                                (Some(a), Some(b)) => a == b,
+                                // Leaf entry: branches inside its decode
+                                // window are internal labels.
+                                (None, None) => t >= entry && t < entry.saturating_add(65536),
+                                _ => false,
+                            };
+                            if !internal {
+                                out.insert(t);
+                            }
                         }
                     }
                 }
@@ -192,7 +270,7 @@ impl MappedPe {
             }
             if ins.mnemonic() == iced_x86::Mnemonic::Lea && ins.is_ip_rel_memory_operand() {
                 let t = ins.ip_rel_memory_address();
-                if self.pdata_range_for(t).is_none() && self.valid_leaf_entry(t) {
+                if !self.is_logical_start(t) && self.valid_leaf_entry(t) {
                     out.insert(t);
                 }
             }
@@ -206,14 +284,17 @@ impl MappedPe {
     /// - direct-call-only leaf 0x140cc7748 (`xor eax,eax; cmp [global],eax;
     ///   setne al; ret`, 3 direct callers, zero pointer refs;
     ///   device log 2026-12-13 22:22, 50 misses, then crash).
-    /// Harvest therefore = `.pdata` starts + entry point + aligned code
-    /// pointers in non-writable sections (vtables) + closure over direct
-    /// call/jmp/cond and RIP-relative `lea` targets found by decoding
-    /// every harvested entry, iterated until no new leaf appears (leaves
-    /// call leaves). Indirect targets with no static reference (jump
-    /// tables, EH funclets) are not covered yet and trap/log as misses.
+    /// Harvest therefore = logical-function starts (primary `.pdata`
+    /// ranges; chained fragments compile as part of their logical
+    /// function) + entry point + aligned code pointers in non-writable
+    /// sections (vtables) that are not logical starts + closure over
+    /// direct call/jmp/cond and RIP-relative `lea` targets found by
+    /// decoding every harvested entry, iterated until no new leaf
+    /// appears (leaves call leaves). Indirect targets with no static
+    /// reference (jump tables, EH funclets) are not covered yet and
+    /// trap/log as misses.
     pub fn harvest_targets(&self) -> Vec<u64> {
-        let mut set: BTreeSet<u64> = self.pdata.iter().map(|&(lo, _)| lo)
+        let mut set: BTreeSet<u64> = self.logical.iter().map(|&(lo, _)| lo)
             .filter(|&lo| self.contains_code(lo)).collect();
         if self.valid_leaf_entry(self.entry_va) {
             set.insert(self.entry_va);
@@ -225,7 +306,7 @@ impl MappedPe {
                 if let Some(b) = self.slice_from(va, 8) {
                     if b.len() == 8 {
                         let v = u64::from_le_bytes(b.try_into().unwrap());
-                        if self.pdata_range_for(v).is_none()
+                        if !self.is_logical_start(v)
                             && !set.contains(&v)
                             && self.valid_leaf_entry(v)
                         {
@@ -303,14 +384,21 @@ pub fn decode_function(pe: &MappedPe, entry: u64, stop_pc: u64) -> Result<Decode
         return Err(format!("entry 0x{entry:x} outside code range 0x{:x}..0x{:x}", pe.code_lo, pe.code_hi));
     }
 
-    // Use `.pdata` range if available; otherwise a bounded 64 KiB leaf window.
-    let (bound_lo, bound_hi) = if let Some((lo, hi)) = pe.pdata_range_for(entry) {
+    // Use the logical-function range (primary + chained fragments) if
+    // available; otherwise a bounded 64 KiB leaf window. Bounding to a
+    // single chained fragment split one logical function into separately
+    // dispatched pieces and AOT-missed on branches back into the middle
+    // of another fragment (0x1403c6bf7, device log 2026-12-13 22:31).
+    let (bound_lo, bound_hi) = if let Some((lo, hi)) = pe.logical_range_for(entry) {
         (lo, hi.min(pe.code_hi))
     } else {
         (entry, entry.saturating_add(65536).min(pe.code_hi))
     };
 
-    const MAX_INSNS: usize = 4096;
+    // Logical functions (primary + chained fragments) span up to ~29 KiB
+    // in ROTTR.exe; 4096 split them mid-function into tail dispatches to
+    // unharvested successors. Mega-functions still split at 16384.
+    const MAX_INSNS: usize = 16384;
     let mut instructions: BTreeMap<u64, Instruction> = BTreeMap::new();
     let mut block_starts: BTreeSet<u64> = BTreeSet::new();
     let mut queue: VecDeque<u64> = VecDeque::new();

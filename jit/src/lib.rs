@@ -57,6 +57,12 @@ impl JitEngine {
             return Some(hit);
         }
         if self.aot_locked.load(Ordering::Acquire) {
+            // HLE sentinel slots (runtime HLE_BASE 0xE5E30000, 0x10000 slots
+            // x 8 bytes) are import calls dispatch() handles; logging them
+            // as AOT misses is noise (miss#1 0xe5e31b00, log 2026-12-13 22:31).
+            if (0xE5E3_0000..0xE5E3_0000 + 0x8_0000).contains(&target) {
+                return None;
+            }
             let n = self.aot_miss_count.fetch_add(1, Ordering::Relaxed) + 1;
             if n <= 50 {
                 eprintln!("[aot] MISS unharvested target=0x{target:x} miss#{n} (AOT-only, no JIT fallback)");
@@ -80,7 +86,7 @@ impl JitEngine {
         targets.dedup();
         let total = targets.len();
         let cached = self.cache_loaded_count.load(Ordering::Relaxed);
-        eprintln!("[aot] precompile start targets={total} (pdata+leaf-vtable+direct-call harvest closure) cache_loaded={cached} (AOT-only, no JIT during gameplay)");
+        eprintln!("[aot] precompile start targets={total} (logical-function+leaf harvest closure) cache_loaded={cached} (AOT-only, no JIT during gameplay)");
         let next = AtomicUsize::new(0);
         let ok = AtomicUsize::new(0);
         let fail = AtomicUsize::new(0);
