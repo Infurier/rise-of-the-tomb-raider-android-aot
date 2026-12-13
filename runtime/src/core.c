@@ -524,6 +524,16 @@ void dispatch(CPU *c, uint64_t target)
     }
 #ifdef W64_LAZY_JIT
     extern int w64_jit_dispatch(CPU *c, uint64_t target);
+    extern int w64_jit_has_target(uint64_t target);
+    extern int w64_jit_aot_locked(void);
+    if (tm && w64_jit_aot_locked() && !w64_jit_has_target(target)) {
+        /* AOT miss: re-entering w64_jit_dispatch would recurse
+         * dispatch->jit->dispatch until host stack overflow (device log
+         * 2026-12-13 22:22). Fail loudly with the exact target instead;
+         * the fix is harvest coverage, never silent JIT fallback. */
+        w64_fatal(c, "AOT miss: unharvested guest target %#llx (no JIT fallback)",
+                  (unsigned long long)target);
+    }
     if (tm && w64_jit_dispatch(c, target)) return;
 #endif
     if (target == 0) w64_fatal(c, "call to NULL");

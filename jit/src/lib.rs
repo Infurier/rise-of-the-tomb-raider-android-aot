@@ -80,7 +80,7 @@ impl JitEngine {
         targets.dedup();
         let total = targets.len();
         let cached = self.cache_loaded_count.load(Ordering::Relaxed);
-        eprintln!("[aot] precompile start targets={total} (pdata+leaf-vtable harvest) cache_loaded={cached} (AOT-only, no JIT during gameplay)");
+        eprintln!("[aot] precompile start targets={total} (pdata+leaf-vtable+direct-call harvest closure) cache_loaded={cached} (AOT-only, no JIT during gameplay)");
         let next = AtomicUsize::new(0);
         let ok = AtomicUsize::new(0);
         let fail = AtomicUsize::new(0);
@@ -339,6 +339,27 @@ pub unsafe extern "C" fn w64_jit_call_raw(c: *mut SeCpu, mut target: u64) -> i32
         rc = memory::invoke_jit(c, target, f2, eh2);
     }
     rc
+}
+
+/// True if `target` already has compiled AOT code. Lets dispatch() tell a
+/// genuine AOT miss apart from a compilable target: re-entering
+/// w64_jit_dispatch on a locked miss recursed dispatch->jit->dispatch
+/// until the host stack overflowed (device log 2026-12-13 22:22: 50
+/// MISS lines, then signal 11 in linker64).
+#[no_mangle]
+pub extern "C" fn w64_jit_has_target(target: u64) -> i32 {
+    match ENGINE.get() {
+        Some(eng) => eng.nt_table.get_tagged(target).is_some() as i32,
+        None => 0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn w64_jit_aot_locked() -> i32 {
+    match ENGINE.get() {
+        Some(eng) => eng.aot_locked.load(Ordering::Acquire) as i32,
+        None => 0,
+    }
 }
 
 #[no_mangle]

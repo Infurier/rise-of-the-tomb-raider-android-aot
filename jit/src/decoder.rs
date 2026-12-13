@@ -17,6 +17,10 @@ pub struct MappedPe {
     pub ro_ranges: Vec<(u64, u64)>,
     pub code_lo: u64,
     pub code_hi: u64,
+    /// AddressOfEntryPoint (absolute VA), 0 if absent. Harvested explicitly:
+    /// the entry stub may sit just past a `.pdata` range (ROTTR entry
+    /// 0x140cc7170 follows the 0x140cc7004..0x140cc7170 CRT function).
+    pub entry_va: u64,
 }
 unsafe impl Send for MappedPe {}
 unsafe impl Sync for MappedPe {}
@@ -29,6 +33,7 @@ impl MappedPe {
         let mut ro_ranges = Vec::new();
         let mut code_lo = base.saturating_add(0x1000);
         let mut code_hi = base.saturating_add(size as u64);
+        let mut entry_va = 0u64;
 
         let slice = core::slice::from_raw_parts(bytes, size);
         if size >= 0x40 && &slice[0..2] == b"MZ" {
@@ -39,6 +44,10 @@ impl MappedPe {
                 let opt = e_lfanew + 24;
                 let magic = u16::from_le_bytes(slice[opt..opt + 2].try_into().unwrap());
                 if magic == 0x20b && opt + 112 + 32 <= size {
+                    let entry_rva = u32::from_le_bytes(slice[opt + 16..opt + 20].try_into().unwrap()) as u64;
+                    if entry_rva > 0 {
+                        entry_va = base + entry_rva;
+                    }
                     // DataDirectory[3] = Exception Directory (.pdata)
                     let dd_off = opt + 112 + 3 * 8;
                     let exc_rva = u32::from_le_bytes(slice[dd_off..dd_off + 4].try_into().unwrap()) as usize;
@@ -109,6 +118,7 @@ impl MappedPe {
             ro_ranges,
             code_lo,
             code_hi,
+            entry_va,
         }
     }
 
@@ -136,14 +146,78 @@ impl MappedPe {
         }
     }
 
-    /// AOT harvest: .pdata starts PLUS leaf functions referenced by aligned
-    /// code pointers (vtables etc.) in non-writable sections. Leaf helpers
-    /// (e.g. `mov al,1; ret`) have no unwind entry, so .pdata-only harvest
-    /// missed them and AOT-only mode trapped on first virtual call
-    /// (device log 2026-12-13: target 0x140b39b40, 50 misses, then crash).
+    /// True if `v` plausibly starts a leaf function: in code, not int3
+    /// padding, first instruction decodes.
+    fn valid_leaf_entry(&self, v: u64) -> bool {
+        if !self.contains_code(v) {
+            return false;
+        }
+        match self.slice_from(v, 15) {
+            Some(cb) if !cb.is_empty() && cb[0] != 0xcc => {
+                let mut dec = Decoder::with_ip(64, cb, v, DecoderOptions::NONE);
+                let ins = dec.decode();
+                !ins.is_invalid() && ins.len() > 0
+            }
+            _ => false,
+        }
+    }
+
+    /// Scan one decoded entry for outgoing targets that have no `.pdata`
+    /// entry of their own: direct near call/jmp/cond-branch targets and
+    /// RIP-relative `lea` code addresses (function pointers taken by
+    /// address, e.g. callbacks). Internal branch targets inside a
+    /// `.pdata` range are already covered by that function's CFG.
+    fn scan_entry_targets(&self, entry: u64, out: &mut BTreeSet<u64>) {
+        let Ok(decoded) = decode_function(self, entry, 0) else {
+            return;
+        };
+        for ins in decoded.instructions.values() {
+            match ins.flow_control() {
+                FlowControl::Call
+                | FlowControl::UnconditionalBranch
+                | FlowControl::ConditionalBranch => {
+                    if ins.op_count() == 1
+                        && matches!(
+                            ins.op0_kind(),
+                            OpKind::NearBranch64 | OpKind::NearBranch32 | OpKind::NearBranch16
+                        )
+                    {
+                        let t = ins.near_branch_target();
+                        if self.pdata_range_for(t).is_none() && self.valid_leaf_entry(t) {
+                            out.insert(t);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if ins.mnemonic() == iced_x86::Mnemonic::Lea && ins.is_ip_rel_memory_operand() {
+                let t = ins.ip_rel_memory_address();
+                if self.pdata_range_for(t).is_none() && self.valid_leaf_entry(t) {
+                    out.insert(t);
+                }
+            }
+        }
+    }
+
+    /// AOT harvest closure. Leaf helpers have no unwind entry, so
+    /// `.pdata`-only harvest misses them and AOT-only mode traps:
+    /// - vtable-referenced leaf `mov al,1; ret` 0x140b39b40
+    ///   (device log 2026-12-13 22:13, 50 misses, then crash);
+    /// - direct-call-only leaf 0x140cc7748 (`xor eax,eax; cmp [global],eax;
+    ///   setne al; ret`, 3 direct callers, zero pointer refs;
+    ///   device log 2026-12-13 22:22, 50 misses, then crash).
+    /// Harvest therefore = `.pdata` starts + entry point + aligned code
+    /// pointers in non-writable sections (vtables) + closure over direct
+    /// call/jmp/cond and RIP-relative `lea` targets found by decoding
+    /// every harvested entry, iterated until no new leaf appears (leaves
+    /// call leaves). Indirect targets with no static reference (jump
+    /// tables, EH funclets) are not covered yet and trap/log as misses.
     pub fn harvest_targets(&self) -> Vec<u64> {
         let mut set: BTreeSet<u64> = self.pdata.iter().map(|&(lo, _)| lo)
             .filter(|&lo| self.contains_code(lo)).collect();
+        if self.valid_leaf_entry(self.entry_va) {
+            set.insert(self.entry_va);
+        }
         for &(lo, hi) in &self.ro_ranges {
             if lo >= self.code_lo && lo < self.code_hi { continue; } // skip .text itself
             let mut va = lo;
@@ -151,24 +225,48 @@ impl MappedPe {
                 if let Some(b) = self.slice_from(va, 8) {
                     if b.len() == 8 {
                         let v = u64::from_le_bytes(b.try_into().unwrap());
-                        if self.contains_code(v) && self.pdata_range_for(v).is_none()
-                            && !set.contains(&v) {
-                            // Filter data-that-looks-like-a-pointer: first byte
-                            // must decode as a real instruction, not int3/table.
-                            if let Some(cb) = self.slice_from(v, 15) {
-                                if !cb.is_empty() && cb[0] != 0xcc {
-                                    let mut dec = Decoder::with_ip(64, cb, v, DecoderOptions::NONE);
-                                    let ins = dec.decode();
-                                    if !ins.is_invalid() && ins.len() > 0 {
-                                        set.insert(v);
-                                    }
-                                }
-                            }
+                        if self.pdata_range_for(v).is_none()
+                            && !set.contains(&v)
+                            && self.valid_leaf_entry(v)
+                        {
+                            set.insert(v);
                         }
                     }
                 }
                 va += 8;
             }
+        }
+        // Closure rounds: decode the frontier in parallel, add new leaves,
+        // repeat with only the new leaves as frontier.
+        let mut frontier: Vec<u64> = set.iter().copied().collect();
+        loop {
+            let jobs = std::thread::available_parallelism()
+                .map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+            let chunk = frontier.len().div_ceil(jobs).max(1);
+            let found: Vec<BTreeSet<u64>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = frontier.chunks(chunk).map(|part| {
+                    scope.spawn(move || {
+                        let mut out = BTreeSet::new();
+                        for &entry in part {
+                            self.scan_entry_targets(entry, &mut out);
+                        }
+                        out
+                    })
+                }).collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            });
+            let mut new_frontier: Vec<u64> = Vec::new();
+            for part in found {
+                for t in part {
+                    if set.insert(t) {
+                        new_frontier.push(t);
+                    }
+                }
+            }
+            if new_frontier.is_empty() {
+                break;
+            }
+            frontier = new_frontier;
         }
         set.into_iter().collect()
     }
