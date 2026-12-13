@@ -503,7 +503,9 @@ void dispatch(CPU *c, uint64_t target)
          * crashpad init reached, then silence before SteamAPI_Init/DXGI --
          * main thread waits somewhere that does not log (not an INFINITE
          * WaitForSingleObject: only 8 logged). Until first Present, log the
-         * first 3 calls of every import with caller+tid, then every 1000th,
+         * first 3 calls of every import with caller+tid, then at powers
+         * of ten only (every-1000th flooded the 23:42 log: strlen x151k,
+         * QueryPerformanceCounter x90k, drowning the actual blocker),
          * so the last [boot-imp] lines + watchdog slot name the exact wait.
          * Stops permanently at first Present (no gameplay cost/heat). */
         if (!hp_present_count || hp_present_count() == 0) {
@@ -514,7 +516,8 @@ void dispatch(CPU *c, uint64_t target)
                 if (!__atomic_compare_exchange_n(&boot_calls, &exp, p, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) free(p);
             }
             unsigned n = __atomic_add_fetch(&boot_calls[i], 1, __ATOMIC_RELAXED);
-            if (n <= 3 || n % 1000 == 0)
+            if (n <= 3 || n == 1000 || n == 10000 || n == 100000 ||
+                n == 1000000 || n == 10000000)
                 w64_log_error("[boot-imp] %s!%s #%u tid %#llx from %#llx",
                               s->dll ? s->dll : "?", s->name ? s->name : "?", n,
                               (unsigned long long)(t_reg ? t_reg->tid : 0),

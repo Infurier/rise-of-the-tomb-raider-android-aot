@@ -86,7 +86,7 @@ impl JitEngine {
         targets.dedup();
         let total = targets.len();
         let cached = self.cache_loaded_count.load(Ordering::Relaxed);
-        eprintln!("[aot] precompile start targets={total} (logical-function+leaf+jump-table+EH harvest closure) cache_loaded={cached} (AOT-only, no JIT during gameplay)");
+        eprintln!("[aot] precompile start targets={total} (logical-function+leaf+jump-table+EH+data-ptr harvest closure) cache_loaded={cached} (AOT-only, no JIT during gameplay)");
         let next = AtomicUsize::new(0);
         let ok = AtomicUsize::new(0);
         let fail = AtomicUsize::new(0);

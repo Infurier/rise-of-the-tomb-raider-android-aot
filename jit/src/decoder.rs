@@ -30,6 +30,13 @@ pub struct MappedPe {
     pub eh_targets: Vec<u64>,
     /// Sorted non-writable PE section `[lo, hi)` ranges (`.text`, `.rdata`, `.pdata`) — immutable at runtime.
     pub ro_ranges: Vec<(u64, u64)>,
+    /// Sorted writable non-executable PE section `[lo, hi)` ranges
+    /// (`.data`, `.tls`). Harvest pointer-scan only: some vtables live in
+    /// `.data` (ROTTR thunk 0x140bcc080 is referenced solely from `.data`
+    /// RVA 0x10c17b8; device log 2026-12-13 23:42, after swapchain +
+    /// frame pacer, virtual call [rsi+0x60]). Never used for TSO/codegen
+    /// immutability — that stays `ro_ranges`.
+    pub rw_ranges: Vec<(u64, u64)>,
     pub code_lo: u64,
     pub code_hi: u64,
     /// AddressOfEntryPoint (absolute VA), 0 if absent. Harvested explicitly:
@@ -201,6 +208,7 @@ impl MappedPe {
         let mut unwind_rvas: Vec<u32> = Vec::new();
         let mut eh_funcs = HashSet::new();
         let mut ro_ranges = Vec::new();
+        let mut rw_ranges = Vec::new();
         let mut code_lo = base.saturating_add(0x1000);
         let mut code_hi = base.saturating_add(size as u64);
         let mut entry_va = 0u64;
@@ -279,15 +287,20 @@ impl MappedPe {
                         }
                         // IMAGE_SCN_MEM_WRITE = 0x8000_0000: non-writable sections (.text/.rdata/.pdata)
                         // never change concurrently during execution and need no ARM64 TSO barriers.
-                        if (chars & 0x8000_0000) == 0 && span > 0 {
+                        if span > 0 {
                             let lo = base + rva;
                             let hi = (base + rva + span).min(base + size as u64);
                             if lo < hi {
-                                ro_ranges.push((lo, hi));
+                                if (chars & 0x8000_0000) == 0 {
+                                    ro_ranges.push((lo, hi));
+                                } else if (chars & 0x2000_0000) == 0 {
+                                    rw_ranges.push((lo, hi));
+                                }
                             }
                         }
                     }
                     ro_ranges.sort_unstable_by_key(|&(lo, _)| lo);
+                    rw_ranges.sort_unstable_by_key(|&(lo, _)| lo);
                     if min_x < max_x {
                         code_lo = min_x;
                         code_hi = max_x;
@@ -324,6 +337,7 @@ impl MappedPe {
             eh_funcs,
             eh_targets,
             ro_ranges,
+            rw_ranges,
             code_lo,
             code_hi,
             entry_va,
@@ -587,7 +601,11 @@ impl MappedPe {
     /// Harvest therefore = logical-function starts (primary `.pdata`
     /// ranges; chained fragments compile as part of their logical
     /// function) + entry point + aligned code pointers in non-writable
-    /// sections (vtables) that are not logical starts + closure over
+    /// AND writable sections (vtables; some live in `.data`, e.g. thunk
+    /// 0x140bcc080 `xor edx,edx; jmp` referenced only from `.data`
+    /// 0x10c17b8, device log 2026-12-13 23:42 after swapchain creation —
+    /// exe check: 413 non-start code-pointer targets in `.data`) that
+    /// are not logical starts + closure over
     /// direct call/jmp/cond and RIP-relative `lea` targets found by
     /// decoding every harvested entry, iterated until no new leaf
     /// appears (leaves call leaves). Switch jump-table case labels and
@@ -605,7 +623,7 @@ impl MappedPe {
                 set.insert(t);
             }
         }
-        for &(lo, hi) in &self.ro_ranges {
+        for &(lo, hi) in self.ro_ranges.iter().chain(self.rw_ranges.iter()) {
             if lo >= self.code_lo && lo < self.code_hi { continue; } // skip .text itself
             let mut va = lo;
             while va + 8 <= hi {
