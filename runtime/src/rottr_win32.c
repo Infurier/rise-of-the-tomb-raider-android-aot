@@ -172,7 +172,7 @@ static void SetPriorityClass_(CPU *c)
 }
 static void CreateProcessA_(CPU *c)       /* refused, like CreateProcessW (k32_misc.c) */
 {
-    w64_log("[proc] CreateProcessA %s %s (refused)",
+    w64_log_error("[proc] CreateProcessA %s %s (refused)",
             A(0) ? AS(0) : "", A(1) ? AS(1) : "");
     if (w64_arg(c, 9)) memset(AP(9), 0, 24);   /* PROCESS_INFORMATION */
     w64_set_last_error(ERROR_FILE_NOT_FOUND);

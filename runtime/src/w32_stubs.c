@@ -30,7 +30,7 @@ static void quiet0(CPU *c)
  * MB_YESNO box, or 0, sends callers down their cancel/error path. */
 static void MessageBoxA_(CPU *c)
 {
-    w64_log("[msgbox] %s: %s", A(2) ? AS(2) : "", A(1) ? AS(1) : "");
+    w64_log_error("[msgbox] %s: %s", A(2) ? AS(2) : "", A(1) ? AS(1) : "");
     switch (AU(3) & 0xF) {
     case 0x4: case 0x3: RET(6);    /* MB_YESNO / MB_YESNOCANCEL -> IDYES */
     case 0x5: RET(4);              /* MB_RETRYCANCEL -> IDRETRY */

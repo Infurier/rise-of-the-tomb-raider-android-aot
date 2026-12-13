@@ -28,9 +28,9 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 
 /**
- * Runs Rise of the Tomb Raider via Clean-Room Cranelift Lazy JIT:
+ * Runs Rise of the Tomb Raider via clean-room Cranelift AOT precompile (no JIT during gameplay):
  * SDL3 hosts the Vulkan surface, input and audio; libmain.so hosts the Win64 runtime,
- * Cranelift ARM64 JIT, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK Native.
+ * Cranelift ARM64 AOT code cache, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK Native.
  */
 public class RottrActivity extends SDLActivity {
     /** Split perf switch: intent extra wins, else saved pref (inheriting legacy master). */
@@ -80,6 +80,7 @@ public class RottrActivity extends SDLActivity {
     }
     private LinearLayout bootOverlay;
     private TextView bootTitleView, bootSubView;
+    private final long bootStartMs = System.currentTimeMillis();
     private final Handler bootHandler = new Handler(Looper.getMainLooper());
     private final Runnable bootPoll = new Runnable() {
         @Override public void run() {
@@ -92,8 +93,11 @@ public class RottrActivity extends SDLActivity {
                     return;
                 }
                 long comp = st[0], cached = st[1];
+                long waitedS = (System.currentTimeMillis() - bootStartMs) / 1000;
                 if (comp > 0) {
                     bootSubView.setText(getString(R.string.boot_jit_compiling, comp, cached));
+                } else if (cached > 0 && waitedS > 90) {
+                    bootSubView.setText(getString(R.string.boot_stuck_hint, cached, waitedS));
                 } else if (cached > 0) {
                     bootSubView.setText(getString(R.string.boot_jit_cached, cached));
                 }
@@ -182,7 +186,7 @@ public class RottrActivity extends SDLActivity {
             mLayout.addView(padView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-            /* Non-blocking first-boot JIT compilation indicator; hides automatically on first Vulkan Present */
+            /* Non-blocking first-boot AOT precompile indicator; hides automatically on first Vulkan Present */
             bootOverlay = new LinearLayout(this);
             bootOverlay.setOrientation(LinearLayout.HORIZONTAL);
             bootOverlay.setGravity(Gravity.CENTER_VERTICAL);

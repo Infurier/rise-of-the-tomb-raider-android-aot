@@ -775,7 +775,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     mkdir(w64_userdir, 0777);
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
-    setenv("DXVK_LOG_LEVEL", "none", 0); /* errors-only release: no DXVK log file churn */
+    /* Boot stage (no first Present yet): DXVK info log on, so a stuck
+     * Vulkan/device init is visible in the exported log instead of silence.
+     * Revisit errors-only once menu/gameplay are device-verified. */
+    setenv("DXVK_LOG_LEVEL", "info", 0);
     /* Explicit 1/0 per switch: DXVK async defaults ON on Android, so off must say 0.
      * overwrite=0 keeps a debug-property override (env_from_property) winning. */
     setenv("DXVK_ASYNC", perf_on("W64_PERF_ASYNC") ? "1" : "0", 0);
@@ -809,10 +812,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     fprintf(stderr, "===== launch =====\n[ROTTRZeroFG] SDL_main start ROTTR_ZEROFG=%s\n",
             getenv("ROTTR_ZEROFG") ? getenv("ROTTR_ZEROFG") : "<unset>");
     fflush(stderr);
-    /* Release logging is errors-only (v1.0.2): DXVK info/warn was forced
-     * on while ZeroFG was being debugged (2026-12-13) and is now off;
-     * HP_DXVK_LOG defaults to error level, DXVK_LOG_LEVEL=none above,
-     * runtime w64_log drops verbose unless W64_LOG=1. ZeroFG ready /
+    /* Boot logging: runtime w64_log is verbose until first Present then
+     * errors-only (core.c), DXVK_LOG_LEVEL=info above, boot watchdog dumps
+     * guest threads every 15 s until first Present. ZeroFG ready /
      * generated summary lines stay on the error channel. */
     {
         static uint8_t altstack[1 << 16];
@@ -912,7 +914,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
     w64_log("[diag] GPU: %s", rottrGetDetectedGpu());
     w64_log("[diag] %s", rottrGetVulkanDriverSummary());
-    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | JIT: rottrjit-v5", g_sw, g_sh, preset, fps_cap);
+    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | AOT cache: rottrjit-v5", g_sw, g_sh, preset, fps_cap);
     w64_log("[diag] Game: %s | User: %s | Saves: %s", w64_gamedir, w64_userdir,
             getenv("W64_SAVEDIR") ? getenv("W64_SAVEDIR") : "(default)");
     {
@@ -920,7 +922,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         snprintf(diagp, sizeof diagp, "%s/last_diag.txt", w64_userdir);
         FILE *df = fopen(diagp, "w");
         if (df) {
-            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | JIT: rottrjit-v5\n",
+            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | AOT cache: rottrjit-v5\n",
                     rottrGetDetectedGpu(), rottrGetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap);
             fclose(df);
         }

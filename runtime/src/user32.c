@@ -770,7 +770,7 @@ static void MessageBoxW_(CPU *c)
     char *msg = A(1) ? w16_to_utf8(AW(1), -1) : strdup("");
     char *cap = A(2) ? w16_to_utf8(AW(2), -1) : strdup("");
     int ans = msgbox_answer(AU(3));
-    w64_log("[user32] MessageBoxW(%s): %s [type=0x%x answer=%d from %#llx]", cap, msg, AU(3), ans, (unsigned long long)rd64(c->rsp));
+    w64_log_error("[user32] MessageBoxW(%s): %s [type=0x%x answer=%d from %#llx]", cap, msg, AU(3), ans, (unsigned long long)rd64(c->rsp));
     free(msg); free(cap);
     RET(ans);
 }
@@ -782,7 +782,7 @@ static void message_box_indirect(CPU *c, int wide)
     if (!p) RET(1);
     char *msg = rd64(p + 24) ? (wide ? w16_to_utf8((const uint16_t *)(uintptr_t)rd64(p + 24), -1)
                                      : strdup((const char *)(uintptr_t)rd64(p + 24))) : strdup("");
-    w64_log("[user32] MessageBoxIndirect%s: %s [type=0x%x from %#llx]", wide ? "W" : "A", msg, rd32(p + 40), (unsigned long long)rd64(c->rsp));
+    w64_log_error("[user32] MessageBoxIndirect%s: %s [type=0x%x from %#llx]", wide ? "W" : "A", msg, rd32(p + 40), (unsigned long long)rd64(c->rsp));
     free(msg);
     RET(msgbox_answer(rd32(p + 40)));
 }

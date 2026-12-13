@@ -22,22 +22,39 @@ int w64_trace;
 extern uint64_t es3_eh_image_base;
 
 /* ------------------------------------------------------------------ logging */
-/* Release builds are errors-only: the verbose runtime logger (341 call
- * sites, several per frame) cost FPS and heat on device. w64_log() drops
- * everything except error-looking lines unless W64_LOG=1 opts back into
- * full diagnosis (e.g. via debug.rottrrecomp.env=W64_LOG=1). The check
- * runs on the format literal before any formatting/mutex/file work, so
- * suppressed calls are near-free. w64_log_error() always emits. */
+/* Release builds are errors-only once the game is presenting: the verbose
+ * runtime logger (341 call sites, several per frame) cost FPS and heat on
+ * device. But ROTTR has not reached first Present yet, and errors-only
+ * made the 2026-12-13 23:01 stuck boot undiagnosable: precompile done,
+ * one crashpad error line, then silence while the guest waited somewhere
+ * (CPU 5%, GPU 4%). So: verbose until first Present (boot phase, capped
+ * at 10 min), errors-only after; W64_LOG=1 forces verbose always,
+ * W64_LOG=0 forces errors-only always. The check runs on the format
+ * literal before any formatting/mutex/file work, so suppressed calls are
+ * near-free. w64_log_error() always emits. */
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static FILE *g_logf;
-static int g_log_verbose = -1;
+static int g_log_verbose = -1; /* -1 unset, 0 errors-only, 1 verbose, 2 boot-phase */
 static int g_log_force; /* set by fatal/crash paths so backtraces survive */
+__attribute__((weak)) unsigned long hp_present_count(void);
+static int64_t g_boot_log_start_ns;
 
 static int log_verbose(void)
 {
     if (g_log_verbose < 0) {
         const char *e = getenv("W64_LOG");
-        g_log_verbose = e && *e && strcmp(e, "0") != 0;
+        g_log_verbose = e && *e ? (strcmp(e, "0") != 0) : 2;
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        g_boot_log_start_ns = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+    }
+    if (g_log_verbose == 2) {
+        if (hp_present_count && hp_present_count() > 0) { g_log_verbose = 0; return 0; }
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t now = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+        if (now - g_boot_log_start_ns > 600ll * 1000000000ll) { g_log_verbose = 0; return 0; }
+        return 1;
     }
     return g_log_verbose;
 }
@@ -338,7 +355,7 @@ static void unimpl_import(CPU *c)
     if (hard < 0) hard = getenv("W64_HARD_IMPORTS") != NULL;
     if (hard) w64_fatal(c, "unimplemented import %s!%s", s->dll ? s->dll : "?", s->name ? s->name : "?");
     static uint8_t seen[W64_SENT_SLOTS];
-    if (!seen[t_cur_slot]) { seen[t_cur_slot] = 1; w64_log("[missing] %s!%s", s->dll ? s->dll : "?", s->name ? s->name : "?"); }
+    if (!seen[t_cur_slot]) { seen[t_cur_slot] = 1; w64_log_error("[missing] unimplemented import %s!%s -> 0", s->dll ? s->dll : "?", s->name ? s->name : "?"); }
     c->rax = 0;
     c->rip = pop64(c);
 }
@@ -773,9 +790,12 @@ static void *watchdog(void *arg)
     int secs = (int)(intptr_t)arg;
     for (;;) {
         sleep((unsigned)secs);
+        /* Boot watchdog only: once frames present, the game is in its loop
+         * and periodic dumps would just cost FPS/heat. */
+        if (hp_present_count && hp_present_count() > 0) return NULL;
         { void w64_live_dump(void); if (getenv("W64_ALLOCLOG")) w64_live_dump(); }
         pthread_mutex_lock(&g_slot_mu);
-        w64_log("[watch] ---- %d threads ----", g_live_threads);
+        w64_log_error("[watch] ---- %d threads, 0 presents yet (stuck boot?) ----", g_live_threads);
         for (int i = 0; i < g_nthreads; i++) {
             treg_t *t = &g_threads[i];
             CPU *c = t->c;
@@ -791,7 +811,7 @@ static void *watchdog(void *arg)
                 }
             }
             buf[o] = 0;
-            w64_log("[watch] tid %#llx rip %#llx in %s |%s", (unsigned long long)t->tid, (unsigned long long)c->rip,
+            w64_log_error("[watch] tid %#llx rip %#llx in %s |%s", (unsigned long long)t->tid, (unsigned long long)c->rip,
                     t->slot >= 0 ? (g_slots[t->slot].name ? g_slots[t->slot].name : "?") : "-", buf);
         }
         pthread_mutex_unlock(&g_slot_mu);
@@ -874,7 +894,9 @@ static void *profiler(void *arg)
 int w64_run_entry(void)
 {
     if (getenv("W64_PROF")) { pthread_t th; pthread_create(&th, NULL, profiler, NULL); }
-    if (getenv("W64_WATCH")) { pthread_t th; pthread_create(&th, NULL, watchdog, (void *)(intptr_t)atoi(getenv("W64_WATCH"))); }
+    { const char *w = getenv("W64_WATCH");
+      int secs = w ? atoi(w) : 15; /* default: boot watchdog, exits at first Present */
+      if (secs > 0) { pthread_t th; pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs); } }
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);
     if (w64_module_attach(&g_mods[0])) w64_fatal(c, "module initialisation failed");

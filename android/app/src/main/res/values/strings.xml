@@ -118,8 +118,9 @@
     <string name="enter_yes">⏎ ENTER / YES</string>
     <string name="boot_jit_title">Starting Rise of the Tomb Raider…</string>
     <string name="boot_jit_init">Loading game &amp; AOT cache (first launch takes 1–3 min)…</string>
-    <string name="boot_jit_cached">Loaded %1$d cached functions — initializing Vulkan…</string>
-    <string name="boot_jit_compiling">Compiling JIT: %1$d new (%2$d cached) — please wait…</string>
+    <string name="boot_jit_cached">Loaded %1$d cached functions — AOT ready, starting game…</string>
+    <string name="boot_jit_compiling">AOT precompile: %1$d new (%2$d cached) — please wait…</string>
+    <string name="boot_stuck_hint">AOT ready (%1$d functions) — still starting after %2$ds, no frame yet. Export log and send it.</string>
     <string name="settings_header">⚙  Game Settings</string>
     <string name="cat_choose_game">📁  Choose Game</string>
     <string name="cat_graphics">🖥  Manage Graphics</string>

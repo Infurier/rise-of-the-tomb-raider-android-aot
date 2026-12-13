@@ -664,6 +664,70 @@ static void endthread_(CPU *c)
     call_kernel32(c, "ExitThread", 0, 0, 0, 0, 0, 0);   /* does not return */
     pthread_exit(NULL);
 }
+static void endthreadex_(CPU *c)  /* _endthreadex(code): was unimplemented -> returned 0, thread kept running */
+{
+    call_kernel32(c, "ExitThread", AU(0), 0, 0, 0, 0, 0);   /* does not return */
+    pthread_exit(NULL);
+}
+static void strtok_s_(CPU *c)     /* strtok_s(str, delim, &ctx) */
+{
+    char *s = AP(0);
+    const char *delim = AS(1);
+    uint64_t ctx = A(2);
+    if (!delim || !ctx) RET(0);
+    if (!s) s = (char *)(uintptr_t)rd64(ctx);
+    if (!s) RET(0);
+    while (*s && strchr(delim, *s)) s++;
+    if (!*s) { wr64(ctx, (uint64_t)(uintptr_t)s); RET(0); }
+    char *tok = s;
+    while (*s && !strchr(delim, *s)) s++;
+    if (*s) *s++ = 0;
+    wr64(ctx, (uint64_t)(uintptr_t)s);
+    RET((uint64_t)(uintptr_t)tok);
+}
+static void clock_(CPU *c)        /* MSVC CLOCKS_PER_SEC = 1000 */
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    RET((uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000));
+}
+static void atoi64_(CPU *c) { RET(AS(0) ? (uint64_t)strtoll(AS(0), NULL, 10) : 0); }
+static void i64toa_(CPU *c)       /* _i64toa(val, buf, radix) -> buf */
+{
+    int64_t v = (int64_t)A(0);
+    char *buf = AP(1);
+    int radix = AI(2);
+    if (!buf) RET(0);
+    if (radix < 2 || radix > 36) radix = 10;
+    char tmp[66]; int n = 0, neg = 0;
+    uint64_t u;
+    if (v < 0 && radix == 10) { neg = 1; u = (uint64_t)(-(v + 1)) + 1; }
+    else u = (uint64_t)v;
+    do { int d = (int)(u % (uint64_t)radix); tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); u /= (uint64_t)radix; } while (u);
+    char *o = buf;
+    if (neg) *o++ = '-';
+    while (n) *o++ = tmp[--n];
+    *o = 0;
+    RET(A(1));
+}
+static void fullpath_(CPU *c)     /* _fullpath(buf, path, maxlen) -> buf or NULL */
+{
+    char *buf = AP(0);
+    const char *path = AS(1);
+    size_t maxlen = (size_t)A(2);
+    if (!path) RET(0);
+    char tmp[1024];
+    if (path[0] == '/' || path[1] == ':') snprintf(tmp, sizeof tmp, "%s", path);
+    else {
+        char cwd[768];
+        if (!getcwd(cwd, sizeof cwd)) snprintf(cwd, sizeof cwd, "%s", w64_gamedir);
+        snprintf(tmp, sizeof tmp, "%s/%s", cwd, path);
+    }
+    if (!buf) RET((uint64_t)(uintptr_t)strdup(tmp));
+    if (strlen(tmp) + 1 > maxlen) RET(0);
+    strcpy(buf, tmp);
+    RET(A(0));
+}
 static void control87_(CPU *c)
 {
     static unsigned state = 0x8001F;    /* exceptions masked, round-nearest, 64-bit precision */
@@ -778,6 +842,15 @@ static void ftime64_(CPU *c)    /* struct __timeb64 { __time64_t time; unsigned 
     memcpy(b + 10, &tz, 2); memcpy(b + 12, &dst, 2);
     RETV();
 }
+static void ftime64_s_(CPU *c)    /* _ftime64_s: same fill, errno_t return */
+{
+    if (!A(0)) RET(22); /* EINVAL */
+    uint64_t rsp = c->rsp;
+    c->rsp = rsp - 16; wr64(c->rsp, 0);
+    ftime64_(c);                  /* RETV pops the dummy return address */
+    c->rsp = rsp;
+    RET(0);
+}
 /* MSVC struct lconv layout (differs from glibc's): narrow fields, their
  * UTF-16 twins, then the char fields. Filled once from host localeconv(). */
 typedef struct {
@@ -848,6 +921,7 @@ static const w64_export_t rottr_crt_exports[] = {
     R("api-ms-win-crt-string-l1-1-0.dll", "strcpy", strcpy_),
     R("api-ms-win-crt-string-l1-1-0.dll", "isupper", isupper_),
     R("api-ms-win-crt-string-l1-1-0.dll", "strtok", strtok_),
+    R("api-ms-win-crt-string-l1-1-0.dll", "strtok_s", strtok_s_),
     R("api-ms-win-crt-string-l1-1-0.dll", "_wcsdup", wcsdup_),
     R("api-ms-win-crt-string-l1-1-0.dll", "wcscat", wcscat_),
     R("api-ms-win-crt-string-l1-1-0.dll", "wcscmp", wcscmp_),
@@ -865,6 +939,8 @@ static const w64_export_t rottr_crt_exports[] = {
     R("api-ms-win-crt-stdio-l1-1-0.dll", "__stdio_common_vfprintf_s", vfprintf_s_),
     R("api-ms-win-crt-stdio-l1-1-0.dll", "__stdio_common_vsprintf_p", vsprintf_p_),
     R("api-ms-win-crt-convert-l1-1-0.dll", "atol", atol_),
+    R("api-ms-win-crt-convert-l1-1-0.dll", "_atoi64", atoi64_),
+    R("api-ms-win-crt-convert-l1-1-0.dll", "_i64toa", i64toa_),
     R("api-ms-win-crt-convert-l1-1-0.dll", "_strtoui64", strtoui64_),
     R("api-ms-win-crt-convert-l1-1-0.dll", "mbstowcs", mbstowcs_),
     R("api-ms-win-crt-convert-l1-1-0.dll", "_itoa_s", itoa_s_),
@@ -876,6 +952,7 @@ static const w64_export_t rottr_crt_exports[] = {
     R("api-ms-win-crt-runtime-l1-1-0.dll", "set_terminate", set_terminate_),
     R("api-ms-win-crt-runtime-l1-1-0.dll", "_beginthread", beginthread_),
     R("api-ms-win-crt-runtime-l1-1-0.dll", "_endthread", endthread_),
+    R("api-ms-win-crt-runtime-l1-1-0.dll", "_endthreadex", endthreadex_),
     R("api-ms-win-crt-runtime-l1-1-0.dll", "_beginthreadex", beginthreadex_),
     R("api-ms-win-crt-runtime-l1-1-0.dll", "_control87", control87_),
     R("api-ms-win-crt-math-l1-1-0.dll", "_fdtest", fdtest_),
@@ -885,9 +962,12 @@ static const w64_export_t rottr_crt_exports[] = {
     R("api-ms-win-crt-multibyte-l1-1-0.dll", "_mbsnbcpy", mbsnbcpy_),
     R("api-ms-win-crt-multibyte-l1-1-0.dll", "_mbspbrk", mbspbrk_),
     R("api-ms-win-crt-filesystem-l1-1-0.dll", "_wremove", wremove_),
+    R("api-ms-win-crt-filesystem-l1-1-0.dll", "_fullpath", fullpath_),
     R("api-ms-win-crt-filesystem-l1-1-0.dll", "_wstat64", wstat64_),
     R("api-ms-win-crt-utility-l1-1-0.dll", "abs", abs_),
     R("api-ms-win-crt-time-l1-1-0.dll", "_ftime64", ftime64_),
+    R("api-ms-win-crt-time-l1-1-0.dll", "_ftime64_s", ftime64_s_),
+    R("api-ms-win-crt-time-l1-1-0.dll", "clock", clock_),
     R("api-ms-win-crt-locale-l1-1-0.dll", "localeconv", localeconv_),
     R("VCRUNTIME140.dll", "__vcrt_InitializeCriticalSectionEx", vcrt_init_cs_ex_),
     { 0 }

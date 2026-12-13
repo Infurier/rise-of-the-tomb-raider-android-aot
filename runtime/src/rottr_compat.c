@@ -1,8 +1,8 @@
 /*
  * rottr_compat.c - Rise of the Tomb Raider (Win64, DX11) compatibility exports.
  *
- * First-adaptation stubs generated from the ROTTR.exe import census
- * (38 MiB, 88,490 .pdata functions, 1,005 imports + 15 delay imports).
+ * Compatibility stubs from the ROTTR.exe import census
+ * (27.6 MB, 72,050 .pdata functions, 912 imports; docs/CENSUS.md).
  * Offline/failure semantics only: EOS, NVIDIA Highlights/Ansel, XeSS,
  * Tobii and Bink report unavailable so the game takes its offline /
  * no-movie paths. These are NOT implementations; Bink video decode
@@ -14,6 +14,8 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
+#include <unistd.h>
 
 extern void w64_reg_default(const char *key, const char *name, uint32_t type,
                             const void *data, uint32_t size);
@@ -889,6 +891,106 @@ static void d3d_reflect_(CPU *c) /* (data, size, iid, ppReflector) */
     RET(D3DC_S_OK);
 }
 
+
+/* ---- ROTTR-only imports that were unimplemented (55 vs exe census,
+ * 2026-12-13): unimplemented imports return 0, which fakes success for
+ * Tobii (0 = TOBII_ERROR_NO_ERROR), _endthreadex, waveOut, OpenVR...
+ * Honest unavailable semantics for each, so the game takes its
+ * no-device / offline paths instead of waiting on a phantom. ---- */
+static void mmsys_baddev_(CPU *c) { RET(2); }        /* MMSYSERR_BADDEVICEID */
+static void acm_notsup_(CPU *c) { RET(8); }           /* MMSYSERR_NOTSUPPORTED */
+static void tobii_unavail_(CPU *c) { RET(4); }        /* TOBII_ERROR_NOT_AVAILABLE */
+static void tobii_context_create_(CPU *c) { if (A(0)) wr64(A(0), 0); RET(4); }
+static void vr_init_(CPU *c)                          /* VR_InitInternal(&err, type) -> token 0 */
+{ if (A(0)) wr32(A(0), 108); RET(0); }                /* VRInitError_Init_HmdNotFound */
+static void vr_generic_(CPU *c)                       /* VR_GetGenericInterface(name, &err) */
+{ if (A(1)) wr32(A(1), 105); RET(0); }                /* VRInitError_Init_InterfaceNotFound */
+static void vr_err_desc_(CPU *c) { static const char *s = "Hmd Not Found"; RET((uintptr_t)s); }
+static void strcoll_(CPU *c) { RET((uint32_t)strcmp(AS(0) ? AS(0) : "", AS(1) ? AS(1) : "")); }
+static void strxfrm_(CPU *c)                          /* _Strxfrm(dst, src, size, locale) */
+{
+    const char *src = AS(1) ? AS(1) : "";
+    size_t n = strlen(src);
+    if (A(0) && A(2)) { size_t cap = (size_t)A(2) - 1; size_t m = n < cap ? n : cap; memcpy(AP(0), src, m); ((char *)AP(0))[m] = 0; }
+    RET(n);
+}
+static void char_lower_buff_a_(CPU *c)                /* CharLowerBuffA(buf, len) -> len */
+{
+    char *s = AP(0);
+    uint32_t n = AU(1);
+    if (!s) RET(0);
+    if (!n) n = (uint32_t)strlen(s);
+    for (uint32_t i = 0; i < n && s[i]; i++) s[i] = (char)tolower((unsigned char)s[i]);
+    RET(n);
+}
+static void clsid_from_string_(CPU *c)                /* CLSIDFromString(wstr, clsid*) -> HRESULT */
+{
+    if (!A(0) || !A(1)) RET(0x80070057u);
+    char *u = w16_to_utf8(AW(0), -1);
+    unsigned d1, d2, d3, b[8];
+    int ok = u && sscanf(u, "{%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x}",
+                         &d1, &d2, &d3, &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7]) == 11;
+    free(u);
+    if (!ok) RET(0x800401f3u);                        /* CO_E_CLASSSTRING */
+    uint8_t *o = AP(1);
+    memcpy(o, &d1, 4); uint16_t h;
+    h = (uint16_t)d2; memcpy(o + 4, &h, 2);
+    h = (uint16_t)d3; memcpy(o + 6, &h, 2);
+    for (int i = 0; i < 8; i++) o[8 + i] = (uint8_t)b[i];
+    RET(0);
+}
+static void search_path_w_(CPU *c)  /* SearchPathW(path, name, ext, buflen, buf, &filepart) */
+{
+    if (!A(1)) { w64_set_last_error(87); RET(0); }
+    char *name = w16_to_utf8(AW(1), -1);
+    char *ext = A(2) ? w16_to_utf8(AW(2), -1) : NULL;
+    char cand[1200], host[1200];
+    const char *dirs[3];
+    char *path = A(0) ? w16_to_utf8(AW(0), -1) : NULL;
+    dirs[0] = path; dirs[1] = w64_gamedir; dirs[2] = ".";
+    uint32_t ret = 0;
+    for (int i = 0; i < 3 && !ret; i++) {
+        if (!dirs[i] || !*dirs[i]) continue;
+        for (int e = 0; e < 2 && !ret; e++) {
+            if (e && (!ext || strchr(name, '.'))) continue;
+            snprintf(cand, sizeof cand, "%s\\%s%s", dirs[i], name, e ? ext : "");
+            w64_host_path(cand, host, sizeof host);
+            if (access(host, F_OK) != 0) continue;
+            int need = utf8_to_w16(cand, NULL, 0) - 1;   /* chars excl. NUL */
+            if (A(4) && AU(3) > (uint32_t)need) {
+                utf8_to_w16(cand, (uint16_t *)AP(4), (int)AU(3));
+                if (A(5)) {
+                    const char *slash = strrchr(cand, '\\');
+                    size_t pre = slash ? (size_t)(slash - cand) + 1 : 0;
+                    wr64(A(5), A(4) + pre * 2);
+                }
+            }
+            ret = (uint32_t)need;
+        }
+    }
+    if (!ret) w64_set_last_error(2);                  /* ERROR_FILE_NOT_FOUND */
+    free(name); free(ext); free(path);
+    RET(ret);
+}
+static void open_file_(CPU *c)      /* OpenFile(name, OFSTRUCT*, style) -> HFILE_ERROR */
+{
+    w64_log("[kernel32] OpenFile %s -> HFILE_ERROR (legacy API unsupported)", AS(0) ? AS(0) : "?");
+    if (A(1)) { uint8_t *o = AP(1); o[0] = 136; o[2] = 2; o[3] = 0; } /* cBytes, nErrCode */
+    w64_set_last_error(2);
+    RET((uint64_t)-1);
+}
+static void get_ip_forward_table_(CPU *c) /* (table, &size, order): no routes */
+{
+    if (!A(1)) RET(87);
+    if (A(0) && rd32(A(1)) >= 4) { wr32(A(0), 0); wr32(A(1), 4); RET(0); }
+    wr32(A(1), 4);
+    RET(122);                                         /* ERROR_INSUFFICIENT_BUFFER */
+}
+static void shreg_get_us_value_a_(CPU *c) { RET(2); } /* ERROR_FILE_NOT_FOUND */
+static void internet_open_url_a_(CPU *c) { w64_set_last_error(12007); RET(0); }
+static void cert_create_ctx_(CPU *c) { w64_set_last_error(87); RET(0); }
+static void wsacancel_blocking_(CPU *c) { RET(0); }   /* WS2_32 #103: no blocking call in flight */
+
 #define R(dll, fn, impl) { dll, fn, impl }
 static const w64_export_t rottr_compat_exports[] = {
     /* EOSSDK-Win64-Shipping.dll (107) */
@@ -1054,6 +1156,56 @@ static const w64_export_t rottr_compat_exports[] = {
     R("tobii_gameintegration_x64.dll", "GetApi", ret_null_),
     /* amd_ags_x64.dll: the one AGS entry engine compat does not register */
     R("amd_ags_x64.dll", "agsDriverExtensionsDX11_SetMaxAsyncCompileThreadCount", ret_one_),
+
+    /* ROTTR-only imports (55) that were unimplemented: honest unavailable */
+    R("KERNEL32.dll", "SearchPathW", search_path_w_),
+    R("KERNEL32.dll", "OpenFile", open_file_),
+    R("USER32.dll", "CharLowerBuffA", char_lower_buff_a_),
+    R("ole32.dll", "CLSIDFromString", clsid_from_string_),
+    R("WS2_32.dll", "#103", wsacancel_blocking_),
+    R("bink2w64.dll", "BinkDoFrame", ret_zero_),
+    R("bink2w64.dll", "BinkGetTrackID", ret_zero_),
+    R("bink2w64.dll", "BinkSetVolume", ret_void_),
+    R("WINMM.dll", "waveOutClose", mmsys_baddev_),
+    R("WINMM.dll", "waveOutPrepareHeader", mmsys_baddev_),
+    R("WINMM.dll", "waveOutUnprepareHeader", mmsys_baddev_),
+    R("WINMM.dll", "waveOutWrite", mmsys_baddev_),
+    R("WINMM.dll", "waveOutReset", mmsys_baddev_),
+    R("WINMM.dll", "waveOutGetPosition", mmsys_baddev_),
+    R("WINMM.dll", "waveInClose", mmsys_baddev_),
+    R("WINMM.dll", "waveInAddBuffer", mmsys_baddev_),
+    R("WINMM.dll", "waveInPrepareHeader", mmsys_baddev_),
+    R("WINMM.dll", "waveInUnprepareHeader", mmsys_baddev_),
+    R("WINMM.dll", "waveInStart", mmsys_baddev_),
+    R("WINMM.dll", "waveInReset", mmsys_baddev_),
+    R("openvr_api.dll", "VR_IsHmdPresent", ret_zero_),
+    R("openvr_api.dll", "VR_IsInterfaceVersionValid", ret_zero_),
+    R("openvr_api.dll", "VR_GetInitToken", ret_zero_),
+    R("openvr_api.dll", "VR_InitInternal", vr_init_),
+    R("openvr_api.dll", "VR_GetGenericInterface", vr_generic_),
+    R("openvr_api.dll", "VR_GetVRInitErrorAsEnglishDescription", vr_err_desc_),
+    R("openvr_api.dll", "VR_ShutdownInternal", ret_void_),
+    R("stream_engine.dll", "tobii_context_create", tobii_context_create_),
+    R("stream_engine.dll", "tobii_context_destroy", tobii_unavail_),
+    R("stream_engine.dll", "tobii_enumerate_local_device_urls", tobii_unavail_),
+    R("stream_engine.dll", "tobii_initialize", tobii_unavail_),
+    R("stream_engine.dll", "tobii_terminate", tobii_unavail_),
+    R("stream_engine.dll", "tobii_process_callbacks", tobii_unavail_),
+    R("stream_engine.dll", "tobii_gaze_point_subscribe", tobii_unavail_),
+    R("stream_engine.dll", "tobii_head_pose_subscribe", tobii_unavail_),
+    R("stream_engine.dll", "tobii_user_presence_subscribe", tobii_unavail_),
+    R("MSVCP140.dll", "_Strcoll", strcoll_),
+    R("MSVCP140.dll", "_Strxfrm", strxfrm_),
+    R("SHLWAPI.dll", "SHRegGetUSValueA", shreg_get_us_value_a_),
+    R("WININET.dll", "InternetOpenUrlA", internet_open_url_a_),
+    R("IPHLPAPI.DLL", "GetIpForwardTable", get_ip_forward_table_),
+    R("CRYPT32.dll", "CertCreateCertificateContext", cert_create_ctx_),
+    R("MSACM32.dll", "acmFormatSuggest", acm_notsup_),
+    R("MSACM32.dll", "acmStreamOpen", acm_notsup_),
+    R("MSACM32.dll", "acmStreamSize", acm_notsup_),
+    R("MSACM32.dll", "acmStreamConvert", acm_notsup_),
+    R("MSACM32.dll", "acmStreamPrepareHeader", acm_notsup_),
+    R("MSACM32.dll", "acmStreamUnprepareHeader", acm_notsup_),
     R("D3DCOMPILER_43.dll", "D3DGetInputSignatureBlob", d3d_get_input_sig_),
     R("D3DCOMPILER_43.dll", "D3DGetOutputSignatureBlob", d3d_get_output_sig_),
     R("D3DCOMPILER_43.dll", "D3DGetInputAndOutputSignatureBlob", d3d_get_inout_sig_),

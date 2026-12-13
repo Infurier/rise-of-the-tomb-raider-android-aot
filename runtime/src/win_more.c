@@ -111,6 +111,49 @@ static void ReadProcessMemory_(CPU *c)                    /* own process only: a
 }
 static void FailInvalidHandle_(CPU *c) { w64_set_last_error(6); RET((uint64_t)-1); }
 static void Fail0_(CPU *c) { w64_set_last_error(50); RET(0); }
+/* PROC_THREAD_ATTRIBUTE_LIST (crashpad StartHandlerProcess, dynamically
+ * resolved): the size query (NULL list) must fail with
+ * ERROR_INSUFFICIENT_BUFFER (122) and the required size in *lpSize.
+ * Fail0_ set error 50, so crashpad logged "InitializeProcThreadAttributeList
+ * (size): Error 50" and gave up on the handler (2026-12-13 23:01 log).
+ * Implement the real contract: size query, init (zeroed list + magic),
+ * update (accept + store value bytes), delete (no-op). CreateProcess
+ * itself is still refused honestly, so no handler process ever spawns. */
+#define PTAL_MAGIC 0x5054414cu /* 'PTAL' */
+#define PTAL_ENTRY_SIZE 32     /* attribute(8) + size(8) + value ptr(8) + pad(8) */
+static void InitProcThreadAttrList_(CPU *c) /* (list, count, flags, &size) */
+{
+    uint32_t count = AU(1);
+    uint64_t need = 16 + (uint64_t)count * PTAL_ENTRY_SIZE;
+    if (!A(3)) { w64_set_last_error(87); RET(0); }
+    if (!A(0) || rd64(A(3)) < need) {
+        wr64(A(3), need);
+        w64_set_last_error(122); /* ERROR_INSUFFICIENT_BUFFER */
+        RET(0);
+    }
+    memset(AP(0), 0, (size_t)need);
+    wr32(A(0), PTAL_MAGIC); wr32(A(0) + 4, count);
+    wr64(A(3), need);
+    RET(1);
+}
+static void UpdateProcThreadAttr_(CPU *c) /* (list, flags, attribute, value, size, prev, &prev_size) */
+{
+    if (!A(0) || rd32(A(0)) != PTAL_MAGIC) { w64_set_last_error(87); RET(0); }
+    uint32_t count = rd32(A(0) + 4);
+    for (uint32_t i = 0; i < count; i++) {
+        uint64_t e = A(0) + 16 + (uint64_t)i * PTAL_ENTRY_SIZE;
+        if (!rd64(e) || rd64(e) == A(2)) {
+            wr64(e, A(2)); wr64(e + 8, A(4)); wr64(e + 16, A(3));
+            RET(1);
+        }
+    }
+    w64_set_last_error(87); RET(0);
+}
+static void DeleteProcThreadAttrList_(CPU *c)
+{
+    if (A(0) && rd32(A(0)) == PTAL_MAGIC) wr32(A(0), 0);
+    RETV();
+}
 static void Ok1_(CPU *c) { RET(1); }
 static void CopyFileTime_(CPU *c) { if (A(0) && A(1)) memcpy(AP(1), AP(0), 8); RET(1); }   /* local == UTC here */
 static void TzLocalToSystem_(CPU *c) { if (A(1) && A(2)) memcpy(AP(2), AP(1), 16); RET(1); }
@@ -1140,8 +1183,9 @@ static const w64_export_t more_exports[] = {
     { "KERNEL32.dll", "ReadProcessMemory", ReadProcessMemory_ },
     { "KERNEL32.dll", "CreateToolhelp32Snapshot", FailInvalidHandle_ },
     { "KERNEL32.dll", "Thread32First", Fail0_ }, { "KERNEL32.dll", "Thread32Next", Fail0_ },
-    { "KERNEL32.dll", "InitializeProcThreadAttributeList", Fail0_ }, { "KERNEL32.dll", "UpdateProcThreadAttribute", Fail0_ },
-    { "KERNEL32.dll", "DeleteProcThreadAttributeList", Ok1_ },
+    { "KERNEL32.dll", "InitializeProcThreadAttributeList", InitProcThreadAttrList_ },
+    { "KERNEL32.dll", "UpdateProcThreadAttribute", UpdateProcThreadAttr_ },
+    { "KERNEL32.dll", "DeleteProcThreadAttributeList", DeleteProcThreadAttrList_ },
     { "KERNEL32.dll", "CancelIoEx", Fail0_ }, { "KERNEL32.dll", "PeekNamedPipe", Fail0_ },
     { "KERNEL32.dll", "OpenFileMappingW", Fail0_ }, { "KERNEL32.dll", "DeleteVolumeMountPointW", Fail0_ },
     { "KERNEL32.dll", "SetDllDirectoryW", Ok1_ },
