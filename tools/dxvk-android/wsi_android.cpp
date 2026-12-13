@@ -10,6 +10,10 @@
 // 1920x1080@60; the panel is the only monitor.
 #if defined(DXVK_WSI_ANDROID)
 
+// DXVK's vulkan_loader.h always expects the Win32 surface types;
+// define both platforms (native windows.h supplies HWND/HINSTANCE).
+#include <windows.h>
+#define VK_USE_PLATFORM_WIN32_KHR
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>
