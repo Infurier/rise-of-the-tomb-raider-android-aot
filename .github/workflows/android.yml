@@ -23,8 +23,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party/dxvk
-          key: dxvk-v2.6.2-9d6f54a1ade20d1d27dd421024717a636f3d8c68
-      - name: Fetch DXVK-Native (pinned v2.6.2, never committed)
+          key: dxvk-v3.2.1-83247ae03db742faee609d31619a86dcdbfe0a3e
+      - name: Fetch DXVK-Native (pinned v3.2.1, never committed)
         run: sh tools/fetch_dxvk.sh third_party/dxvk
       - name: Install DXVK build tools (meson/ninja/glslang)
         run: |

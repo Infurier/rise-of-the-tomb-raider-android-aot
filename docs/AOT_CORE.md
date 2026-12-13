@@ -131,8 +131,8 @@ applicationId, Java package, JNI symbol).
   Coverage on the owner's exe: **912 imports = 137 implemented +
   1 skeleton + 131 honest failure + 643 unimplemented**.
 - **DXVK fetch + thunks**: `tools/fetch_dxvk.sh` pins
-  doitsujin/dxvk **v2.6.2** (commit
-  `9d6f54a1ade20d1d27dd421024717a636f3d8c68`, CI-cached, never
+  doitsujin/dxvk **v3.2.1** (commit
+  `83247ae03db742faee609d31619a86dcdbfe0a3e`, CI-cached, never
   committed); COM thunk generator emits preserve/marshal/blr/
   restore words (encodings verified with the clang AArch64
   assembler); `dxvk_load_library()` dlopens and resolves
@@ -170,7 +170,7 @@ applicationId, Java package, JNI symbol).
   dispatch resolution, waveOut write/position, UDP loopback
   (sandbox-tolerant), MSVCP mutex/data imports.
 - **DXVK ARM64 CI**: `tools/build_dxvk_android.sh` cross-builds
-  pinned DXVK v2.6.2 with NDK clang + custom Android WSI backend
+  pinned DXVK v3.2.1 with NDK clang + custom Android WSI backend
   (`tools/dxvk-android/wsi_android.cpp`: ANativeWindow surface,
   env display mode, `rottr_dxvk_set_native_window` setter bound
   via `dxvk_set_native_window()`), stages
@@ -188,3 +188,23 @@ applicationId, Java package, JNI symbol).
 - AAudio output, indirect-target coverage gate on device
 - Nothing boots yet; no FPS claim. Performance target and design:
   `docs/PERFORMANCE.md` (GameHub benchmark 80-100 stable, 120 peak).
+
+## Execution gate + CRT/MSVCP + DXVK 3.2.1
+
+- **CRT/MSVCP HLE** (`aot/hle_crt.*`): api-ms-win-crt-* (178),
+  VCRUNTIME140 (10/20; exception-unwinding family stays an honest
+  miss), MSVCP140 iostream/locale (134/134). FP dispatch through
+  `hle_call_fp` (xmm0-3 in, xmm0 out) so math/convert results
+  land in xmm0. Guest va_list printf/scanf, stdio over the game
+  root, MSVC-layout basic_streambuf (xsgetn pulls through uflow),
+  ios side-state, locale/facet objects, `_Fiopen`. Coverage on
+  the owner's exe: **912 imports = 526 implemented + 131 honest
+  failure + 255 unimplemented**.
+- **Device execution gate** in the APK: SurfaceView launcher,
+  `nativeExecutionGate` = census + harvest + HLE coverage + DXVK
+  dlopen/device/swapchain/60 Presents on the real surface, with a
+  BLOCKED/READY verdict naming every blocker. Guest code is not
+  entered while blockers remain.
+- **DXVK bumped v2.6.2 -> v3.2.1** (latest stable 2026-12-08;
+  see `docs/DXVK.md` version-choice section). Android WSI backend
+  updated for the 3.x interface; xcb/wayland WSI disabled.

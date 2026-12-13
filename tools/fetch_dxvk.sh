@@ -2,17 +2,21 @@
 # Fetch DXVK-Native source, pinned. Never committed (third_party/
 # is gitignored); the Android build cross-compiles it for ARM64.
 #
-# Pin: doitsujin/dxvk v2.6.2
-#   commit 9d6f54a1ade20d1d27dd421024717a636f3d8c68
-#   (verified via GitHub API 2026-12-13; v2.6.2 is the last 2.6.x
-#   with the SDL2/SDL3 native WSI backends and Vulkan 1.3 floor
-#   the Adreno 825 + Turnip stack meets comfortably. Newer DXVK
-#   raises Vulkan feature requirements — bump only with a device
-#   test, never silently.)
+# Pin: doitsujin/dxvk v3.2.1 (latest stable, 2026-12-08)
+#   commit 83247ae03db742faee609d31619a86dcdbfe0a3e
+#   (verified via GitHub API 2026-12-13: releases/latest = v3.2.1,
+#   annotated tag d0483886 -> commit above. DXVK 3.x exists and
+#   keeps the DXVK-Native meson options (native_sdl2/sdl3/glfw/
+#   xcb/wayland) + Vulkan 1.3 shader target; 3.0 replaced the
+#   shader compiler with dxbc-spirv (submodule), 3.2 adds
+#   VK_EXT_present_timing frame pacing. Our Android WSI backend
+#   is patched into the fetched tree by build_dxvk_android.sh.
+#   Device gate must re-verify device/swapchain/Present on the
+#   Adreno 825 after this bump — CI green is not device proof.)
 set -eu
 
-DXVK_TAG="v2.6.2"
-DXVK_COMMIT="9d6f54a1ade20d1d27dd421024717a636f3d8c68"
+DXVK_TAG="v3.2.1"
+DXVK_COMMIT="83247ae03db742faee609d31619a86dcdbfe0a3e"
 DEST="${1:-third_party/dxvk}"
 
 if [ -f "$DEST/DXVK_PINNED.txt" ] &&

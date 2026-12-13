@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cross-build DXVK-Native (pinned v2.6.2) for Android ARM64 with
+# Cross-build DXVK-Native (pinned v3.2.1) for Android ARM64 with
 # the ROTTR Android WSI backend (tools/dxvk-android/wsi_android.cpp)
 # and stage libdxvk_d3d11.so / libdxvk_dxgi.so into the APK jniLibs.
 #
@@ -46,9 +46,8 @@ patch("meson.build",
       "    compiler_args += ['-DDXVK_WSI_ANDROID']\n"
       "  endif\n"
       "  lib_sdl3 = dependency('sdl3', required: get_option('native_sdl3'))")
-patch("meson.build",
-      "  if (not lib_sdl3.found() and not lib_sdl2.found() and not lib_glfw.found())",
-      "  if (host_machine.system() != 'android' and not lib_sdl3.found() and not lib_sdl2.found() and not lib_glfw.found())")
+# DXVK 3.x: xcb/wayland WSI are meson feature options, disabled
+# in the setup call below so only the Android backend registers.
 patch("meson.build",
       "  link_args += [\n    '-static-libgcc',\n    '-static-libstdc++',\n  ]",
       "  if host_machine.system() != 'android'\n"
@@ -60,8 +59,8 @@ patch("meson.build",
 
 # WSI sources + Android system libraries.
 patch("src/wsi/meson.build",
-      "  'glfw/wsi_window_glfw.cpp',\n]",
-      "  'glfw/wsi_window_glfw.cpp',\n"
+      "  'xcb/wsi_platform_xcb.cpp',\n]",
+      "  'xcb/wsi_platform_xcb.cpp',\n"
       "  'android/wsi_android.cpp',\n]")
 patch("src/wsi/meson.build",
       "wsi_lib = static_library('wsi', wsi_src,",
@@ -124,7 +123,9 @@ meson setup "$BUILD" "$SRC" \
     -Denable_d3d10=false \
     -Dnative_sdl3=disabled \
     -Dnative_sdl2=disabled \
-    -Dnative_glfw=disabled
+    -Dnative_glfw=disabled \
+    -Dnative_xcb=disabled \
+    -Dnative_wayland=disabled
 ninja -C "$BUILD"
 
 # --- Stage into APK jniLibs + verify -------------------------------

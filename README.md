@@ -58,7 +58,7 @@ Unofficial native Android port project for the **PC version** of
    except VCRUNTIME exception unwinding), bundle builder verified on the
    owner's exe (92,060 entries, 32.7 MB bundle, 24 unresolved
    targets), guest loader + dispatch resolver, DXVK pinned fetch
-   (v2.6.2) + COM thunk generator
+   (v3.2.1) + COM thunk generator
    ([`docs/DXVK.md`](docs/DXVK.md); ARM64 cross-build pending),
    frame pacing + graphics switches + optional ZeroFG (off by
    default). Next: stub assembly binding + guest entry trampoline,

@@ -116,8 +116,13 @@ class AndroidWsiDriver final : public WsiDriver {
                              bool) override {
         return true;
     }
-    bool leaveFullscreenMode(HWND, DxvkWindowState*, bool) override {
+    bool leaveFullscreenMode(HWND, DxvkWindowState*) override {
         return true;
+    }
+    void saveWindowState(HWND, DxvkWindowState*, bool) override {
+        // DXVK 3.x WSI: Android surface state is launcher-owned.
+    }
+    void restoreWindowState(HWND, DxvkWindowState*, bool) override {
     }
     bool restoreDisplayMode() override { return true; }
     HMONITOR getWindowMonitor(HWND) override {

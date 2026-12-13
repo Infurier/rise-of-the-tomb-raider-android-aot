@@ -4,7 +4,7 @@ Status 2026-12-13: bridge config/binding layer, COM thunk
 generator, pinned source fetch, Android WSI backend, and ARM64
 cross-build in CI landed (`tools/build_dxvk_android.sh`,
 `tools/dxvk-android/wsi_android.cpp`). CI cross-builds pinned
-DXVK v2.6.2 with NDK clang, stages `libdxvk_d3d11.so` /
+DXVK v3.2.1 with NDK clang, stages `libdxvk_d3d11.so` /
 `libdxvk_dxgi.so` into the APK, and verifies AArch64 + exports +
 APK contents. `dxvk_available()` is still honestly false until
 `dxvk_load_library()` dlopens the built library on device and
@@ -20,6 +20,35 @@ back buffer and Presents 60 frames, releasing everything. The
 gate report names the failing stage + HRESULT; guest code is not
 entered while blockers remain. Device verification of the probe
 is the next step (screenshot of the gate report); no FPS claim.
+
+## Version choice (checked 2026-12-13)
+
+DXVK 3.x exists: latest stable is **v3.2.1** (2026-12-08,
+commit `83247ae03db742faee609d31619a86dcdbfe0a3e`, verified via
+GitHub API `releases/latest`). We use it instead of the earlier
+v2.6.2 pin. Why it fits the native ARM64 route:
+
+- DXVK-Native meson options remain (`native_sdl2/sdl3/glfw/xcb/
+  wayland` feature options); we disable all of them and register
+  only our Android WSI backend (`DXVK_WSI_DRIVER=Android`).
+- Shader target is still Vulkan 1.3 (`--target-env vulkan1.3`),
+  which the Adreno 825 + Turnip stack meets.
+- 3.0 replaced the legacy shader compiler with dxbc-spirv
+  (submodule, fetched pinned); 3.2 adds VK_EXT_present_timing
+  frame pacing and descriptor-heap work; 3.2.1 is the bug-fix
+  release on top (incl. a Turnip crash workaround for Unity
+  titles).
+- WSI interface changes vs 2.6.2 handled in our backend:
+  `saveWindowState`/`restoreWindowState` added,
+  `leaveFullscreenMode` lost its bool argument, WSI sources split
+  into monitor/platform/window files (patch anchors updated in
+  `tools/build_dxvk_android.sh`).
+
+Caveat: the execution gate must re-prove dlopen + device +
+swapchain + Present on the Redmi Turbo 4 Pro with 3.2.1; CI
+cross-build green is not device proof. If 3.2.1 fails on device,
+fall back to the v2.6.2 pin (commit
+`9d6f54a1ade20d1d27dd421024717a636f3d8c68`) and record why.
 
 ## Route
 
