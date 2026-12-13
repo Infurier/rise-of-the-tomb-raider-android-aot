@@ -1,0 +1,21 @@
+# Game files — never commit
+*.exe
+*.dll
+*.tiger
+*.000
+*.bigfile
+game/
+gamedata/
+
+# Build output
+build/
+.gradle/
+*.apk
+*.aab
+*.so
+*.o
+*.a
+
+# Local
+.DS_Store
+*.log
