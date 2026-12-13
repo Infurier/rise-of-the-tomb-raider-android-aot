@@ -49,6 +49,7 @@ using HleGuestCallRunner = uint64_t (*)(uint64_t guest_va,
                                         uint64_t a, uint64_t b,
                                         uint64_t c, uint64_t d);
 void hle_crt_set_guest_call_runner(HleGuestCallRunner runner);
+HleGuestCallRunner hle_crt_guest_call_runner();
 void hle_crt_set_game_root(const std::string& host_dir);
 
 // Diagnostics for tests.

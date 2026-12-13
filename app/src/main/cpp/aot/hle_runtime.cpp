@@ -18,6 +18,7 @@
 #include "bundle.h"
 #include "hle_crt.h"
 #include "hle_extra.h"
+#include "hle_remaining.h"
 #include "hle_stubs.h"
 
 #if defined(__linux__) || defined(__ANDROID__)
@@ -158,6 +159,7 @@ uint64_t g_capture_hwnd = 0;
 std::unordered_map<uint64_t, std::shared_ptr<FileState>> g_files;
 std::unordered_map<uint64_t, std::shared_ptr<FindState>> g_finds;
 std::unordered_map<uint64_t, std::shared_ptr<SyncState>> g_syncs;
+std::unordered_map<std::string, uint64_t> g_named_syncs;
 std::unordered_map<uint64_t, std::shared_ptr<MappingState>> g_mappings;
 std::unordered_map<void*, size_t> g_views;
 std::unordered_map<uint64_t, WindowState> g_windows;
@@ -443,6 +445,14 @@ const std::unordered_set<std::string>& implemented_set() {
         "loadcursorw", "loadicona", "loadiconw", "messageboxa",
         "messageboxw", "setcapture", "releasecapture", "getcapture",
         "clipcursor", "getclipcursor", "postquitmessage",
+        // runtime-integrated remaining imports (sync/file/registry
+        // state lives in this file)
+        "createeventexw", "createsemaphoreexw", "openeventw",
+        "openeventa", "createwaitabletimera", "setwaitabletimer",
+        "findfirstfileexa", "findfirstfileexw",
+        "getfileattributesexa", "getfileattributesexw", "getfiletime",
+        "openfile", "initializecriticalsectionex", "regenumkeya",
+        "regopenkeya",
     };
     return set;
 }
@@ -453,7 +463,8 @@ bool hle_implemented(const std::string& dll_name,
                      const std::string& symbol) {
     return implemented_set().count(lower(symbol)) != 0 ||
            hle_extra_implemented(dll_name, symbol) ||
-           hle_crt_implemented(dll_name, symbol);
+           hle_crt_implemented(dll_name, symbol) ||
+           hle_remaining_implemented(dll_name, symbol);
 }
 
 uint32_t hle_last_error() { return g_last_error; }
@@ -507,6 +518,24 @@ size_t hle_window_count() {
     std::lock_guard<std::mutex> lock(g_state_mutex);
     return g_windows.size();
 }
+std::vector<uint64_t> hle_window_handles() {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    std::vector<uint64_t> out;
+    for (auto& [hwnd, win] : g_windows) out.push_back(hwnd);
+    return out;
+}
+std::string hle_game_root() {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    return g_game_root;
+}
+int hle_screen_width() { return g_screen_w; }
+int hle_screen_height() { return g_screen_h; }
+void hle_mouse_pos(int& x, int& y) { x = g_mouse_x; y = g_mouse_y; }
+void hle_set_last_error(uint32_t error) { g_last_error = error; }
+void hle_set_debug_string(const std::string& text) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_debug_string = text;
+}
 
 void hle_reset_state_for_tests() {
     {
@@ -526,6 +555,7 @@ void hle_reset_state_for_tests() {
     g_files.clear();
     g_finds.clear();
     g_syncs.clear();
+    g_named_syncs.clear();
     g_mappings.clear();
     g_views.clear();
     g_windows.clear();
@@ -568,6 +598,10 @@ HleCallResult hle_call_fp(const std::string& dll_name,
     }
     if (hle_extra_implemented(dll_name, symbol)) {
         return hle_extra_call(dll_name, symbol, args, return_value);
+    }
+    if (hle_remaining_implemented(dll_name, symbol)) {
+        return hle_remaining_call(dll_name, symbol, args,
+                                  return_value);
     }
     if (!hle_implemented(dll_name, symbol)) {
         if (stub.disposition == HleDisposition::kSkeleton) {
@@ -872,6 +906,56 @@ HleCallResult hle_call_fp(const std::string& dll_name,
             return_value = 0;
             return HleCallResult::kOk;
         }
+        if (sym == "regopenkeya") {
+            std::string sub = read_cstr(args[1], false);
+            std::string path =
+                std::to_string(args[0]) + "\\" + lower(sub);
+            if (registry().find(path) == registry().end()) {
+                return_value = 2;
+                return HleCallResult::kOk;
+            }
+            uint64_t handle = next_handle();
+            open_keys()[handle] = path;
+            write_u64(args[2], handle);
+            return_value = 0;
+            return HleCallResult::kOk;
+        }
+        if (sym == "regenumkeya") {
+            auto kit2 = open_keys().find(args[0]);
+            if (kit2 == open_keys().end()) {
+                return_value = 6;
+                return HleCallResult::kOk;
+            }
+            std::string prefix = kit2->second + "\\";
+            std::vector<std::string> subkeys;
+            for (auto& [path, vals] : registry()) {
+                (void)vals;
+                if (path.rfind(prefix, 0) == 0) {
+                    std::string rest = path.substr(prefix.size());
+                    if (rest.find('\\') == std::string::npos)
+                        subkeys.push_back(rest);
+                }
+            }
+            if (args[1] >= subkeys.size()) {
+                return_value = 259;  // ERROR_NO_MORE_ITEMS
+                return HleCallResult::kOk;
+            }
+            const std::string& name = subkeys[size_t(args[1])];
+            uint32_t cap = 0;
+            if (args[3])
+                std::memcpy(&cap, reinterpret_cast<void*>(
+                                      uintptr_t(args[3])), 4);
+            if (args[2] && cap > name.size()) {
+                std::memcpy(reinterpret_cast<void*>(uintptr_t(args[2])),
+                            name.c_str(), name.size() + 1);
+                write_u32(args[3], uint32_t(name.size()));
+                return_value = 0;
+            } else {
+                write_u32(args[3], uint32_t(name.size() + 1));
+                return_value = 234;  // ERROR_MORE_DATA
+            }
+            return HleCallResult::kOk;
+        }
         auto kit = open_keys().find(args[0]);
         if (kit == open_keys().end()) {
             return_value = 6;  // ERROR_INVALID_HANDLE
@@ -1128,8 +1212,11 @@ HleCallResult hle_call_fp(const std::string& dll_name,
         return HleCallResult::kOk;
     }
     if (sym == "findfirstfilea" || sym == "findfirstfilew" ||
+        sym == "findfirstfileexa" || sym == "findfirstfileexw" ||
         sym == "findnextfilea" || sym == "findnextfilew") {
         bool wide = sym.back() == 'w';
+        bool find_ex = sym.rfind("findfirstfileex", 0) == 0;
+        uint64_t find_data = find_ex ? args[2] : args[1];
         if (sym.rfind("findfirst", 0) == 0) {
             std::string guest = read_cstr(args[0], wide);
             std::string pattern = guest_basename(guest);
@@ -1164,7 +1251,7 @@ HleCallResult hle_call_fp(const std::string& dll_name,
                 return HleCallResult::kOk;
             }
             std::sort(state->entries.begin(), state->entries.end());
-            fill_find_data(args[1], wide, state->entries[0].first,
+            fill_find_data(find_data, wide, state->entries[0].first,
                            state->entries[0].second, state->dirs[0]);
             state->index = 1;
             uint64_t handle = next_handle();
@@ -1384,30 +1471,100 @@ HleCallResult hle_call_fp(const std::string& dll_name,
                                    : it->second;
     };
     if (sym == "createeventa" || sym == "createeventw" ||
+        sym == "createeventexw" ||
         sym == "createmutexa" || sym == "createmutexw" ||
-        sym == "createsemaphorea" || sym == "createsemaphorew") {
+        sym == "createsemaphorea" || sym == "createsemaphorew" ||
+        sym == "createsemaphoreexw" ||
+        sym == "createwaitabletimera") {
         auto state = std::make_shared<SyncState>();
-        if (sym.rfind("createevent", 0) == 0) {
+        std::string sync_name;
+        if (sym == "createeventexw") {
+            state->kind = SyncState::kEvent;
+            state->manual_reset = (args[2] & 0x1) != 0;
+            state->signaled = (args[2] & 0x2) != 0;
+            sync_name = read_cstr(args[1], true);
+        } else if (sym.rfind("createevent", 0) == 0) {
             state->kind = SyncState::kEvent;
             state->manual_reset = args[1] != 0;
             state->signaled = args[2] != 0;
+            sync_name = read_cstr(args[3], sym.back() == 'w');
         } else if (sym.rfind("createmutex", 0) == 0) {
             state->kind = SyncState::kMutex;
             if (args[1]) {
                 state->owner = std::this_thread::get_id();
                 state->count = 1;
             }
+            sync_name = read_cstr(args[2], sym.back() == 'w');
+        } else if (sym == "createwaitabletimera") {
+            state->kind = SyncState::kEvent;
+            state->manual_reset = true;
+            sync_name = read_cstr(args[2], false);
         } else {
             state->kind = SyncState::kSemaphore;
             state->count = int32_t(args[1]);
             state->max_count = int32_t(args[2]);
+            sync_name = read_cstr(args[3], sym.back() == 'w');
         }
         uint64_t handle = next_handle();
         {
             std::lock_guard<std::mutex> lock(g_state_mutex);
+            if (!sync_name.empty()) {
+                auto existing = g_named_syncs.find(lower(sync_name));
+                if (existing != g_named_syncs.end() &&
+                    g_syncs.count(existing->second)) {
+                    g_last_error = 183;  // ERROR_ALREADY_EXISTS
+                    return_value = existing->second;
+                    return HleCallResult::kOk;
+                }
+                g_named_syncs[lower(sync_name)] = handle;
+            }
             g_syncs[handle] = state;
         }
         return_value = handle;
+        return HleCallResult::kOk;
+    }
+    if (sym == "openeventw" || sym == "openeventa") {
+        std::string name = read_cstr(args[2], sym.back() == 'w');
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        auto it = g_named_syncs.find(lower(name));
+        if (it == g_named_syncs.end() || !g_syncs.count(it->second)) {
+            g_last_error = 2;  // ERROR_FILE_NOT_FOUND
+            return HleCallResult::kOk;
+        }
+        return_value = it->second;
+        return HleCallResult::kOk;
+    }
+    if (sym == "setwaitabletimer") {
+        auto state = sync_state(args[0]);
+        if (!state) {
+            g_last_error = 6;
+            return HleCallResult::kOk;
+        }
+        int64_t due_100ns = 0;
+        if (args[1])
+            std::memcpy(&due_100ns,
+                        reinterpret_cast<const void*>(
+                            uintptr_t(args[1])), 8);
+        int64_t delay_ms = due_100ns < 0 ? -due_100ns / 10000 : 0;
+        int64_t period_ms = int64_t(int32_t(args[2]));
+        uint64_t handle = args[0];
+        std::thread([state, delay_ms, period_ms, handle] {
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(delay_ms));
+            while (true) {
+                {
+                    std::lock_guard<std::mutex> lock(state->m);
+                    state->signaled = true;
+                }
+                state->cv.notify_all();
+                if (period_ms <= 0) break;
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(period_ms));
+                std::lock_guard<std::mutex> lock(g_state_mutex);
+                if (!g_syncs.count(handle)) break;
+            }
+        }).detach();
+        return_value = 1;
         return HleCallResult::kOk;
     }
     if (sym == "setevent" || sym == "resetevent" ||
@@ -2084,6 +2241,96 @@ HleCallResult hle_call_fp(const std::string& dll_name,
     if (sym == "_set_errno" || sym == "_invalid_parameter_noinfo") {
         return HleCallResult::kOk;
     }
+
+    // ---- remaining runtime-integrated file APIs --------------------
+#if defined(__linux__) || defined(__ANDROID__)
+    if (sym == "getfileattributesexa" ||
+        sym == "getfileattributesexw") {
+        std::string host = guest_to_host(
+            read_cstr(args[0], sym.back() == 'w'));
+        struct stat st {};
+        if (host.empty() || stat(host.c_str(), &st) != 0 || !args[2]) {
+            g_last_error = 2;
+            return HleCallResult::kOk;
+        }
+        auto* p = reinterpret_cast<uint8_t*>(uintptr_t(args[2]));
+        std::memset(p, 0, 36);  // WIN32_FILE_ATTRIBUTE_DATA
+        write_u32(args[2], S_ISDIR(st.st_mode) ? 0x10 : 0x80);
+        auto to_ft = [](int64_t unix_sec) {
+            return uint64_t(unix_sec * 10000000LL +
+                            116444736000000000LL);
+        };
+        write_u64(args[2] + 4, to_ft(st.st_ctime));
+        write_u64(args[2] + 12, to_ft(st.st_atime));
+        write_u64(args[2] + 20, to_ft(st.st_mtime));
+        write_u32(args[2] + 28, uint32_t(uint64_t(st.st_size) >> 32));
+        write_u32(args[2] + 32, uint32_t(st.st_size));
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    if (sym == "getfiletime") {
+        auto f = file_state(args[0]);
+        struct stat st {};
+        if (!f || fstat(f->fd, &st) != 0) {
+            g_last_error = 6;
+            return HleCallResult::kOk;
+        }
+        auto to_ft = [](int64_t unix_sec) {
+            return uint64_t(unix_sec * 10000000LL +
+                            116444736000000000LL);
+        };
+        if (args[1]) write_u64(args[1], to_ft(st.st_ctime));
+        if (args[2]) write_u64(args[2], to_ft(st.st_atime));
+        if (args[3]) write_u64(args[3], to_ft(st.st_mtime));
+        return_value = 1;
+        return HleCallResult::kOk;
+    }
+    if (sym == "openfile") {
+        std::string guest = read_cstr(args[0], false);
+        uint32_t style = uint32_t(args[2]);
+        std::string host = guest_to_host(guest, style & 0x1000);
+        struct stat st {};
+        bool exists = !host.empty() && stat(host.c_str(), &st) == 0;
+        auto fill_ofstruct = [&](uint16_t err) {
+            if (args[1]) {
+                auto* p =
+                    reinterpret_cast<uint8_t*>(uintptr_t(args[1]));
+                std::memset(p, 0, 136);  // OFSTRUCT
+                p[0] = 136;
+                std::memcpy(p + 2, &err, 2);
+                std::string name = guest.substr(0, 127);
+                std::memcpy(p + 8, name.c_str(), name.size() + 1);
+            }
+        };
+        if (style & 0x4000) {  // OF_EXIST
+            fill_ofstruct(exists ? 0 : 2);
+            return_value = exists ? 1 : ~uint64_t(0);
+            return HleCallResult::kOk;
+        }
+        int oflags = (style & 0x2) ? O_RDWR
+                     : (style & 0x1) ? O_WRONLY
+                                     : O_RDONLY;
+        if (style & 0x1000) oflags |= O_CREAT | O_TRUNC;
+        int fd = host.empty() ? -1 : open(host.c_str(), oflags, 0644);
+        if (fd < 0) {
+            fill_ofstruct(2);
+            g_last_error = 2;
+            return_value = ~uint64_t(0);
+            return HleCallResult::kOk;
+        }
+        auto state = std::make_shared<FileState>();
+        state->fd = fd;
+        state->host_path = host;
+        uint64_t handle = next_handle();
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_files[handle] = state;
+        }
+        fill_ofstruct(0);
+        return_value = handle;
+        return HleCallResult::kOk;
+    }
+#endif
 
     return HleCallResult::kUnimplemented;
 }

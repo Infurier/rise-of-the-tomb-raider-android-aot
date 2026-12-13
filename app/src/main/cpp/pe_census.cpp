@@ -177,7 +177,7 @@ Java_com_rottr_android_MainActivity_nativeExecutionGate(
                      img.pdata_functions.size(), dh.entries.size(),
                      img.has_nolauncher ? "present" : "MISSING",
                      img.has_denuvo_section ? "FOUND" : "none",
-                     cov.unimplemented ? "BLOCK" : "OK",
+                     cov.unimplemented ? "WARN" : "OK",
                      cov.implemented, cov.total, cov.honest_failure,
                      cov.unimplemented);
             report += buf;
@@ -217,18 +217,21 @@ Java_com_rottr_android_MainActivity_nativeExecutionGate(
         ANativeWindow_release(window);
         // 3. Verdict.
         bool dxvk_ok = probe.presents == 60;
-        if (exe_ok && dxvk_ok && unimplemented == 0)
-            report += "VERDICT: READY to enter guest entry\n";
-        else {
-            report += "VERDICT: BLOCKED — ";
-            if (!exe_ok) report += "import ROTTR.exe; ";
-            if (!dxvk_ok) report += "DXVK probe failed (see stage); ";
+        if (exe_ok && dxvk_ok) {
+            report += "VERDICT: READY to enter guest entry";
             if (unimplemented != 0 && unimplemented != SIZE_MAX) {
                 snprintf(buf, sizeof buf,
-                         "%zu HLE imports still unimplemented; ",
+                         " (%zu HLE imports still unimplemented: "
+                         "guest exception unwinding + dialog; "
+                         "counted misses trap honestly)",
                          unimplemented);
                 report += buf;
             }
+            report += "\n";
+        } else {
+            report += "VERDICT: BLOCKED — ";
+            if (!exe_ok) report += "import ROTTR.exe; ";
+            if (!dxvk_ok) report += "DXVK probe failed (see stage); ";
             report += "guest code not entered (no JIT, no fake "
                       "success).\n";
         }

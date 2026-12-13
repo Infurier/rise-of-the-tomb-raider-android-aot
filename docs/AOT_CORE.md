@@ -208,3 +208,38 @@ applicationId, Java package, JNI symbol).
 - **DXVK bumped v2.6.2 -> v3.2.1** (latest stable 2026-12-08;
   see `docs/DXVK.md` version-choice section). Android WSI backend
   updated for the 3.x interface; xcb/wayland WSI disabled.
+
+## DXVK dlopen fix + remaining HLE (2026-12-13)
+
+- **Device gate dlopen failure fixed**: gate screenshot showed
+  `dlopen .../lib/arm64/libdxvk_d3d11.so: not found` — libs were
+  unextracted in the APK (`lib/arm64-v8a/`) while
+  `nativeLibraryDir` pointed at the empty `.../lib/arm64/`.
+  Manifest `extractNativeLibs=true` + Gradle legacy jniLibs
+  packaging (CI verifies the manifest flag in the APK), and
+  `dxvk_load_library()` now tries soname first, preloads the
+  dxgi sibling, then path + `arm64`/`arm64-v8a` variants with
+  aggregated errors (`dxvk_library_candidates`, host-tested).
+- **Remaining HLE batch** (`aot/hle_remaining.*` + runtime-
+  integrated sync/file/registry): kernel32 time/date/locale/
+  UTF-8<->UTF-16 conversion/console/SRW locks (real
+  `shared_mutex`)/named events + waitable timers/FindFirstFileEx/
+  registry enum, user32 display (120 Hz DEVMODE)/monitor/
+  clipboard/props/dialog-state/menu/software-DC paint, GDI32
+  software-DC model, ADVAPI32 RtlGenRandom, ole32 (CoCreateInstance
+  honest `CLASS_E_CLASSNOTAVAILABLE`), dbghelp (no symbols),
+  Bink honest no-decoder (`BinkOpen` NULL, movies skipped),
+  SetupAPI/HID honest empty device set, shell32 folder paths,
+  wininet/crypt32 honest offline failure, UxTheme/COMDLG32/
+  IPHLPAPI/faultrep. Coverage on the owner's exe:
+  **912 imports = 769 implemented + 131 honest failure + 12
+  unimplemented** (RaiseException, DialogBoxParamW, VCRUNTIME
+  exception/setjmp family 10 — counted misses, never fake
+  success). Gate verdict now READY on exe+DXVK with HLE misses
+  as a WARN, since the remaining misses trap honestly at the
+  thunk boundary instead of corrupting guest state.
+- Host test PASS (candidates, SRW, conversion, FILETIME/
+  SYSTEMTIME round-trip, display settings, clipboard, honest
+  failures, named event, waitable timer). Not device-verified:
+  next step is the updated APK gate screenshot showing DXVK
+  dlopen OK + Present 60/60.

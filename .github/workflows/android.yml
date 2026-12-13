@@ -43,6 +43,8 @@ jobs:
           grep -q "lib/arm64-v8a/libdxvk_d3d11.so" /tmp/apk.txt
           grep -q "lib/arm64-v8a/libdxvk_dxgi.so" /tmp/apk.txt
           grep -q "lib/arm64-v8a/librottr_aot.so" /tmp/apk.txt
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt2" dump xmltree app/build/outputs/apk/debug/app-debug.apk --file AndroidManifest.xml | tee /tmp/manifest.txt
+          grep -A2 "extractNativeLibs" /tmp/manifest.txt | grep -q "true"
           python3 - <<'PYEOF'
           import zipfile
           z = zipfile.ZipFile("app/build/outputs/apk/debug/app-debug.apk")

@@ -21,6 +21,20 @@ gate report names the failing stage + HRESULT; guest code is not
 entered while blockers remain. Device verification of the probe
 is the next step (screenshot of the gate report); no FPS claim.
 
+First device gate run (2026-12-13) failed at dlopen:
+`.../lib/arm64/libdxvk_d3d11.so not found`. Root cause:
+`nativeLibraryDir` reports `.../lib/arm64`, but with
+`extractNativeLibs` off the libraries were never extracted there
+(they sit in `lib/arm64-v8a/` inside the APK), so a full-path
+dlopen fails. Fix, both layers: (1) `android:extractNativeLibs=
+"true"` + Gradle `packaging.jniLibs.useLegacyPackaging = true`
+so libs extract to `nativeLibraryDir`; CI verifies the manifest
+flag in the built APK. (2) `dxvk_load_library()` tries the bare
+soname first (linker namespace resolves it from APK or extracted
+dir alike), preloads the `libdxvk_dxgi.so` sibling, then the
+given path and `arm64` <-> `arm64-v8a` variants, aggregating
+every candidate error into the gate report.
+
 ## Version choice (checked 2026-12-13)
 
 DXVK 3.x exists: latest stable is **v3.2.1** (2026-12-08,

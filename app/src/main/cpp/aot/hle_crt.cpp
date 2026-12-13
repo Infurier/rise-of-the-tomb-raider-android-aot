@@ -152,6 +152,7 @@ std::string g_game_root_crt;
 void hle_crt_set_guest_call_runner(HleGuestCallRunner runner) {
     g_guest_call = runner;
 }
+HleGuestCallRunner hle_crt_guest_call_runner() { return g_guest_call; }
 int hle_crt_errno() { return g_errno; }
 size_t hle_crt_open_streams() {
     std::lock_guard<std::mutex> lock(g_stream_mutex);

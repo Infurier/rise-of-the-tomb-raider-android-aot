@@ -50,11 +50,10 @@ in game.
 1. Translator coverage (SSE2/XMM float core is the big remaining
    block; census: 417k XMM instructions, zero AVX).
 2. DX11 → Vulkan layer quality (draw-call overhead at 100+ FPS).
-3. HLE surface: 912 imports, currently 526 implemented,
-   131 honest-failure (Steam/EOS/VR/Tobii), 255 unimplemented
-   (KERNEL32 83, USER32 63, GDI32 16, bink2w64 17, HID 12,
-   dbghelp 12, ADVAPI32 10, VCRUNTIME exception family 10, rest
-   small). CRT (178) and MSVCP140 (134) are fully implemented
-   except the VCRUNTIME exception-unwinding family.
+3. HLE surface: 912 imports, currently 769 implemented,
+   131 honest-failure (Steam/EOS/VR/Tobii), 12 unimplemented
+   (RaiseException, DialogBoxParamW, VCRUNTIME exception/setjmp
+   family 10). CRT (178) and MSVCP140 (134) are fully
+   implemented except the VCRUNTIME exception-unwinding family.
 4. Heat: steady-state GPU-bound; AOT removes compile heat, not
    rendering heat. Graphics switches + cap are the levers.

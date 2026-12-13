@@ -1,5 +1,6 @@
 #include "dxvk_bridge.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <unordered_map>
 
@@ -70,13 +71,73 @@ bool dxvk_available() {
     return dxvk_entries().count("D3D11CreateDevice") != 0;
 }
 
+std::vector<std::string> dxvk_library_candidates(
+    const std::string& path) {
+    std::vector<std::string> out;
+    auto add = [&](const std::string& candidate) {
+        if (!candidate.empty() &&
+            std::find(out.begin(), out.end(), candidate) == out.end())
+            out.push_back(candidate);
+    };
+    std::string base = path;
+    size_t slash = path.find_last_of('/');
+    if (slash != std::string::npos) base = path.substr(slash + 1);
+    if (base.empty()) base = "libdxvk_d3d11.so";
+    // Soname first: resolves via the app linker namespace from
+    // the APK (lib/arm64-v8a/) or the extracted nativeLibraryDir
+    // (.../lib/arm64/) alike.
+    add(base);
+    add(path);
+    // Directory-name variants: APK stores arm64-v8a, the
+    // extracted dir is arm64; accept either spelling.
+    for (const char* pair :
+         {"/lib/arm64/", "/lib/arm64-v8a/", "/arm64/", "/arm64-v8a/"}) {
+        std::string variant = path;
+        size_t pos = variant.find(pair);
+        if (pos == std::string::npos) continue;
+        std::string pair_str(pair);
+        std::string replacement =
+            pair_str.find("arm64-v8a") != std::string::npos
+                ? pair_str.replace(pair_str.find("arm64-v8a"), 9,
+                                   "arm64")
+                : pair_str.replace(pair_str.find("arm64"), 5,
+                                   "arm64-v8a");
+        variant.replace(pos, std::string(pair).size(), replacement);
+        add(variant);
+    }
+    if (slash != std::string::npos)
+        add(path.substr(0, slash + 1) + base);
+    return out;
+}
+
 bool dxvk_load_library(const std::string& path, std::string& error) {
 #if defined(__linux__) || defined(__ANDROID__)
-    void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    // DXVK's d3d11 library depends on its dxgi sibling; load it
+    // by soname first so the dependency resolves from the same
+    // APK/nativeLibraryDir namespace.
+    if (path.find("libdxvk_d3d11") != std::string::npos) {
+        for (const std::string& candidate : dxvk_library_candidates(
+                 path.substr(0, path.find("libdxvk_d3d11")) +
+                 "libdxvk_dxgi.so")) {
+            if (dlopen(candidate.c_str(), RTLD_NOW | RTLD_GLOBAL))
+                break;
+        }
+    }
+    void* handle = nullptr;
+    std::string errors;
+    for (const std::string& candidate :
+         dxvk_library_candidates(path)) {
+        dlerror();
+        handle = dlopen(candidate.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (handle) break;
+        const char* dl_error = dlerror();
+        if (!errors.empty()) errors += "; ";
+        errors += candidate + ": " +
+                  (dl_error ? dl_error : "dlopen failed");
+    }
     dxvk_handle() = handle;
     if (!handle) {
-        const char* dl_error = dlerror();
-        error = dl_error ? dl_error : "dlopen failed";
+        error = errors.empty() ? "dlopen failed" : errors;
         return false;
     }
     for (const char* symbol :

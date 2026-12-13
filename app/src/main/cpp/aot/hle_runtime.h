@@ -71,6 +71,15 @@ void hle_set_wndproc_runner(HleWndProcRunner runner);
 bool hle_proc_binding(uint64_t token, std::string& dll,
                       std::string& symbol);
 size_t hle_window_count();
+#include <vector>
+std::vector<uint64_t> hle_window_handles();
+// Accessors for the remaining-import HLE batch.
+std::string hle_game_root();
+int hle_screen_width();
+int hle_screen_height();
+void hle_mouse_pos(int& x, int& y);
+void hle_set_last_error(uint32_t error);
+void hle_set_debug_string(const std::string& text);
 
 // Diagnostics / tests.
 uint32_t hle_last_error();

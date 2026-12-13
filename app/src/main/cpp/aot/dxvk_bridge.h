@@ -63,6 +63,17 @@ bool dxvk_available();
 // resolve D3D11CreateDevice / CreateDXGIFactory1. Returns false
 // with `error` set when the library or symbols are missing.
 bool dxvk_load_library(const std::string& path, std::string& error);
+// Candidate dlopen names for a DXVK library path, in try order:
+// the bare soname first (Android's linker resolves it from the
+// APK/nativeLibraryDir namespace even when native libs are NOT
+// extracted -- the device failure this fixes: nativeLibraryDir
+// reported .../lib/arm64, the full path did not exist because
+// extractNativeLibs was off, and dlopen(full path) failed with
+// "not found" while the library sat in lib/arm64-v8a/ in the
+// APK), then the given path, then arm64 <-> arm64-v8a directory
+// variants of it.
+std::vector<std::string> dxvk_library_candidates(
+    const std::string& path);
 // Resolved host entry points (0 until loaded), for the thunk layer.
 uint64_t dxvk_entry_address(const std::string& symbol);
 // Hand the launcher ANativeWindow to the DXVK Android WSI backend

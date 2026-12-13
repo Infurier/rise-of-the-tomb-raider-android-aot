@@ -873,6 +873,152 @@ int main(int argc, char** argv) {
     }
 
 
+
+    // DXVK dlopen candidates: soname first, arm64 <-> arm64-v8a.
+    {
+        auto cands = dxvk_library_candidates(
+            "/data/app/x/com.rottr.android-y/lib/arm64/"
+            "libdxvk_d3d11.so");
+        assert(!cands.empty() && cands[0] == "libdxvk_d3d11.so");
+        bool saw_v8a = false, saw_given = false;
+        for (auto& c : cands) {
+            saw_v8a |= c.find("/lib/arm64-v8a/libdxvk_d3d11.so") !=
+                       std::string::npos;
+            saw_given |= c.find("/lib/arm64/libdxvk_d3d11.so") !=
+                         std::string::npos;
+        }
+        assert(saw_v8a && saw_given);
+        std::string error;
+        assert(!dxvk_load_library(
+            "/data/app/x/lib/arm64/libdxvk_d3d11.so", error));
+        assert(error.find("libdxvk_d3d11.so") != std::string::npos);
+    }
+
+    // Remaining HLE batch.
+    {
+        uint64_t args[12] = {};
+        uint64_t ret = 0;
+        // SRW lock round-trip + try.
+        uint64_t srw = 0;
+        args[0] = uint64_t(uintptr_t(&srw));
+        assert(hle_call("KERNEL32.dll", "InitializeSRWLock", args,
+                        ret) == HleCallResult::kOk);
+        assert(hle_call("KERNEL32.dll", "AcquireSRWLockExclusive",
+                        args, ret) == HleCallResult::kOk);
+        assert(hle_call("KERNEL32.dll", "ReleaseSRWLockExclusive",
+                        args, ret) == HleCallResult::kOk);
+        assert(hle_call("KERNEL32.dll", "TryAcquireSRWLockShared",
+                        args, ret) == HleCallResult::kOk && ret == 1);
+        assert(hle_call("KERNEL32.dll", "ReleaseSRWLockShared", args,
+                        ret) == HleCallResult::kOk);
+        // UTF-8 <-> UTF-16 conversion.
+        uint16_t wide_buf[32] = {};
+        args[0] = 65001; args[1] = 0;
+        args[2] = uint64_t(uintptr_t("Lara"));
+        args[3] = -1;
+        args[4] = uint64_t(uintptr_t(wide_buf));
+        args[5] = 32;
+        assert(hle_call("KERNEL32.dll", "MultiByteToWideChar", args,
+                        ret) == HleCallResult::kOk && ret == 5);
+        assert(wide_buf[0] == 'L' && wide_buf[4] == 0);
+        char narrow_buf[32] = {};
+        args[2] = uint64_t(uintptr_t(wide_buf));
+        args[4] = uint64_t(uintptr_t(narrow_buf));
+        assert(hle_call("KERNEL32.dll", "WideCharToMultiByte", args,
+                        ret) == HleCallResult::kOk && ret == 5);
+        assert(std::string(narrow_buf) == "Lara");
+        // Time: FILETIME now is after 2020, SYSTEMTIME round-trip.
+        uint64_t ft = 0;
+        args[0] = uint64_t(uintptr_t(&ft));
+        assert(hle_call("KERNEL32.dll", "GetSystemTimeAsFileTime",
+                        args, ret) == HleCallResult::kOk);
+        assert(ft > 132223104000000000ull);
+        uint16_t st[8] = {2026, 12, 0, 13, 12, 0, 0, 0};
+        uint64_t ft2 = 0;
+        args[0] = uint64_t(uintptr_t(st));
+        args[1] = uint64_t(uintptr_t(&ft2));
+        assert(hle_call("KERNEL32.dll", "SystemTimeToFileTime", args,
+                        ret) == HleCallResult::kOk && ret == 1);
+        uint16_t st2[8] = {};
+        args[0] = uint64_t(uintptr_t(&ft2));
+        args[1] = uint64_t(uintptr_t(st2));
+        assert(hle_call("KERNEL32.dll", "FileTimeToSystemTime", args,
+                        ret) == HleCallResult::kOk && ret == 1);
+        assert(st2[0] == 2026 && st2[1] == 12 && st2[3] == 13);
+        // Display settings: 120 Hz model, invalid mode fails.
+        hle_set_screen_size(2772, 1280);
+        uint8_t devmode[220] = {};
+        args[0] = 0; args[1] = uint64_t(-1);
+        args[2] = uint64_t(uintptr_t(devmode));
+        assert(hle_call("USER32.dll", "EnumDisplaySettingsW", args,
+                        ret) == HleCallResult::kOk && ret == 1);
+        uint32_t width = 0, freq = 0;
+        std::memcpy(&width, devmode + 172, 4);
+        std::memcpy(&freq, devmode + 184, 4);
+        assert(width == 2772 && freq == 120);
+        args[1] = 7;
+        assert(hle_call("USER32.dll", "EnumDisplaySettingsW", args,
+                        ret) == HleCallResult::kOk && ret == 0);
+        // Clipboard round-trip.
+        args[0] = 1;
+        args[1] = uint64_t(uintptr_t("ROTTR"));
+        assert(hle_call("USER32.dll", "SetClipboardData", args, ret) ==
+                   HleCallResult::kOk && ret != 0);
+        args[0] = 1;
+        assert(hle_call("USER32.dll", "GetClipboardData", args, ret) ==
+                   HleCallResult::kOk && ret != 0);
+        assert(std::string(reinterpret_cast<const char*>(
+                   uintptr_t(ret))) == "ROTTR");
+        // Honest failures: Bink, COM, internet, cert, SetupDi empty.
+        args[0] = uint64_t(uintptr_t("movie.bik"));
+        assert(hle_call("bink2w64.dll", "BinkOpen", args, ret) ==
+                   HleCallResult::kOk && ret == 0);
+        assert(hle_call("ole32.dll", "CoCreateInstance", args, ret) ==
+               HleCallResult::kHonestFailure);
+        assert(ret == 0x80040154ull);
+        assert(hle_call("WININET.dll", "InternetOpenA", args, ret) ==
+                   HleCallResult::kOk && ret == 0);
+        args[0] = 0; args[1] = 0; args[2] = 0; args[3] = 0;
+        assert(hle_call("SETUPAPI.dll", "SetupDiGetClassDevsW", args,
+                        ret) == HleCallResult::kOk && ret != 0);
+        uint64_t devs = ret;
+        args[0] = devs; args[1] = 0; args[2] = 0;
+        assert(hle_call("SETUPAPI.dll", "SetupDiEnumDeviceInfo", args,
+                        ret) == HleCallResult::kOk && ret == 0);
+        args[0] = devs;
+        assert(hle_call("SETUPAPI.dll",
+                        "SetupDiDestroyDeviceInfoList", args, ret) ==
+                   HleCallResult::kOk && ret == 1);
+        // Named event: create + open same name, waitable timer fires.
+        uint16_t event_name[] = {'R', 'O', 'T', 'T', 'R', 0};
+        args[0] = 0; args[1] = uint64_t(uintptr_t(event_name));
+        args[2] = 1; args[3] = 0;  // manual-reset
+        assert(hle_call("KERNEL32.dll", "CreateEventExW", args, ret) ==
+                   HleCallResult::kOk && ret != 0);
+        uint64_t event_handle = ret;
+        args[0] = 0; args[1] = 0;
+        args[2] = uint64_t(uintptr_t(event_name));
+        assert(hle_call("KERNEL32.dll", "OpenEventW", args, ret) ==
+                   HleCallResult::kOk && ret == event_handle);
+        args[0] = 0; args[1] = 0; args[2] = 0;
+        assert(hle_call("KERNEL32.dll", "CreateWaitableTimerA", args,
+                        ret) == HleCallResult::kOk && ret != 0);
+        uint64_t timer = ret;
+        int64_t due = -10000;  // 1 ms relative
+        args[0] = timer; args[1] = uint64_t(uintptr_t(&due));
+        args[2] = 0; args[3] = 0; args[4] = 0; args[5] = 0;
+        assert(hle_call("KERNEL32.dll", "SetWaitableTimer", args,
+                        ret) == HleCallResult::kOk && ret == 1);
+        args[0] = timer; args[1] = 5000;
+        assert(hle_call("KERNEL32.dll", "WaitForSingleObject", args,
+                        ret) == HleCallResult::kOk && ret == 0);
+        // Exception unwinding stays an honest miss.
+        assert(!hle_implemented("VCRUNTIME140.dll",
+                                "__CxxFrameHandler3"));
+        assert(!hle_implemented("KERNEL32.dll", "RaiseException"));
+        assert(!hle_implemented("USER32.dll", "DialogBoxParamW"));
+    }
+
     // DXVK probe: honest failure stages, never a fake device.
     {
         auto probe = dxvk_probe_device_swapchain(
