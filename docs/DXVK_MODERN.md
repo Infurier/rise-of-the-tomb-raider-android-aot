@@ -152,3 +152,39 @@ Vtable slot probes are bounded to the registered images. This is
 the general bridge, no per-method special case -- but it is still
 not device proof: device/swapchain creation is the next thing
 that can fail.
+
+## dxvk-modern-v3: one Vulkan device per adapter (CI #37 exit)
+
+CI #37 device log: COM ranges worked, factory/EnumAdapters worked,
+and two explicit-adapter D3D11 devices (1 level, 11_0) were created
+on the System Adreno 825. The third call -- null adapter, HARDWARE,
+no feature levels -- failed in `vkCreateDevice` with
+`VK_ERROR_FEATURE_NOT_PRESENT`, safe mode identically, and the game
+exited cleanly before any swap chain.
+
+Source check rejected the obvious fixes. The wrapper passes guest
+arguments through unchanged (only the DEBUG flag is stripped).
+3.2.1's null-adapter path already creates a DXGI factory and
+enumerates adapter 0, which is the same singleton `DxvkInstance`
+and the same `DxvkAdapter` as the explicit calls, so routing the
+null adapter in the wrapper would be a no-op. Feature levels are
+examined only after `createDevice()` (no levels means DXVK's
+default 11_0..9_1 list), so they cannot cause this. The logged
+enabled extensions/features were identical for the successful,
+failing and safe-mode attempts. Old DXVK 1.9 returned `hr=1` for
+this call: `S_FALSE`, its answer when device, context and swap
+chain outputs are all null -- a no-output feature-level probe that
+nevertheless creates and discards a full Vulkan device. After it,
+the old log creates the real explicit device, the swap chain, and
+later another null-adapter device, so bypassing only the probe
+would leave the next real device to hit the same driver limit.
+
+v3 therefore reuses one `DxvkDevice` per `DxvkAdapter` for every
+D3D11 device and probe in the process (mutex-guarded, logged as
+`dxvk-modern-v3 shared Vulkan device created/reused call=N`), and
+the wrapper logs exact create-device arguments and output pointers.
+D3D11 devices, contexts and swap chains remain separate; graphics,
+caches and drivers are untouched, cutscene stretch is still
+missing. Remaining risk is real: shared-device behaviour,
+swap-chain creation, first Present, resume and Turnip are all
+still unproven on device.

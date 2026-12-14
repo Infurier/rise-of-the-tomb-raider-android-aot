@@ -194,6 +194,7 @@ jobs:
           grep -m1 -F 'dxvk-modern-v2 com range %s code' /tmp/libmain.strings
           grep -m1 -F 'dxvk-modern-v2 FAILED com range registration' /tmp/libmain.strings
           grep -m1 -F 'dxvk-modern-v2 DXVK 3.2.1 libs-wired=%d/2' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v3 create-device adapter=%p' /tmp/libmain.strings
           cc -std=c11 -Wall -Wextra -Werror tests/test_native_ranges.c -o /tmp/test_native_ranges && /tmp/test_native_ranges
           grep -m1 -F 'cutscene=missing' /tmp/libmain.strings
           grep -m1 -F 'gpu-profiler=dropped' /tmp/libmain.strings
@@ -210,6 +211,8 @@ jobs:
           grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 (83247ae)' /tmp/dxvk_d3d11.strings
           grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 (83247ae)' /tmp/dxvk_dxgi.strings
           grep -m1 -F 'Found device:' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v3 shared Vulkan device reused call=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v3 shared Vulkan device created call=' /tmp/dxvk_dxgi.strings
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep NEEDED
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q 'libdxvk_d3d11.so'
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q 'libdxvk_dxgi.so'

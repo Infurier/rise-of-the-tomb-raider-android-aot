@@ -290,6 +290,60 @@ patch(P,
       "        m_rottrSurfaceGen = hp->surface_gen();\n"
       "    }\n")
 
+# ---- One Vulkan device per adapter (dxvk-modern-v3) ----------------
+# CI #37 device evidence: two explicit-adapter D3D11 devices were
+# created successfully, then the game's no-output feature-level
+# probe (null adapter, HARDWARE, no levels; S_FALSE on DXVK 1.9)
+# failed in vkCreateDevice with VK_ERROR_FEATURE_NOT_PRESENT, and
+# safe mode failed identically. The enabled extension/feature dump
+# was byte-identical for success, failure and safe mode, and the
+# null-adapter path in 3.2.1 already resolves through the same
+# DXGI singleton instance and the same DxvkAdapter, so this is not
+# adapter routing or a feature-level request: feature levels are
+# only examined after createDevice(). The System Adreno driver
+# rejects another logical device with this feature set while the
+# earlier ones exist. Reuse one DxvkDevice per adapter for every
+# D3D11 device/probe in the process instead of creating a new
+# VkDevice each time. D3D11 devices, contexts and swap chains stay
+# separate objects; DXVK contexts/submission are already the
+# multi-context path. The adapter<->device Rc cycle deliberately
+# keeps it for process life (one game process, no in-process
+# restart); importDevice is untouched.
+patch("src/dxvk/dxvk_adapter.h",
+      '#include "../util/util_gdi.h"',
+      '#include "../util/thread.h"\n#include "../util/util_gdi.h"')
+patch("src/dxvk/dxvk_adapter.h",
+      "    Rc<DxvkDevice> createDevice(bool safeMode);",
+      "    dxvk::mutex             m_rottrDeviceMutex;\n"
+      "    Rc<DxvkDevice>          m_rottrSharedDevice;\n"
+      "    uint32_t                m_rottrDeviceCalls = 0;\n\n"
+      "    Rc<DxvkDevice> createDevice(bool safeMode);")
+patch("src/dxvk/dxvk_adapter.cpp",
+      "  Rc<DxvkDevice> DxvkAdapter::createDevice() {\n"
+      "    Rc<DxvkDevice> device = createDevice(false);\n\n"
+      "    if (!device)\n"
+      "      device = createDevice(true);\n\n"
+      "    if (!device)\n"
+      '      throw DxvkError("Failed to initialize DXVK device.");\n\n'
+      "    return device;\n"
+      "  }",
+      "  Rc<DxvkDevice> DxvkAdapter::createDevice() {\n"
+      "    std::lock_guard lock(m_rottrDeviceMutex);\n"
+      "    uint32_t call = ++m_rottrDeviceCalls;\n\n"
+      "    if (m_rottrSharedDevice) {\n"
+      '      Logger::warn(str::format("dxvk-modern-v3 shared Vulkan device reused call=", call, " cutscene=missing"));\n'
+      "      return m_rottrSharedDevice;\n"
+      "    }\n\n"
+      "    Rc<DxvkDevice> device = createDevice(false);\n\n"
+      "    if (!device)\n"
+      "      device = createDevice(true);\n\n"
+      "    if (!device)\n"
+      '      throw DxvkError("Failed to initialize DXVK device.");\n\n'
+      "    m_rottrSharedDevice = device;\n"
+      '    Logger::warn(str::format("dxvk-modern-v3 shared Vulkan device created call=", call, " cutscene=missing"));\n'
+      "    return device;\n"
+      "  }")
+
 print("DXVK 3.2.1 Android patches applied")
 PY
 

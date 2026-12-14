@@ -633,15 +633,32 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
         }
     }
     flags &= ~uint32_t(D3D11_CREATE_DEVICE_DEBUG);
+    {   // dxvk-modern-v3: exact guest arguments, sparse (device
+        // creation only). CI #37's failing call was the no-output
+        // feature-level probe DXVK answers S_FALSE for; prove the
+        // output pointers and requested levels instead of inferring
+        // them. Arguments are passed through unchanged.
+        char lv[96] = "-";
+        if (levels && nlevels) {
+            size_t n = 0;
+            for (uint32_t i = 0; i < nlevels && i < 8; i++)
+                n += size_t(std::snprintf(lv + n, sizeof lv - n, "%s%#x", i ? "," : "",
+                                          unsigned(static_cast<const uint32_t*>(levels)[i])));
+        }
+        w64_log_error("[d3d11] dxvk-modern-v3 create-device adapter=%p driver=%u flags=%#x sdk=%u levels=%u [%s] out-device=%d out-level=%d out-context=%d probe=%d",
+                      adapter, driver, flags, sdk, nlevels, lv,
+                      device != nullptr, level != nullptr, context != nullptr,
+                      !device && !context);
+    }
     HRESULT hr = D3D11CreateDevice(static_cast<IDXGIAdapter*>(adapter), D3D_DRIVER_TYPE(driver), nullptr, flags,
                                    static_cast<const D3D_FEATURE_LEVEL*>(levels), nlevels, sdk,
                                    reinterpret_cast<ID3D11Device**>(device), static_cast<D3D_FEATURE_LEVEL*>(level),
                                    reinterpret_cast<ID3D11DeviceContext**>(context));
-    unsigned fl = 0;
-    if (device && *device) fl = static_cast<ID3D11Device*>(*device)->GetFeatureLevel();
+    unsigned fl = level ? *static_cast<const uint32_t*>(level) : 0;
+    if (!fl && device && *device) fl = static_cast<ID3D11Device*>(*device)->GetFeatureLevel();
     w64_log("[d3d11] D3D11CreateDevice(adapter %p, driver %u, flags %#x, %u levels) -> %#x, feature level %#x",
             adapter, driver, flags, nlevels, unsigned(hr), fl);
-    if (hr != 0)
+    if (FAILED(hr))
         w64_log_error("[d3d11] D3D11CreateDevice failed hr=%#x adapter=%p driver=%u flags=%#x levels=%u",
                       unsigned(hr), adapter, driver, flags, nlevels);
     return hr;
