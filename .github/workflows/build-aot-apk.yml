@@ -163,6 +163,9 @@ jobs:
           grep -m1 -F "auto-Enter OFF (no profile/game pulses" /tmp/libmain.strings
           ! grep -q -F "profile dialog YES" /tmp/libmain.strings
           grep -m1 -F 'ice-launcher-v2 pad-nav=1 aot-cache-clear=1' /tmp/dex.strings
+          grep -m1 -F 'native-touch-v1 states=nav,game,weapon,aim' /tmp/dex.strings
+          grep -m1 -F 'native-touch-v1 touch pad active' /tmp/libmain.strings
+          ! grep -q -F 'Touch ✕' /tmp/dex.strings
           ! grep -q -F "remake-menu-v1" /tmp/dex.strings
           grep -m1 -F "core-only-v1" /tmp/libmain.strings
           grep -m1 -F "fix=fix-v1" /tmp/libmain.strings

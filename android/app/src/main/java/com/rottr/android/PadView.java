@@ -4,119 +4,150 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.util.SparseArray;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * Xbox gamepad layout overlay for Rise of the Tomb Raider: LT/LB and
- * RT/RB shoulders, D-pad, left/right sticks, coloured A/B/X/Y, View/Menu.
- * The game prompts A/B at its dialogs ("A YES / B NO"), so A/B here are
- * the confirm/cancel buttons. Internally every button drives XInput
- * pad 0 + Windows.Gaming.Input (the game sees its original Xbox
- * controller) AND, for most buttons, a matching keyboard key (A=Enter
- * and B=Esc at dialogs; A=Enter again and B=C crouch in gameplay --
- * jump is the XInput A bit itself, no Space is sent), because the
- * game also asks for keyboard input and only reads keys via raw
- * input. The D-pad is the exception: XInput bits only, never arrow
- * keys, and the sticks are axes only, never D-pad bits -- stick,
- * D-pad and buttons stay fully separate inputs. No keyboard grid.
- * Drag anywhere else = camera look; a real hardware gamepad still works
- * alongside (merged in native code) and hides this overlay.
+ * native-touch-v1: semantic ice-glass touch controls for Rise of the
+ * Tomb Raider, NOT an Xbox pad drawn on the screen.
+ *
+ * States (dynamic, never everything at once):
+ *  - NAV (initial, so the game menus work from the first second):
+ *    separate glass arrow circles, CONFIRM, BACK, both sticks (axes
+ *    only, map pan / menu stick), tap-empty = mouse click, and a PLAY
+ *    pill to gameplay. No cursor/context signal gates anything: that
+ *    signal is unreliable (menus may hide the cursor, no cutscene /
+ *    combat / weapon signal), so the user switches state explicitly.
+ *  - Normal gameplay: move stick, camera stick, a curved arc around
+ *    the camera stick (big JUMP nearest the thumb, then DODGE,
+ *    INTERACT, AIM, small MELEE and INSTINCT), small SPRINT above the
+ *    move stick, one small weapon chip beside the move stick, and
+ *    small NAV / HEAL / MAP / PAUSE under the top-right HUD pill.
+ *  - Weapon bar: tapping the chip opens BOW / PISTOL / SHOTGUN /
+ *    RIFLE (original Canvas icons + labels, no game art, no fake
+ *    ammo); a tap switches and the bar auto-hides (also on timeout).
+ *    The chip says WEAPON until the first tap, because the truly
+ *    equipped weapon cannot be known here; after that it shows the
+ *    last-selected weapon only.
+ *  - Combat: holding AIM swaps the arc to big FIRE + RELOAD +
+ *    SPECIAL + ZOOM; releasing AIM hides them and clears any of
+ *    those pointers still down, so RT can never stick.
+ *
+ * Verified mapping (official Xbox manual / Stella / Prima), XInput
+ * pad 0 is primary for every action:
+ *   Bow D-pad Up, Pistol Down, Rifle Right, Shotgun Left (XInput
+ *   bits only, never arrow keys); Jump A; Interact X; Reload X while
+ *   aiming; Dodge B; Melee Y; Aim hold LT; Fire RT; Special ammo RB
+ *   while aiming; Heal hold LB; Map View/Back; Pause Menu/Start;
+ *   Survival Instinct R3; Sprint L3; Zoom R3 while aiming.
+ * Keyboard is sent ONLY where it is proven useful and safe: NAV
+ * CONFIRM also Enter, NAV BACK also Esc. The old semantic-wrong
+ * mirrors (LB=Shift, Y=Tab, RB=F, Back=M, B=C, ...) are gone, and
+ * aim/fire send no mouse buttons (that could flip the game to
+ * keyboard/mouse prompts and double-send the trigger). There is no
+ * SKIP button: ROTTR's cutscene-skip input is unproven, and a
+ * guessed one (e.g. Shadow's hold-View) must not ship.
+ *
+ * No top-of-screen touch toggle: Auto shows touch when no real pad
+ * is connected, hides it for a real pad and brings it back on
+ * removal; Always On always shows it; Off always hides it.
+ * Multitouch: one pointer owns one control, one pointer per stick,
+ * pointer up clears exactly its control, cancel / pause / focus
+ * loss clears everything. No free-drag mouse look in gameplay (the
+ * camera stick owns the camera); NAV keeps tap-to-click only.
  */
 public class PadView extends View {
     static final int DPAD_UP = 0x1, DPAD_DOWN = 0x2, DPAD_LEFT = 0x4, DPAD_RIGHT = 0x8;
     static final int START = 0x10, BACK = 0x20, LS = 0x40, RS = 0x80, LB = 0x100, RB = 0x200;
     static final int A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
     static final int LT = 1 << 16, RT = 1 << 17;
+    static final String MARKER = "native-touch-v1";
 
-    private static final int GAME = 0, ALWAYS = 2;
-
-    static final String PREF_PAD_CUSTOM = "pad_custom"; // id:fx,fy,size;... normalized
+    // Old Xbox-layout coords are deliberately never read again.
+    static final String PREF_PAD_CUSTOM = "pad_custom";
     static final String PREF_PAD_OPACITY = "pad_opacity"; // 20..100 %
-    private static final class Btn {
-        final String id;
-        final String glyph, label;
-        float customFx = -1, customFy = -1, customSize = 1f, defR;
-        final int bits, vk, kind;
-        final RectF r = new RectF();
-        Btn(String id, String glyph, String label, int bits, int kind) {
-            this.id = id; this.glyph = glyph; this.label = label; this.bits = bits; this.vk = 0; this.kind = kind;
+    static final String PREF_NATIVE_SCALE = "native_touch_v1_scale"; // 80..120 %
+
+    private static final int STATE_NAV = 0, STATE_GAME = 1;
+    // Owner codes: >=0 = control index, these are the rest.
+    private static final int OWN_EMPTY = -2, OWN_MOVE = -1, OWN_CAMERA = -4,
+            OWN_CHIP = -5, OWN_PLAY = -6, OWN_WEAPON0 = -10; // -10..-13 weapon cells
+
+    private static final class Ctrl {
+        final String id, label, icon;
+        final int bits, vk;
+        float cx, cy, r;
+        Ctrl(String id, String label, String icon, int bits, int vk) {
+            this.id = id; this.label = label; this.icon = icon; this.bits = bits; this.vk = vk;
         }
     }
 
-    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG),
-            text = new Paint(Paint.ANTI_ALIAS_FLAG), small = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Btn[] btns = {
-        // Xbox layout: shoulders, face buttons, dpad, stick clicks, view/menu
-        new Btn("LT","LT", "", LT, GAME),
-        new Btn("LB","LB", "", LB, GAME),
-        new Btn("RT","RT", "", RT, GAME),
-        new Btn("RB","RB", "", RB, GAME),
-        new Btn("Y","Y", "", Y, GAME),
-        new Btn("X","X", "", X, GAME),
-        new Btn("B","B", "", B, GAME),
-        new Btn("A","A", "", A, GAME),
-        new Btn("DU","▲", "", DPAD_UP, GAME),
-        new Btn("DD","▼", "", DPAD_DOWN, GAME),
-        new Btn("DL","◀", "", DPAD_LEFT, GAME),
-        new Btn("DR","▶", "", DPAD_RIGHT, GAME),
-        new Btn("L3","L3", "", LS, GAME),
-        new Btn("R3","R3", "", RS, GAME),
-        new Btn("VIEW","⧉", "VIEW", BACK, GAME),
-        new Btn("MENU","☰", "MENU", START, GAME),
+    // Index order is used by layoutPad()/visible(); keep in sync.
+    private static final int C_JUMP = 0, C_DODGE = 1, C_INTERACT = 2, C_AIM = 3,
+            C_MELEE = 4, C_INSTINCT = 5, C_SPRINT = 6, C_FIRE = 7, C_RELOAD = 8,
+            C_SPECIAL = 9, C_ZOOM = 10, C_NAV = 11, C_HEAL = 12, C_MAP = 13,
+            C_PAUSE = 14, C_UP = 15, C_DOWN = 16, C_LEFT = 17, C_RIGHT = 18,
+            C_CONFIRM = 19, C_BACK = 20;
+    private final Ctrl[] ctrls = {
+        new Ctrl("jump", "JUMP", "jump", A, 0),
+        new Ctrl("dodge", "DODGE", "dodge", B, 0),
+        new Ctrl("interact", "INTERACT", "interact", X, 0),
+        new Ctrl("aim", "AIM", "aim", LT, 0),
+        new Ctrl("melee", "MELEE", "melee", Y, 0),
+        new Ctrl("instinct", "INSTINCT", "eye", RS, 0),
+        new Ctrl("sprint", "SPRINT", "sprint", LS, 0),
+        new Ctrl("fire", "FIRE", "fire", RT, 0),
+        new Ctrl("reload", "RELOAD", "reload", X, 0),
+        new Ctrl("special", "SPECIAL", "special", RB, 0),
+        new Ctrl("zoom", "ZOOM", "zoom", RS, 0),
+        new Ctrl("nav", "NAV", "nav", 0, 0),
+        new Ctrl("heal", "HEAL", "heal", LB, 0),
+        new Ctrl("map", "MAP", "map", BACK, 0),
+        new Ctrl("pause", "PAUSE", "pause", START, 0),
+        new Ctrl("up", "", "up", DPAD_UP, 0),
+        new Ctrl("down", "", "down", DPAD_DOWN, 0),
+        new Ctrl("left", "", "left", DPAD_LEFT, 0),
+        new Ctrl("right", "", "right", DPAD_RIGHT, 0),
+        new Ctrl("confirm", "CONFIRM", "check", A, 0x0D), // + Enter
+        new Ctrl("back", "BACK", "back", B, 0x1B),        // + Esc
     };
-    private final RectF toggle = new RectF();
-    private boolean shown, contextMode, editMode;
-    private float opacity = 1f;
-    private int selected = -1; // btn index, -1 = left stick, -4 = right stick
-    private float stickFx = -1, stickFy = -1, stickSize = 1f, defStickR;
-    private float rStickFx = -1, rStickFy = -1, rStickSize = 1f;
-    private boolean hasSavedLayout, hasSavedRStick, layoutAMigrated;
-    private float dragOffX, dragOffY, pinchDist;
-    // Editor group drag: D-pad (btns 8..11) is bound as one cross.
-    // The joystick is separate: drag/resize each independently.
-    private float dragStartX, dragStartY, snapStickX, snapStickY, snapRStickX, snapRStickY;
-    private final float[] snapX = new float[16], snapY = new float[16];
-    private boolean dpadNormalized;
-    private boolean dragActive; // only drag when touch started on an element
-    private static boolean isDpad(int i) { return i >= 8 && i <= 11; }
+    private static final String[] WEAPONS = {"BOW", "PISTOL", "SHOTGUN", "RIFLE"};
+    private static final int[] WEAPON_BITS = {DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT};
+
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG),
+            stroke = new Paint(Paint.ANTI_ALIAS_FLAG),
+            text = new Paint(Paint.ANTI_ALIAS_FLAG),
+            line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final String touchMode;
-    private float scale = 1f;
+    private boolean shown, editMode;
+    private int state = STATE_NAV;
+    private boolean weaponOpen;
+    private int lastWeapon = -1; // unknown until the user picks one
+    private float opacity = 1f, scale = 1f, unit = 1f;
     private int lastW, lastH;
-    private float lookX, lookY;
-    static final float LOOK_GAIN = 1.0f;
+    private float moveCx, moveCy, moveR, lx, ly;
+    private float camCx, camCy, camR, rx, ry;
+    private final RectF chip = new RectF(), play = new RectF();
+    private final RectF[] weaponCells = {new RectF(), new RectF(), new RectF(), new RectF()};
     private final SparseArray<Integer> owner = new SparseArray<>();
-    private float stickCx, stickCy, stickR, lx, ly, rsX0, rsY0;
-    private float rStickCx, rStickCy, rStickR, rx, ry;
-    private long rsT0;
-    private boolean rsMoved;
-    private int held;
+    private final SparseArray<float[]> emptyStart = new SparseArray<>(); // NAV tap tracking, per pointer
+    private int held, pulseBits;
     private final boolean[] vkDown = new boolean[256];
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable contextPoll = new Runnable() {
-        @Override public void run() {
-            {
-                try {
-                    int ctx = RottrActivity.nativeInputContext();
-                    boolean want = (ctx & 3) != 0; // cursor shown or profile prompt
-                    if (want != contextMode) {
-                        contextMode = want;
-                        // Re-map any currently held buttons under the new
-                        // context right away; invalidate() alone left the
-                        // old context's keys down until the next touch.
-                        if (editMode) invalidate(); else recompute();
-                    }
-                } catch (Throwable ignored) { }
-            }
-            handler.postDelayed(this, 400);
-        }
+    private final Runnable weaponTimeout = () -> {
+        if (weaponOpen) { weaponOpen = false; log("weapon bar auto-hide"); invalidate(); }
     };
+    private final Runnable pulseClear = () -> { pulseBits = 0; recompute(); };
+
+    private static void log(String s) { Log.i("ROTTRRecomp", "[touch] " + MARKER + " " + s); }
 
     static boolean isRealGamepad(InputDevice d) {
         if (d == null || d.isVirtual()) return false;
@@ -154,152 +185,84 @@ public class PadView extends View {
         return (n != null && !n.trim().isEmpty()) ? n.trim() : null;
     }
 
-    private static boolean hasHardwareGamepad() {
-        return !realGamepads().isEmpty();
-    }
-
     public void hideForGamepad() {
-        if (shown) {
-            shown = false;
-            release();
-            invalidate();
-        }
+        if (shown) { shown = false; clearInput("gamepad connected"); invalidate(); }
     }
 
-    /** Hardware pad unplugged: in Auto mode the touch controller comes back. */
+    /** Hardware pad unplugged: in Auto mode the touch controls come back. */
     public void showForNoGamepad() {
-        if ("auto".equals(touchMode) && !shown) {
-            shown = true;
-            invalidate();
-        }
+        if ("auto".equals(touchMode) && !shown) { shown = true; log("shown (no gamepad)"); invalidate(); }
     }
 
-    /** Resizable on-screen controller: 0.70 (small) .. 1.20 (large), 1.0 default. */
-    public void setScale(float s) {
-        scale = Math.max(0.70f, Math.min(1.20f, s));
-        if (lastW > 0 && lastH > 0) layoutPad(lastW, lastH);
-        invalidate();
-    }
-
-    public PadView(Context c, String touchMode) {
-        this(c, touchMode, 1f);
-    }
+    public PadView(Context c, String touchMode) { this(c, touchMode, 1f); }
 
     public PadView(Context c, String touchMode, float scale) {
         super(c);
         this.touchMode = touchMode;
-        this.scale = Math.max(0.70f, Math.min(1.20f, scale));
+        this.scale = Math.max(0.80f, Math.min(1.20f, scale));
         if ("on".equals(touchMode)) shown = true;
         else if ("off".equals(touchMode)) shown = false;
-        else shown = !hasHardwareGamepad();
+        else shown = realGamepads().isEmpty();
         stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(1.6f);
-        stroke.setColor(Color.argb(110, 255, 255, 255));
-        text.setColor(Color.argb(240, 255, 255, 255));
-        text.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        line.setStyle(Paint.Style.STROKE);
+        line.setStrokeCap(Paint.Cap.ROUND);
+        line.setStrokeJoin(Paint.Join.ROUND);
         text.setTextAlign(Paint.Align.CENTER);
-        small.setColor(Color.argb(220, 255, 255, 255));
-        small.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
-        small.setTextAlign(Paint.Align.CENTER);
-        loadCustom();
-        handler.postDelayed(contextPoll, 600);
-    }
-
-    @Override protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        handler.removeCallbacks(contextPoll); // never two polls
-        handler.postDelayed(contextPoll, 600);
+        // Bundled Noto Sans, same as the launcher; system sans only if
+        // the asset cannot be read.
+        try {
+            Typeface t = Typeface.createFromAsset(c.getAssets(), "fonts/NotoSans-SemiBold.ttf");
+            if (t != null) text.setTypeface(t);
+        } catch (Throwable ignored) { }
+        if (text.getTypeface() == null) text.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        loadPrefs();
+        log("mode=" + touchMode + " shown=" + shown + " state=nav scale=" + this.scale);
     }
 
     @Override protected void onDetachedFromWindow() {
-        // Stop the 400 ms poll for good: it otherwise kept this view
-        // (and, in the launcher editor, the whole activity) alive.
-        handler.removeCallbacks(contextPoll);
+        handler.removeCallbacks(weaponTimeout);
+        handler.removeCallbacks(pulseClear);
         super.onDetachedFromWindow();
     }
 
-    private void place(int i, float cx, float cy, float r) {
-        btns[i].defR = r;
-        // Size always applies: gating it on a custom position made the
-        // editor's +/- and pinch do nothing on a button never dragged.
-        r = r * btns[i].customSize;
-        if (btns[i].customFx >= 0 && lastW > 0) {
-            cx = btns[i].customFx * lastW; cy = btns[i].customFy * lastH;
-        }
-        btns[i].r.set(cx - r, cy - r, cx + r, cy + r);
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && !editMode) clearInput("focus loss");
     }
-    private int alpha(int a) { return Math.max(0, Math.min(255, Math.round(a * opacity))); }
-    private int argb(int a, int r, int g, int b) { return Color.argb(alpha(a), r, g, b); }
-    public void setEditMode(boolean e) { editMode = e; shown = true; invalidate(); }
-    public String selectedName() { return selected == -4 ? "Right Joystick" : selected < 0 ? "Left Joystick" : isDpad(selected) ? "D-Pad" : btns[selected].id; }
+
+    // ---- editor (honest and simple): the dynamic states share one
+    // geometry, so the editor adjusts global size + opacity and can
+    // reset; it does not pretend to drag individual state controls.
+    public void setEditMode(boolean e) {
+        editMode = e; shown = true;
+        if (e) { state = STATE_GAME; weaponOpen = false; owner.clear(); }
+        invalidate();
+    }
     public float getOpacity() { return opacity; }
     public void setOpacity(float o) { opacity = Math.max(0.2f, Math.min(1f, o)); invalidate(); }
-    public void adjustSelectedSize(float f) {
-        if (selected == -4) {
-            rStickSize = Math.max(0.4f, Math.min(2.2f, rStickSize * f));
-        } else if (selected < 0) {
-            // Left joystick only: D-pad/right stick untouched.
-            stickSize = Math.max(0.4f, Math.min(2.2f, stickSize * f));
-        } else if (isDpad(selected)) {
-            // D-pad only: all four buttons + cross spacing scale
-            // together, never one button alone, joystick untouched.
-            float cx = 0, cy = 0;
-            for (int i = 8; i <= 11; i++) { cx += btns[i].r.centerX(); cy += btns[i].r.centerY(); }
-            cx /= 4f; cy /= 4f;
-            for (int i = 8; i <= 11; i++) {
-                float nx = cx + (btns[i].r.centerX() - cx) * f;
-                float ny = cy + (btns[i].r.centerY() - cy) * f;
-                if (lastW > 0) { btns[i].customFx = nx / lastW; btns[i].customFy = ny / lastH; }
-                btns[i].customSize = Math.max(0.4f, Math.min(2.2f, btns[i].customSize * f));
-            }
-        } else {
-            btns[selected].customSize = Math.max(0.4f, Math.min(2.2f, btns[selected].customSize * f));
-        }
+    public void adjustScale(float f) {
+        scale = Math.max(0.80f, Math.min(1.20f, scale * f));
         if (lastW > 0) layoutPad(lastW, lastH);
         invalidate();
     }
     public void resetCustom() {
-        for (Btn b : btns) { b.customFx = b.customFy = -1; b.customSize = 1f; }
-        stickFx = stickFy = -1; stickSize = 1f; rStickFx = rStickFy = -1; rStickSize = 1f; opacity = 1f;
+        scale = 1f; opacity = 1f;
         if (lastW > 0) layoutPad(lastW, lastH);
         invalidate();
     }
-    private void loadCustom() {
+    private void loadPrefs() {
         try {
-            android.content.SharedPreferences p = getContext().getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE);
+            android.content.SharedPreferences p =
+                    getContext().getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE);
             opacity = Math.max(0.2f, Math.min(1f, p.getInt(PREF_PAD_OPACITY, 100) / 100f));
-            String v = p.getString(PREF_PAD_CUSTOM, "");
-            if (v == null || v.isEmpty()) return;
-            hasSavedLayout = true;
-            for (String part : v.split(";")) {
-                String[] kv = part.split(":");
-                if (kv.length != 2) continue;
-                String[] n = kv[1].split(",");
-                if (n.length != 3) continue;
-                float fx = Float.parseFloat(n[0]), fy = Float.parseFloat(n[1]), sz = Float.parseFloat(n[2]);
-                if ("STICK".equals(kv[0])) { stickFx = fx; stickFy = fy; stickSize = sz; continue; }
-                if ("RSTICK".equals(kv[0])) { rStickFx = fx; rStickFy = fy; rStickSize = sz; hasSavedRStick = true; continue; }
-                for (Btn b : btns) if (b.id.equals(kv[0])) { b.customFx = fx; b.customFy = fy; b.customSize = sz; }
-            }
+            scale = Math.max(0.80f, Math.min(1.20f, p.getInt(PREF_NATIVE_SCALE, 100) / 100f));
         } catch (Exception ignored) { }
     }
     public void saveCustom() {
-        StringBuilder sb = new StringBuilder();
-        // Save every element (even untouched) so editor layout is exact in game.
-        for (Btn b : btns) {
-            float fx = b.customFx >= 0 ? b.customFx : (lastW > 0 ? b.r.centerX() / lastW : 0);
-            float fy = b.customFy >= 0 ? b.customFy : (lastH > 0 ? b.r.centerY() / lastH : 0);
-            sb.append(b.id).append(':').append(fx).append(',').append(fy).append(',').append(b.customSize).append(';');
-        }
-        float sfx = stickFx >= 0 ? stickFx : (lastW > 0 ? stickCx / lastW : 0);
-        float sfy = stickFy >= 0 ? stickFy : (lastH > 0 ? stickCy / lastH : 0);
-        sb.append("STICK:").append(sfx).append(',').append(sfy).append(',').append(stickSize).append(';');
-        float rsfx = rStickFx >= 0 ? rStickFx : (lastW > 0 ? rStickCx / lastW : 0);
-        float rsfy = rStickFy >= 0 ? rStickFy : (lastH > 0 ? rStickCy / lastH : 0);
-        sb.append("RSTICK:").append(rsfx).append(',').append(rsfy).append(',').append(rStickSize);
         getContext().getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE).edit()
-            .putString(PREF_PAD_CUSTOM, sb.toString())
-            .putInt(PREF_PAD_OPACITY, Math.round(opacity * 100)).apply();
+                .putInt(PREF_NATIVE_SCALE, Math.round(scale * 100))
+                .putInt(PREF_PAD_OPACITY, Math.round(opacity * 100))
+                .remove(PREF_PAD_CUSTOM).apply();
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -307,219 +270,442 @@ public class PadView extends View {
         layoutPad(w, h);
     }
 
+    private void place(int i, float cx, float cy, float r) { ctrls[i].cx = cx; ctrls[i].cy = cy; ctrls[i].r = r; }
+
+    /**
+     * One geometry for device and mocks. u = min(w,h)/12 * scale
+     * (106.7 px at 2772x1280, scale 1). The arc is a real curve
+     * around the camera stick, not a row: centres sweep from the
+     * right edge up and inwards, sizes shrink with distance.
+     */
     private void layoutPad(int w, int h) {
-        if (!dpadNormalized && w > 0) {
-            dpadNormalized = true;
-            boolean any = false; float cx = 0, cy = 0, sz = 0; int n = 0;
-            for (int i = 8; i <= 11; i++) if (btns[i].customFx >= 0) {
-                any = true; cx += btns[i].customFx * w; cy += btns[i].customFy * h; sz += btns[i].customSize; n++;
-            }
-            if (any && n > 0) {
-                // Old saves could have the four D-pad buttons scattered
-                // (dragged one by one). Re-form the bound cross around
-                // their centre so the group starts intact.
-                cx /= n; cy /= n; sz /= n;
-                float dd = Math.min(w, h) / 12f * scale * 1.02f * sz;
-                float[][] off = {{0, -dd}, {0, dd}, {-dd, 0}, {dd, 0}};
-                for (int i = 8; i <= 11; i++) {
-                    btns[i].customFx = (cx + off[i - 8][0]) / w;
-                    btns[i].customFy = (cy + off[i - 8][1]) / h;
-                    btns[i].customSize = sz;
-                }
-            }
-        }
-        // Controller scaling (Tweaks): one unit drives every button,
-        // stick and anchor, so the whole pad grows/shrinks together.
-        if (!layoutAMigrated) {
-            layoutAMigrated = true;
-            if (hasSavedLayout && !hasSavedRStick) {
-                // Layout A migration: old saves have ABXY/R3 where the
-                // right (camera) joystick now lives. Reset only those
-                // to Layout A defaults; every other custom element and
-                // the left stick/D-pad stay exactly as saved.
-                for (int i : new int[]{4, 5, 6, 7, 13}) {
-                    btns[i].customFx = btns[i].customFy = -1; btns[i].customSize = 1f;
-                }
-            }
-        }
         float u = Math.min(w, h) / 12f * scale;
-        defStickR = u * 1.75f; stickR = defStickR * stickSize; stickCx = u * 2.45f; stickCy = h - u * 2.65f;
-        if (stickFx >= 0) { stickCx = stickFx * w; stickCy = stickFy * h; }
-        rStickR = defStickR * rStickSize; rStickCx = w - u * 2.45f; rStickCy = h - u * 2.65f;
-        if (rStickFx >= 0) { rStickCx = rStickFx * w; rStickCy = rStickFy * h; }
-        // All four shoulders EXACTLY the same size (RT looked smaller)
-        // and on the same top level: LB first then LT on its side at
-        // top-left, RB then RT top-right (below the HUD pill), per
-        // user layout 2026-12-12.
-        float shR = u * 0.74f;
-        place(1, u * 1.7f, u * 2.35f, shR);                 // LB first (top-left)
-        place(0, u * 3.6f, u * 2.35f, shR);                 // LT on its side
-        place(3, w - u * 3.6f, u * 2.35f, shR);             // RB
-        place(2, w - u * 1.7f, u * 2.35f, shR);             // RT
-        // ABXY diamond right side
-        float fx = w - u * 3.1f, fy = h - u * 6.35f, fr = u * 0.82f, fd = u * 1.55f; // ABXY above right stick (Layout A)
-        place(4, fx, fy - fd, fr);                          // Y
-        place(5, fx - fd, fy, fr);                          // X
-        place(6, fx + fd, fy, fr);                          // B
-        place(7, fx, fy + fd, fr);                          // A
-        // D-pad cross where L3 used to be, a little higher. Default
-        // anchor is fixed (not the joystick centre) so moving or
-        // resizing the joystick never drags the D-pad with it.
-        float dx = u * 2.45f, dy = h - u * 5.95f, dr = u * 0.58f, dd = u * 1.02f;
-        place(8, dx, dy - dd, dr); place(9, dx, dy + dd, dr);
-        place(10, dx - dd, dy, dr); place(11, dx + dd, dy, dr);
-        // Stick clicks on the same bottom level, mirror-symmetric:
-        // L3 left-inner, R3 right-inner, identical size and height.
-        place(12, u * 7.6f, h - u * 1.7f, u * 0.58f);       // L3 (same level as R3)
-        place(13, w - u * 7.6f, h - u * 1.7f, u * 0.58f);  // R3
-        place(14, w / 2f - u * 1.7f, h - u * 1.35f, u * 0.72f); // VIEW
-        place(15, w / 2f + u * 1.7f, h - u * 1.35f, u * 0.72f); // MENU
-        toggle.set(w / 2f - u * 0.95f, u * 0.25f, w / 2f + u * 0.95f, u * 0.95f);
-        text.setTextSize(u * 0.52f);
-        small.setTextSize(u * 0.30f);
+        unit = u;
+        moveR = u * 1.55f; moveCx = u * 2.35f; moveCy = h - u * 2.45f;
+        camR = u * 1.55f; camCx = w - u * 3.50f; camCy = h - u * 2.45f;
+        // Arc, normal. JUMP biggest, nearest the camera thumb.
+        place(C_JUMP,     w - u * 1.10f, h - u * 3.80f, u * 0.92f);
+        place(C_DODGE,    w - u * 0.95f, h - u * 5.70f, u * 0.70f);
+        place(C_INTERACT, w - u * 2.18f, h - u * 7.15f, u * 0.77f);
+        place(C_AIM,      w - u * 4.15f, h - u * 7.60f, u * 0.85f);
+        place(C_MELEE,    w - u * 5.90f, h - u * 6.70f, u * 0.62f);
+        place(C_INSTINCT, w - u * 6.65f, h - u * 5.00f, u * 0.58f);
+        place(C_SPRINT,   u * 2.35f,     h - u * 4.95f, u * 0.58f);
+        // Arc, combat (AIM held): same curve, FIRE biggest.
+        place(C_FIRE,     w - u * 1.15f, h - u * 3.80f, u * 0.98f);
+        place(C_RELOAD,   w - u * 0.95f, h - u * 5.75f, u * 0.72f);
+        place(C_SPECIAL,  w - u * 2.18f, h - u * 7.15f, u * 0.77f);
+        place(C_ZOOM,     w - u * 5.90f, h - u * 6.70f, u * 0.62f);
+        // Small top row under the HUD pill (HUD ends ~u*0.7 down).
+        float ty = u * 1.80f, tr = u * 0.58f;
+        place(C_PAUSE, w - u * 0.95f, ty, tr);
+        place(C_MAP,   w - u * 2.35f, ty, tr);
+        place(C_HEAL,  w - u * 3.75f, ty, tr);
+        place(C_NAV,   w - u * 5.15f, ty, tr);
+        // NAV: separate glass arrow circles beside the move stick,
+        // CONFIRM/BACK on the arc slots, PLAY pill bottom centre.
+        float ax = u * 6.40f, ay = h - u * 3.20f, ar = u * 0.62f, ad = u * 1.38f;
+        place(C_UP, ax, ay - ad, ar); place(C_DOWN, ax, ay + ad, ar);
+        place(C_LEFT, ax - ad, ay, ar); place(C_RIGHT, ax + ad, ay, ar);
+        place(C_CONFIRM, w - u * 1.10f, h - u * 3.80f, u * 0.92f);
+        place(C_BACK,    w - u * 0.95f, h - u * 5.70f, u * 0.70f);
+        play.set(w / 2f - u * 1.45f, h - u * 1.45f, w / 2f + u * 1.45f, h - u * 0.45f);
+        // Weapon chip beside the move stick; bar grows from the same spot.
+        chip.set(u * 4.30f, moveCy - u * 0.52f, u * 7.05f, moveCy + u * 0.52f);
+        float bw = u * 1.82f, bx = u * 4.30f, by = moveCy - u * 0.72f;
+        for (int i = 0; i < 4; i++)
+            weaponCells[i].set(bx + i * bw, by, bx + (i + 1) * bw - u * 0.08f, by + u * 1.45f);
     }
 
-    private void drawStick(Canvas cv, float cx, float cy, float r, float ax, float ay) {
-        fill.setColor(argb(34, 255, 255, 255));
+    private boolean aiming() {
+        for (int i = 0; i < owner.size(); i++) {
+            Integer o = owner.valueAt(i);
+            if (o != null && o == C_AIM) return true;
+        }
+        return false;
+    }
+
+    private boolean visible(int i) {
+        if (editMode) return i <= C_SPRINT || (i >= C_NAV && i <= C_PAUSE);
+        if (state == STATE_NAV)
+            return i >= C_UP || i == C_MAP || i == C_PAUSE;
+        if (aiming())
+            return i == C_AIM || (i >= C_FIRE && i <= C_PAUSE);
+        return i <= C_SPRINT || (i >= C_NAV && i <= C_PAUSE);
+    }
+
+    private int alpha(int a) { return Math.max(0, Math.min(255, Math.round(a * opacity))); }
+    private int argb(int a, int r, int g, int b) { return Color.argb(alpha(a), r, g, b); }
+
+    private void glassCircle(Canvas cv, float cx, float cy, float r, boolean down, boolean warm) {
+        fill.setColor(down ? argb(175, 45, 110, 140)
+                : warm ? argb(88, 90, 45, 38) : argb(72, 16, 34, 52));
         cv.drawCircle(cx, cy, r, fill);
+        stroke.setStrokeWidth(Math.max(1.5f, unit * 0.022f));
+        stroke.setColor(down ? argb(240, 220, 245, 255)
+                : warm ? argb(200, 255, 170, 140) : argb(175, 170, 220, 245));
         cv.drawCircle(cx, cy, r, stroke);
-        small.setTextSize(r * 0.24f);
-        cv.drawText("▲", cx, cy - r * 0.72f, small);
-        cv.drawText("▼", cx, cy + r * 0.88f, small);
-        cv.drawText("◀", cx - r * 0.82f, cy + small.getTextSize() / 3, small);
-        cv.drawText("▶", cx + r * 0.82f, cy + small.getTextSize() / 3, small);
-        fill.setColor(argb(130, 255, 255, 255));
-        cv.drawCircle(cx + ax * r * 0.55f, cy - ay * r * 0.55f, r * 0.40f, fill);
+        stroke.setColor(argb(70, 220, 245, 255));
+        cv.drawCircle(cx, cy, r * 0.86f, stroke);
     }
 
-    private boolean visible(Btn b) {
-        return shown;
+    private void fitLabel(Canvas cv, String s, float cx, float cy, float maxW, float size) {
+        text.setTextSize(size);
+        float m = text.measureText(s);
+        if (m > maxW && m > 0) text.setTextSize(size * maxW / m);
+        cv.drawText(s, cx, cy, text);
+    }
+
+    private void drawStick(Canvas cv, float cx, float cy, float r, float ax, float ay, String label) {
+        glassCircle(cv, cx, cy, r, false, false);
+        stroke.setColor(argb(55, 200, 235, 255));
+        cv.drawCircle(cx, cy, r * 0.62f, stroke);
+        fill.setColor(argb(135, 205, 235, 250));
+        cv.drawCircle(cx + ax * r * 0.52f, cy - ay * r * 0.52f, r * 0.38f, fill);
+        stroke.setColor(argb(200, 230, 250, 255));
+        cv.drawCircle(cx + ax * r * 0.52f, cy - ay * r * 0.52f, r * 0.38f, stroke);
+        text.setColor(argb(215, 215, 238, 250));
+        fitLabel(cv, label, cx, cy + r + unit * 0.38f, r * 1.8f, unit * 0.27f);
+    }
+
+    /** Small original line icons; s = half-size. */
+    private void drawIcon(Canvas cv, String icon, float cx, float cy, float s, boolean warm) {
+        line.setStrokeWidth(Math.max(2f, s * 0.14f));
+        line.setColor(warm ? argb(245, 255, 190, 160) : argb(240, 220, 245, 255));
+        fill.setColor(line.getColor());
+        Path p = new Path();
+        switch (icon) {
+        case "jump":
+            cv.drawLine(cx, cy + s, cx, cy - s, line);
+            cv.drawLine(cx - s * 0.65f, cy - s * 0.35f, cx, cy - s, line);
+            cv.drawLine(cx + s * 0.65f, cy - s * 0.35f, cx, cy - s, line);
+            break;
+        case "dodge":
+            cv.drawArc(new RectF(cx - s, cy - s, cx + s, cy + s), 140, 230, false, line);
+            cv.drawLine(cx + s * 0.72f, cy - s * 0.72f, cx + s * 0.15f, cy - s * 0.78f, line);
+            cv.drawLine(cx + s * 0.72f, cy - s * 0.72f, cx + s * 0.78f, cy - s * 0.12f, line);
+            break;
+        case "interact": // open hand, simplified: palm + fingers
+            cv.drawArc(new RectF(cx - s * 0.7f, cy - s * 0.1f, cx + s * 0.7f, cy + s * 1.05f), 0, 180, false, line);
+            for (int i = -1; i <= 1; i++)
+                cv.drawLine(cx + i * s * 0.42f, cy + s * 0.35f, cx + i * s * 0.5f, cy - s * (i == 0 ? 1f : 0.8f), line);
+            break;
+        case "aim": case "fire":
+            cv.drawCircle(cx, cy, s * 0.72f, line);
+            cv.drawLine(cx - s, cy, cx - s * 0.35f, cy, line);
+            cv.drawLine(cx + s * 0.35f, cy, cx + s, cy, line);
+            cv.drawLine(cx, cy - s, cx, cy - s * 0.35f, line);
+            cv.drawLine(cx, cy + s * 0.35f, cx, cy + s, line);
+            cv.drawCircle(cx, cy, s * 0.14f, fill);
+            break;
+        case "melee": // axe slash
+            cv.drawLine(cx - s * 0.8f, cy + s * 0.9f, cx + s * 0.55f, cy - s * 0.45f, line);
+            p.moveTo(cx + s * 0.1f, cy - s); p.quadTo(cx + s, cy - s * 0.9f, cx + s * 0.95f, cy);
+            p.quadTo(cx + s * 0.45f, cy - s * 0.25f, cx + s * 0.1f, cy - s); p.close();
+            cv.drawPath(p, fill);
+            break;
+        case "eye":
+            p.moveTo(cx - s, cy); p.quadTo(cx, cy - s * 1.05f, cx + s, cy);
+            p.quadTo(cx, cy + s * 1.05f, cx - s, cy); p.close();
+            cv.drawPath(p, line);
+            cv.drawCircle(cx, cy, s * 0.3f, fill);
+            break;
+        case "sprint":
+            for (int i = 0; i < 2; i++) {
+                float x = cx - s * 0.75f + i * s * 0.8f;
+                cv.drawLine(x, cy - s * 0.75f, x + s * 0.65f, cy, line);
+                cv.drawLine(x + s * 0.65f, cy, x, cy + s * 0.75f, line);
+            }
+            break;
+        case "heal":
+            cv.drawLine(cx - s * 0.8f, cy, cx + s * 0.8f, cy, line);
+            cv.drawLine(cx, cy - s * 0.8f, cx, cy + s * 0.8f, line);
+            break;
+        case "map":
+            cv.drawCircle(cx, cy, s * 0.85f, line);
+            p.moveTo(cx, cy - s * 0.7f); p.lineTo(cx + s * 0.28f, cy + s * 0.28f);
+            p.lineTo(cx, cy + s * 0.7f); p.lineTo(cx - s * 0.28f, cy - s * 0.28f); p.close();
+            cv.drawPath(p, fill);
+            break;
+        case "pause":
+            cv.drawLine(cx - s * 0.38f, cy - s * 0.8f, cx - s * 0.38f, cy + s * 0.8f, line);
+            cv.drawLine(cx + s * 0.38f, cy - s * 0.8f, cx + s * 0.38f, cy + s * 0.8f, line);
+            break;
+        case "nav":
+            cv.drawCircle(cx, cy - s * 0.68f, s * 0.18f, fill);
+            cv.drawCircle(cx, cy + s * 0.68f, s * 0.18f, fill);
+            cv.drawCircle(cx - s * 0.68f, cy, s * 0.18f, fill);
+            cv.drawCircle(cx + s * 0.68f, cy, s * 0.18f, fill);
+            break;
+        case "reload":
+            cv.drawArc(new RectF(cx - s * 0.85f, cy - s * 0.85f, cx + s * 0.85f, cy + s * 0.85f), -40, 290, false, line);
+            cv.drawLine(cx + s * 0.65f, cy - s * 0.55f, cx + s * 0.1f, cy - s * 0.6f, line);
+            cv.drawLine(cx + s * 0.65f, cy - s * 0.55f, cx + s * 0.6f, cy - s * 0.02f, line);
+            break;
+        case "special": // arrowhead / special round
+            cv.drawLine(cx - s * 0.85f, cy + s * 0.85f, cx + s * 0.45f, cy - s * 0.45f, line);
+            p.moveTo(cx + s * 0.95f, cy - s * 0.95f); p.lineTo(cx + s * 0.25f, cy - s * 0.8f);
+            p.lineTo(cx + s * 0.8f, cy - s * 0.25f); p.close();
+            cv.drawPath(p, fill);
+            cv.drawLine(cx - s * 0.85f, cy + s * 0.4f, cx - s * 0.4f, cy + s * 0.85f, line);
+            break;
+        case "zoom":
+            cv.drawCircle(cx - s * 0.18f, cy - s * 0.18f, s * 0.62f, line);
+            cv.drawLine(cx + s * 0.3f, cy + s * 0.3f, cx + s * 0.9f, cy + s * 0.9f, line);
+            cv.drawLine(cx - s * 0.48f, cy - s * 0.18f, cx + s * 0.12f, cy - s * 0.18f, line);
+            cv.drawLine(cx - s * 0.18f, cy - s * 0.48f, cx - s * 0.18f, cy + s * 0.12f, line);
+            break;
+        case "check":
+            cv.drawLine(cx - s * 0.85f, cy + s * 0.05f, cx - s * 0.25f, cy + s * 0.7f, line);
+            cv.drawLine(cx - s * 0.25f, cy + s * 0.7f, cx + s * 0.9f, cy - s * 0.7f, line);
+            break;
+        case "back":
+            cv.drawLine(cx + s * 0.9f, cy, cx - s * 0.9f, cy, line);
+            cv.drawLine(cx - s * 0.25f, cy - s * 0.65f, cx - s * 0.9f, cy, line);
+            cv.drawLine(cx - s * 0.25f, cy + s * 0.65f, cx - s * 0.9f, cy, line);
+            break;
+        default: { // arrow triangles up/down/left/right
+            float dx = "left".equals(icon) ? -1 : "right".equals(icon) ? 1 : 0;
+            float dy = "up".equals(icon) ? -1 : "down".equals(icon) ? 1 : 0;
+            p.moveTo(cx + dx * s, cy + dy * s);
+            p.lineTo(cx - dx * s * 0.7f - dy * s * 0.75f, cy - dy * s * 0.7f - dx * s * 0.75f);
+            p.lineTo(cx - dx * s * 0.7f + dy * s * 0.75f, cy - dy * s * 0.7f + dx * s * 0.75f);
+            p.close();
+            cv.drawPath(p, fill);
+        }
+        }
+    }
+
+    /** Original weapon silhouettes, drawn in a w x h box centred cx,cy. */
+    private void drawWeapon(Canvas cv, int wIdx, float cx, float cy, float w, float h) {
+        line.setStrokeWidth(Math.max(2f, h * 0.055f));
+        line.setColor(argb(245, 225, 246, 255));
+        fill.setColor(line.getColor());
+        Path p = new Path();
+        float x0 = cx - w / 2, x1 = cx + w / 2;
+        if (wIdx == 0) { // bow: limbs, string, arrow
+            p.moveTo(cx + w * 0.05f, cy - h * 0.48f);
+            p.quadTo(cx + w * 0.42f, cy, cx + w * 0.05f, cy + h * 0.48f);
+            cv.drawPath(p, line);
+            cv.drawLine(cx + w * 0.05f, cy - h * 0.48f, cx + w * 0.05f, cy + h * 0.48f, line);
+            cv.drawLine(x0, cy, cx + w * 0.38f, cy, line);
+            p.reset(); p.moveTo(cx + w * 0.48f, cy); p.lineTo(cx + w * 0.30f, cy - h * 0.10f);
+            p.lineTo(cx + w * 0.30f, cy + h * 0.10f); p.close(); cv.drawPath(p, fill);
+            cv.drawLine(x0, cy, x0 + w * 0.10f, cy - h * 0.14f, line);
+            cv.drawLine(x0, cy, x0 + w * 0.10f, cy + h * 0.14f, line);
+        } else if (wIdx == 1) { // pistol
+            p.moveTo(cx - w * 0.30f, cy - h * 0.28f); p.lineTo(cx + w * 0.42f, cy - h * 0.28f);
+            p.lineTo(cx + w * 0.42f, cy - h * 0.05f); p.lineTo(cx + w * 0.05f, cy - h * 0.05f);
+            p.lineTo(cx - w * 0.02f, cy + h * 0.42f); p.lineTo(cx - w * 0.24f, cy + h * 0.42f);
+            p.lineTo(cx - w * 0.20f, cy - h * 0.05f); p.lineTo(cx - w * 0.30f, cy - h * 0.05f); p.close();
+            cv.drawPath(p, fill);
+            cv.drawArc(new RectF(cx, cy - h * 0.06f, cx + w * 0.22f, cy + h * 0.22f), 0, 180, false, line);
+        } else if (wIdx == 2) { // shotgun: long barrel, pump, stock
+            cv.drawLine(cx - w * 0.18f, cy - h * 0.18f, x1, cy - h * 0.18f, line);
+            cv.drawLine(cx - w * 0.05f, cy - h * 0.02f, cx + w * 0.38f, cy - h * 0.02f, line);
+            p.moveTo(cx + w * 0.08f, cy - h * 0.10f); p.lineTo(cx + w * 0.30f, cy - h * 0.10f);
+            p.lineTo(cx + w * 0.30f, cy + h * 0.08f); p.lineTo(cx + w * 0.08f, cy + h * 0.08f); p.close();
+            cv.drawPath(p, fill);
+            p.reset(); p.moveTo(cx - w * 0.18f, cy - h * 0.20f); p.lineTo(x0, cy + h * 0.02f);
+            p.lineTo(x0 + w * 0.04f, cy + h * 0.34f); p.lineTo(cx - w * 0.22f, cy + h * 0.10f);
+            p.lineTo(cx - w * 0.16f, cy + h * 0.34f); p.lineTo(cx - w * 0.05f, cy + h * 0.30f);
+            p.lineTo(cx - w * 0.08f, cy - h * 0.02f); p.close(); cv.drawPath(p, fill);
+        } else { // rifle: barrel, sight, magazine, stock
+            cv.drawLine(cx - w * 0.15f, cy - h * 0.16f, x1, cy - h * 0.16f, line);
+            cv.drawLine(cx + w * 0.38f, cy - h * 0.16f, cx + w * 0.38f, cy - h * 0.34f, line);
+            p.moveTo(cx - w * 0.20f, cy - h * 0.22f); p.lineTo(cx + w * 0.22f, cy - h * 0.22f);
+            p.lineTo(cx + w * 0.22f, cy - h * 0.02f); p.lineTo(cx + w * 0.10f, cy - h * 0.02f);
+            p.lineTo(cx + w * 0.16f, cy + h * 0.40f); p.lineTo(cx + w * 0.02f, cy + h * 0.42f);
+            p.lineTo(cx - w * 0.02f, cy + h * 0.05f); p.lineTo(cx - w * 0.10f, cy + h * 0.32f);
+            p.lineTo(cx - w * 0.20f, cy + h * 0.28f); p.close(); cv.drawPath(p, fill);
+            p.reset(); p.moveTo(cx - w * 0.20f, cy - h * 0.20f); p.lineTo(x0, cy);
+            p.lineTo(x0 + w * 0.03f, cy + h * 0.30f); p.lineTo(cx - w * 0.20f, cy + h * 0.08f); p.close();
+            cv.drawPath(p, fill);
+        }
+    }
+
+    private void glassRect(Canvas cv, RectF r, boolean down) {
+        float cr = r.height() * 0.28f;
+        fill.setColor(down ? argb(175, 45, 110, 140) : argb(78, 16, 34, 52));
+        cv.drawRoundRect(r, cr, cr, fill);
+        stroke.setStrokeWidth(Math.max(1.5f, unit * 0.022f));
+        stroke.setColor(argb(185, 170, 220, 245));
+        cv.drawRoundRect(r, cr, cr, stroke);
+    }
+
+    private boolean owned(int code) {
+        for (int i = 0; i < owner.size(); i++) {
+            Integer o = owner.valueAt(i);
+            if (o != null && o == code) return true;
+        }
+        return false;
     }
 
     @Override protected void onDraw(Canvas cv) {
-        if (editMode) { cv.drawColor(Color.argb(190, 8, 18, 12)); }
-        if (!editMode) {
-            fill.setColor(argb(70, 0, 0, 0));
-            cv.drawRoundRect(toggle, toggle.height() / 2, toggle.height() / 2, fill);
-            small.setTextSize(Math.max(22f, toggle.height() * 0.42f));
-            cv.drawText(shown ? "Touch ✕" : "Touch", toggle.centerX(), toggle.centerY() + small.getTextSize() / 3, small);
-        }
+        if (editMode) cv.drawColor(Color.argb(190, 8, 18, 28));
         if (!shown) return;
-        stroke.setAlpha(alpha(110)); small.setAlpha(alpha(220));
-        drawStick(cv, stickCx, stickCy, stickR, lx, ly);
-        drawStick(cv, rStickCx, rStickCy, rStickR, rx, ry);
-        for (Btn b : btns) {
-            if (!visible(b)) continue;
-            boolean down = (b.bits != 0 && (held & b.bits) != 0) || (b.vk != 0 && vkDown[b.vk]);
-            fill.setColor(down ? argb(130, 255, 255, 255) : argb(46, 0, 0, 0));
-            RectF r = b.r;
-            if (b.bits == LT || b.bits == RT || b.bits == LB || b.bits == RB) {
-                // Shoulders are rectangles, not circles (user 2026-12-12):
-                // wide rect, only slightly rounded corners.
-                float cr = r.height() * 0.12f;
-                RectF rect = new RectF(r);
-                rect.inset(-r.width() * 0.14f, r.height() * 0.10f); // wider than tall
-                cv.drawRoundRect(rect, cr, cr, fill);
-                cv.drawRoundRect(rect, cr, cr, stroke);
-            } else {
-                cv.drawOval(r, fill);
-                cv.drawOval(r, stroke);
-            }
-            float gs = Math.min(r.width(), r.height()) * 0.44f;
-            text.setTextSize(gs);
-            float gy = b.label.isEmpty() ? r.centerY() + gs / 3 : r.centerY() + gs * 0.18f;
-            int tc = argb(240, 255, 255, 255);
-            if (b.bits == A) tc = argb(255, 90, 220, 110);
-            else if (b.bits == B) tc = argb(255, 240, 90, 90);
-            else if (b.bits == X) tc = argb(255, 90, 160, 255);
-            else if (b.bits == Y) tc = argb(255, 250, 210, 80);
-            text.setColor(tc);
-            cv.drawText(b.glyph, r.centerX(), gy, text);
-            text.setColor(argb(240, 255, 255, 255));
-            if (!b.label.isEmpty()) {
-                small.setTextSize(Math.min(r.width(), r.height()) * 0.20f);
-                cv.drawText(b.label, r.centerX(), r.centerY() + r.height() * 0.34f, small);
+        drawStick(cv, moveCx, moveCy, moveR, lx, ly, "MOVE");
+        drawStick(cv, camCx, camCy, camR, rx, ry, "CAMERA");
+        for (int i = 0; i < ctrls.length; i++) {
+            if (!visible(i)) continue;
+            Ctrl c = ctrls[i];
+            boolean down = owned(i);
+            boolean warm = i == C_FIRE;
+            glassCircle(cv, c.cx, c.cy, c.r, down, warm);
+            boolean arrow = c.label.isEmpty();
+            drawIcon(cv, c.icon, c.cx, arrow ? c.cy : c.cy - c.r * 0.24f,
+                    c.r * (arrow ? 0.42f : 0.34f), warm);
+            if (!arrow) {
+                text.setColor(warm ? argb(245, 255, 205, 185) : argb(240, 225, 246, 255));
+                fitLabel(cv, c.label, c.cx, c.cy + c.r * 0.62f, c.r * 1.52f,
+                        Math.min(unit * 0.30f, c.r * 0.40f));
             }
         }
-        if (editMode) {
-            Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
-            ring.setStyle(Paint.Style.STROKE); ring.setStrokeWidth(4f);
-            ring.setColor(Color.argb(255, 232, 178, 84));
-            if (selected == -4) {
-                cv.drawCircle(rStickCx, rStickCy, rStickR + 6, ring);
-            } else if (selected < 0) {
-                cv.drawCircle(stickCx, stickCy, stickR + 6, ring);
-            } else if (isDpad(selected)) {
-                // D-pad group only: ring the whole cross.
-                RectF g = new RectF(btns[8].r);
-                for (int i = 9; i <= 11; i++) g.union(btns[i].r);
-                g.inset(-6, -6);
-                cv.drawRoundRect(g, g.height() * 0.25f, g.height() * 0.25f, ring);
-            } else if (selected <= 3) {
-                RectF r = new RectF(btns[selected].r);
-                r.inset(-r.width() * 0.14f - 6, r.height() * 0.10f - 6);
-                cv.drawRoundRect(r, r.height() * 0.12f, r.height() * 0.12f, ring);
-            } else cv.drawOval(btns[selected].r, ring);
+        if (!editMode && state == STATE_NAV) {
+            glassRect(cv, play, owned(OWN_PLAY));
+            text.setColor(argb(245, 225, 246, 255));
+            fitLabel(cv, "PLAY", play.centerX(), play.centerY() + unit * 0.13f,
+                    play.width() * 0.85f, unit * 0.38f);
+            return;
+        }
+        if (aiming() && !editMode) return; // combat: no weapon chip
+        if (weaponOpen && !editMode) {
+            for (int i = 0; i < 4; i++) {
+                RectF r = weaponCells[i];
+                glassRect(cv, r, owned(OWN_WEAPON0 - i) || i == lastWeapon);
+                drawWeapon(cv, i, r.centerX(), r.top + r.height() * 0.38f,
+                        r.width() * 0.72f, r.height() * 0.52f);
+                text.setColor(argb(245, 225, 246, 255));
+                fitLabel(cv, WEAPONS[i], r.centerX(), r.bottom - r.height() * 0.10f,
+                        r.width() * 0.9f, unit * 0.30f);
+            }
+        } else {
+            glassRect(cv, chip, owned(OWN_CHIP));
+            drawWeapon(cv, lastWeapon >= 0 ? lastWeapon : 0,
+                    chip.left + chip.width() * 0.26f, chip.centerY(),
+                    chip.width() * 0.40f, chip.height() * 0.72f);
+            text.setColor(argb(245, 225, 246, 255));
+            fitLabel(cv, lastWeapon >= 0 ? WEAPONS[lastWeapon] : "WEAPON",
+                    chip.left + chip.width() * 0.72f, chip.centerY() + unit * 0.11f,
+                    chip.width() * 0.50f, unit * 0.30f);
         }
     }
 
     private int hit(float x, float y) {
-        if (toggle.contains(x, y)) return -3;
-        if (!shown) return -2;
-        int best = -2; float bestDist = Float.MAX_VALUE;
-        for (int i = 0; i < btns.length; i++) {
-            if (!visible(btns[i])) continue;
-            RectF r = new RectF(btns[i].r);
-            r.inset(-r.width() * 0.30f, -r.height() * 0.30f);
-            if (!r.contains(x, y)) continue;
-            float ddx = x - btns[i].r.centerX(), ddy = y - btns[i].r.centerY();
-            float dist = ddx * ddx + ddy * ddy;
-            if (dist < bestDist) { bestDist = dist; best = i; }
+        if (state == STATE_NAV) {
+            if (play.contains(x, y)) return OWN_PLAY;
+        } else if (!aiming()) {
+            if (weaponOpen) {
+                for (int i = 0; i < 4; i++) if (weaponCells[i].contains(x, y)) return OWN_WEAPON0 - i;
+            } else if (chip.contains(x, y)) return OWN_CHIP;
         }
-        if (best >= 0) return best;
-        float dx = x - stickCx, dy = y - stickCy;
-        float lDist = dx * dx + dy * dy;
-        float rdx = x - rStickCx, rdy = y - rStickCy;
-        float rDist = rdx * rdx + rdy * rdy;
-        // 1.1R hit radius (1.21 squared), not the old 1.45R: that reached
-        // past the D-pad-down / A centres (1.30R / 1.28R away at default
-        // layout), so near-misses beside those buttons grabbed the stick.
-        // Buttons are still tested first above and always win their area.
-        boolean lHit = lDist < stickR * stickR * 1.21f;
-        boolean rHit = rDist < rStickR * rStickR * 1.21f;
-        if (lHit && rHit) return lDist <= rDist ? -1 : -4;
-        if (rHit) return -4;
-        if (lHit) return -1;
-        return -2;
+        int best = OWN_EMPTY; float bestD = Float.MAX_VALUE;
+        for (int i = 0; i < ctrls.length; i++) {
+            if (!visible(i)) continue;
+            Ctrl c = ctrls[i];
+            float dx = x - c.cx, dy = y - c.cy, d = dx * dx + dy * dy;
+            float rr = c.r * 1.18f;
+            if (d < rr * rr && d < bestD) { bestD = d; best = i; }
+        }
+        if (best != OWN_EMPTY) return best;
+        float dx = x - moveCx, dy = y - moveCy;
+        if (dx * dx + dy * dy < moveR * moveR * 1.21f) return OWN_MOVE;
+        dx = x - camCx; dy = y - camCy;
+        if (dx * dx + dy * dy < camR * camR * 1.21f) return OWN_CAMERA;
+        return OWN_EMPTY;
+    }
+
+    private void setState(int s, String why) {
+        if (state == s) return;
+        state = s; weaponOpen = false;
+        handler.removeCallbacks(weaponTimeout);
+        owner.clear(); emptyStart.clear(); lx = ly = rx = ry = 0; pulseBits = 0;
+        log("state=" + (s == STATE_NAV ? "nav" : "game") + " (" + why + ")");
+        recompute();
+    }
+
+    /** Drop owners whose control just hid (aim swap), keep the rest. */
+    private void pruneHidden() {
+        for (int i = owner.size() - 1; i >= 0; i--) {
+            Integer o = owner.valueAt(i);
+            if (o != null && o >= 0 && !visible(o)) owner.put(owner.keyAt(i), OWN_EMPTY);
+        }
+    }
+
+    public void clearInput(String why) {
+        boolean was = held != 0 || owner.size() > 0;
+        owner.clear(); emptyStart.clear(); lx = ly = rx = ry = 0; pulseBits = 0;
+        weaponOpen = false;
+        handler.removeCallbacks(weaponTimeout);
+        handler.removeCallbacks(pulseClear);
+        if (was) log("clear all (" + why + ")");
+        recompute();
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
+        if (editMode) return true; // size/opacity live in the editor bar
+        if (!shown) return false;
         int a = e.getActionMasked(), idx = e.getActionIndex(), id = e.getPointerId(idx);
-        if (editMode) return editTouch(e, a, idx);
         switch (a) {
         case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: {
-            int h = hit(e.getX(idx), e.getY(idx));
-            if (!shown && h != -3) return false;
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-            if (h == -3) { shown = !shown; release(); invalidate(); return true; }
+            float x = e.getX(idx), y = e.getY(idx);
+            int h = hit(x, y);
+            if (h != OWN_EMPTY && owned(h)) h = OWN_EMPTY; // one pointer per control/stick
+            if (h == OWN_EMPTY) emptyStart.put(id, new float[]{x, y, e.getEventTime()});
             owner.put(id, h);
-            if (h == -2) { rsX0 = lookX = e.getX(idx); rsY0 = lookY = e.getY(idx); rsT0 = e.getEventTime(); rsMoved = false; }
+            if (h == OWN_CHIP) {
+                weaponOpen = true;
+                handler.removeCallbacks(weaponTimeout);
+                handler.postDelayed(weaponTimeout, 4000);
+                log("weapon bar open");
+            } else if (h <= OWN_WEAPON0 && h >= OWN_WEAPON0 - 3) {
+                int wi = OWN_WEAPON0 - h;
+                lastWeapon = wi;
+                // XInput D-pad bit only, held at least 180 ms so a
+                // quick tap cannot fall between game polls; the
+                // runnable (or any clear) always releases it.
+                pulseBits = WEAPON_BITS[wi];
+                handler.removeCallbacks(pulseClear);
+                handler.postDelayed(pulseClear, 180);
+                log("weapon=" + WEAPONS[wi]);
+            } else if (h == C_AIM) {
+                weaponOpen = false;
+                handler.removeCallbacks(weaponTimeout);
+                pruneHidden();
+                log("aim held, combat shown");
+            }
+            moveSticks(e);
             recompute();
-            move(e);
             return true;
         }
         case MotionEvent.ACTION_MOVE:
-            move(e);
+            if (moveSticks(e)) recompute();
             return true;
-        case MotionEvent.ACTION_UP: case MotionEvent.ACTION_POINTER_UP: case MotionEvent.ACTION_CANCEL: {
+        case MotionEvent.ACTION_CANCEL:
+            clearInput("touch cancel");
+            return true;
+        case MotionEvent.ACTION_UP: case MotionEvent.ACTION_POINTER_UP: {
             Integer h = owner.get(id);
-            owner.remove(id);
-            if (a == MotionEvent.ACTION_CANCEL || a == MotionEvent.ACTION_UP) owner.clear();
-            if (h != null && h == -2 && !rsMoved && e.getEventTime() - rsT0 < 600)
-                RottrActivity.nativeTap(e.getX(idx) / getWidth(), e.getY(idx) / getHeight());
-            if (h != null && h == -1) { lx = ly = 0; }
-            if (h != null && h == -4) { rx = ry = 0; }
-            if (owner.size() == 0) { lx = ly = rx = ry = 0; }
+            float[] st = emptyStart.get(id);
+            owner.remove(id); emptyStart.remove(id);
+            if (h == null) { recompute(); return true; }
+            if (h == OWN_MOVE) lx = ly = 0;
+            else if (h == OWN_CAMERA) rx = ry = 0;
+            else if (h == C_AIM) { pruneHidden(); log("aim released, combat hidden"); }
+            else if (h <= OWN_WEAPON0 && h >= OWN_WEAPON0 - 3) {
+                weaponOpen = false; handler.removeCallbacks(weaponTimeout);
+            } else if (h == OWN_PLAY) { setState(STATE_GAME, "PLAY"); return true; }
+            else if (h == C_NAV) { setState(STATE_NAV, "NAV"); return true; }
+            else if (h == C_PAUSE && state == STATE_GAME) { recompute(); setState(STATE_NAV, "pause"); return true; }
+            else if (h == C_MAP && state == STATE_GAME) { recompute(); setState(STATE_NAV, "map"); return true; }
+            else if (h == OWN_EMPTY && state == STATE_NAV && st != null
+                    && e.getEventTime() - st[2] < 600
+                    && Math.hypot(e.getX(idx) - st[0], e.getY(idx) - st[1]) < unit * 0.35f) {
+                // NAV tap-to-click only; gameplay has no free-drag look.
+                try { RottrActivity.nativeTap(e.getX(idx) / getWidth(), e.getY(idx) / getHeight()); }
+                catch (Throwable ignored) { }
+            }
             recompute();
             return true;
         }
@@ -527,136 +713,44 @@ public class PadView extends View {
         return true;
     }
 
-    private static float clamp01(float v) { return Math.max(0f, Math.min(1f, v)); }
-
-    private boolean editTouch(MotionEvent e, int a, int idx) {
-        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-        if (e.getPointerCount() == 2) {
-            float d = (float) Math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1));
-            if (a == MotionEvent.ACTION_POINTER_DOWN) pinchDist = d;
-            else if (a == MotionEvent.ACTION_POINTER_UP) {
-                // Pinch ended: remaining finger must not resume the old
-                // drag snapshot (it would jump the selected element).
-                pinchDist = 0; dragActive = false;
-            }
-            else if (a == MotionEvent.ACTION_MOVE && pinchDist > 0) {
-                adjustSelectedSize(d / pinchDist); pinchDist = d;
-            }
-            return true;
-        }
-        float x = e.getX(idx), y = e.getY(idx);
-        if (a == MotionEvent.ACTION_DOWN) {
-            int h = hit(x, y);
-            dragActive = (h >= 0 || h == -1 || h == -4);
-            if (h == -3) return true;
-            if (h >= 0) selected = h;
-            else if (h == -1 || h == -4) selected = h;
-            // Snapshot every centre; the drag applies one shared delta.
-            dragStartX = x; dragStartY = y;
-            snapStickX = stickCx; snapStickY = stickCy; snapRStickX = rStickCx; snapRStickY = rStickCy;
-            for (int i = 0; i < btns.length; i++) { snapX[i] = btns[i].r.centerX(); snapY[i] = btns[i].r.centerY(); }
-            invalidate();
-        } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-            dragActive = false; pinchDist = 0;
-        } else if (a == MotionEvent.ACTION_MOVE && dragActive) {
-            float dx = x - dragStartX, dy = y - dragStartY;
-            if (selected == -4) {
-                rStickFx = clamp01((snapRStickX + dx) / lastW);
-                rStickFy = clamp01((snapRStickY + dy) / lastH);
-            } else if (selected < 0) {
-                // Left joystick only: D-pad/right stick stay.
-                stickFx = clamp01((snapStickX + dx) / lastW);
-                stickFy = clamp01((snapStickY + dy) / lastH);
-            } else if (isDpad(selected)) {
-                // Bound group: all four D-pad buttons move together,
-                // cross shape preserved, joystick stays where it is.
-                for (int i = 8; i <= 11; i++) {
-                    btns[i].customFx = clamp01((snapX[i] + dx) / lastW);
-                    btns[i].customFy = clamp01((snapY[i] + dy) / lastH);
-                }
-            } else {
-                btns[selected].customFx = clamp01((snapX[selected] + dx) / lastW);
-                btns[selected].customFy = clamp01((snapY[selected] + dy) / lastH);
-            }
-            layoutPad(lastW, lastH); invalidate();
-        }
-        return true;
-    }
-
-    private void move(MotionEvent e) {
+    private boolean moveSticks(MotionEvent e) {
         boolean changed = false;
         for (int i = 0; i < e.getPointerCount(); i++) {
             Integer h = owner.get(e.getPointerId(i));
-            if (h == null) continue;
-            float x = e.getX(i), y = e.getY(i);
-            if (h == -1) {
-                float dx = (x - stickCx) / stickR, dy = (y - stickCy) / stickR, m = (float) Math.hypot(dx, dy);
-                if (m > 1) { dx /= m; dy /= m; }
-                if (dx != lx || -dy != ly) { lx = dx; ly = -dy; changed = true; }
-            } else if (h == -4) {
-                // Right joystick = camera (XInput RX/RY).
-                float dx = (x - rStickCx) / rStickR, dy = (y - rStickCy) / rStickR, m = (float) Math.hypot(dx, dy);
-                if (m > 1) { dx /= m; dy /= m; }
-                if (dx != rx || -dy != ry) { rx = dx; ry = -dy; changed = true; }
-            } else if (h == -2) {
-                if (Math.hypot(x - rsX0, y - rsY0) > Math.max(stickR * 0.15f, 12f)) rsMoved = true;
-                if (rsMoved) RottrActivity.nativeLook((x - lookX) * LOOK_GAIN / getWidth(), (y - lookY) * LOOK_GAIN / getHeight());
-                lookX = x; lookY = y;
-            }
+            if (h == null || (h != OWN_MOVE && h != OWN_CAMERA)) continue;
+            boolean mv = h == OWN_MOVE;
+            float cx = mv ? moveCx : camCx, cy = mv ? moveCy : camCy, r = mv ? moveR : camR;
+            float dx = (e.getX(i) - cx) / r, dy = (e.getY(i) - cy) / r;
+            float m = (float) Math.hypot(dx, dy);
+            if (m > 1) { dx /= m; dy /= m; }
+            if (mv) { if (dx != lx || -dy != ly) { lx = dx; ly = -dy; changed = true; } }
+            else if (dx != rx || -dy != ry) { rx = dx; ry = -dy; changed = true; }
         }
-        // Sticks are axes only, in menus too: the old contextMode
-        // stick->D-pad bits made one stick push arrive as axis + XInput
-        // D-pad + arrow key, lit the D-pad on screen, and could stick
-        // down (ACTION_UP never cleared them). The D-pad buttons are
-        // the D-pad; menu stick navigation is the game's own axis read.
-        if (changed) recompute();
+        return changed;
     }
 
-    private void release() { owner.clear(); lx = ly = rx = ry = 0; recompute(); }
-
-    /* Most buttons also send a keyboard key; the D-pad deliberately
-     * does not (XInput bits only -- the old arrow keys, plus H on Up,
-     * double-sent every D-pad press). At dialogs/menus (contextMode:
-     * cursor shown or profile prompt) A sends ONLY Enter and B ONLY
-     * Esc - extra gameplay keys sent alongside before could
-     * cancel/toggle the YES/NO choice. In gameplay A=Enter (confirm;
-     * jump is the XInput A bit -- no Space, that would be a second
-     * jump input), B=C (crouch), X=E, Y=Tab, LB=Shift, RB=F, LT/RMB
-     * aim, RT/LMB bow, L3=Shift sprint, R3=Q instinct, View=M map,
-     * Menu=Esc. */
-    private static final int[][] KEY_MAP_DIALOG = {
-        {A, 0x0D}, {B, 0x1B}, {START, 0x0D}, {BACK, 0x1B},
-    };
-    private static final int[][] KEY_MAP_GAME = {
-        {A, 0x0D}, {B, 0x43}, {START, 0x1B}, {BACK, 0x4D},
-        {X, 0x45}, {Y, 0x09}, {LB, 0x10}, {RB, 0x46}, {LS, 0x10}, {RS, 0x51},
-        {LT, 0x02}, {RT, 0x01},
-    };
     private void recompute() {
-        held = 0; // touch owners only: sticks contribute axes, never bits
+        held = pulseBits; // sticks contribute axes only, never bits
         boolean[] want = new boolean[256];
         for (int i = 0; i < owner.size(); i++) {
-            Integer oh = owner.valueAt(i);
-            if (oh == null || oh < 0) continue;
-            held |= btns[oh].bits;
-            if (btns[oh].vk != 0) want[btns[oh].vk] = true;
+            Integer o = owner.valueAt(i);
+            if (o == null || o < 0) continue;
+            held |= ctrls[o].bits;
+            if (ctrls[o].vk != 0) want[ctrls[o].vk] = true;
         }
-        for (int[] m : (contextMode ? KEY_MAP_DIALOG : KEY_MAP_GAME)) if ((held & m[0]) != 0) want[m[1]] = true;
-        // A is Enter in BOTH maps on purpose: privacy/menu prompts show
-        // no cursor, so contextMode is false there and a gameplay-only
-        // key was ignored (device log 2026-12-12). Enter is harmless in
-        // gameplay, and jump comes from the XInput A bit itself.
-        for (int vk = 0; vk < 256; vk++) {
-            if (want[vk] != vkDown[vk]) {
-                vkDown[vk] = want[vk];
-                try {
-                    if (vk == 0x01 || vk == 0x02) RottrActivity.nativeMouseButton(vk, want[vk]);
-                    else RottrActivity.nativeKey(vk, want[vk]);
-                } catch (Throwable ignored) { }
+        if (!editMode) {
+            for (int vk = 0; vk < 256; vk++) {
+                if (want[vk] != vkDown[vk]) {
+                    vkDown[vk] = want[vk];
+                    try { RottrActivity.nativeKey(vk, want[vk]); } catch (Throwable ignored) { }
+                }
             }
+            try {
+                RottrActivity.nativeSetPad(held & 0xFFFF, (held & LT) != 0 ? 255 : 0,
+                        (held & RT) != 0 ? 255 : 0, (int) (lx * 32767), (int) (ly * 32767),
+                        (int) (rx * 32767), (int) (ry * 32767));
+            } catch (Throwable ignored) { }
         }
-        RottrActivity.nativeSetPad(held & 0xFFFF, (held & LT) != 0 ? 255 : 0, (held & RT) != 0 ? 255 : 0,
-                (int) (lx * 32767), (int) (ly * 32767), (int) (rx * 32767), (int) (ry * 32767));
         invalidate();
     }
 }

@@ -361,6 +361,18 @@ public class RottrActivity extends SDLActivity {
         return super.dispatchGenericMotionEvent(event);
     }
 
+    @Override protected void onPause() {
+        // native-touch-v1: backgrounding must never leave a stick,
+        // trigger or button held in the game.
+        if (padView != null) padView.clearInput("activity pause");
+        super.onPause();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && padView != null) padView.clearInput("window focus loss");
+    }
+
     @Override protected void onDestroy() {
         bootHandler.removeCallbacks(bootPoll);
         padHandler.removeCallbacks(hidePadPopup);

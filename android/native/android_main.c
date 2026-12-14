@@ -436,8 +436,11 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeSetPad(JNIEnv 
                                                                        jint lx, jint ly, jint rx, jint ry)
 {
     (void)env; (void)cls;
-    { static int prev_buttons; if (buttons != prev_buttons) { prev_buttons = buttons;
-        w64_log("[input] touch pad buttons=%#x lt=%d rt=%d", buttons, lt, rt); } }
+    { static int prev_buttons, prev_lt, prev_rt, logged;
+      if (!logged) { logged = 1; w64_log("[input] native-touch-v1 touch pad active"); }
+      if (buttons != prev_buttons || lt != prev_lt || rt != prev_rt) {
+        prev_buttons = buttons; prev_lt = lt; prev_rt = rt;
+        w64_log("[input] native-touch-v1 buttons=%#x lt=%d rt=%d", buttons, lt, rt); } }
     pthread_mutex_lock(&g_pad_mu);
     g_vpad.buttons = (uint16_t)buttons; g_vpad.lt = (uint8_t)lt; g_vpad.rt = (uint8_t)rt;
     g_vpad.lx = (int16_t)lx; g_vpad.ly = (int16_t)ly; g_vpad.rx = (int16_t)rx; g_vpad.ry = (int16_t)ry;

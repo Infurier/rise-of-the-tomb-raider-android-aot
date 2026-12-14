@@ -52,7 +52,7 @@
     <string name="gamepad_connected">🎮 %1$s verbunden</string>
     <string name="gamepad_disconnected">🎮 %1$s getrennt</string>
     <string name="btn_customize_pad">Controller-Layout anpassen</string>
-    <string name="pad_editor_title">Tasten beliebig ziehen · Pinch oder +/− Größe · Regler = Deckkraft</string>
+    <string name="pad_editor_title">+/− = Touch-Größe · Regler = Deckkraft</string>
     <string name="btn_pad_editor_reset">Zurücksetzen</string>
     <string name="btn_pad_editor_cancel">Abbrechen</string>
     <string name="btn_pad_editor_done">✓ Speichern</string>
@@ -141,7 +141,7 @@
     <string name="hint_back">Zurück</string>
     <string name="hint_section">Bereich</string>
     <string name="sec_driver_cache">Treiber &amp; Cache</string>
-    <string name="preview_caption">Touch-Layout-Vorschau: Joystick und D-Pad getrennt, ziehen zum Verschieben</string>
+    <string name="preview_caption">Touch-Layout-Vorschau: Bewegungs-Stick, Waffen-Chip, Kamera-Stick und Aktionsbogen</string>
     <string name="label_preset">Preset</string>
     <string name="label_resolution">Auflösung</string>
     <string name="label_framerate">Bildrate</string>

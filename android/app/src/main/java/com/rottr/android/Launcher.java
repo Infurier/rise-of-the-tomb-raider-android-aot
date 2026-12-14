@@ -442,6 +442,7 @@ public class Launcher extends Activity {
             if (!gpuModel.isEmpty()) sb.append("GPU: ").append(gpuModel).append('\n');
         }
         sb.append("Menu: ice-launcher-v2 pad-nav=1 aot-cache-clear=1\n");
+        sb.append("Touch: native-touch-v1 states=nav,game,weapon,aim skip=missing-unproven\n");
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("=================================================\n");
     }
@@ -825,8 +826,8 @@ public class Launcher extends Activity {
         }
     }
 
-    /** Controls concept preview, direct crop: joystick and D-pad separate,
-     *  as the real touch layout treats them (drag/resize each). */
+    /** native-touch-v1 preview: move stick, weapon chip, camera stick
+     *  and the curved action arc, as the real layout draws them. */
     private View touchPreview() {
         ImageView v = new ImageView(this);
         v.setImageBitmap(ice("touch_preview"));
@@ -1372,6 +1373,7 @@ public class Launcher extends Activity {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                     .putString(PREF_TOUCH, "auto")
                     .remove(PadView.PREF_PAD_CUSTOM)
+                    .remove(PadView.PREF_NATIVE_SCALE)
                     .remove(PadView.PREF_PAD_OPACITY)
                     .putBoolean(PREF_PAD_POPUP, true)
                     .apply();
@@ -1833,8 +1835,9 @@ public class Launcher extends Activity {
     }
 
 
-    /** Full on-screen controller customization: drag any button/stick anywhere,
-     *  pinch or +/- to resize the selected one, opacity slider, reset, save. */
+    /** native-touch-v1 customization: the dynamic states share one
+     *  geometry, so +/- resize all touch controls together, the slider
+     *  sets opacity, plus reset/save. No fake per-button dragging. */
     private void openPadEditor() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.argb(255, 6, 13, 22));
@@ -1866,11 +1869,11 @@ public class Launcher extends Activity {
         bar.addView(opacity, new LinearLayout.LayoutParams(dp(90), ViewGroup.LayoutParams.WRAP_CONTENT));
         Button smaller = new Button(this); smaller.setText("−");
         smaller.setMinWidth(0); smaller.setMinimumWidth(0); smaller.setPadding(dp(10), 0, dp(10), 0);
-        smaller.setOnClickListener(v -> editor.adjustSelectedSize(0.9f));
+        smaller.setOnClickListener(v -> editor.adjustScale(0.9f));
         bar.addView(smaller);
         Button bigger = new Button(this); bigger.setText("+");
         bigger.setMinWidth(0); bigger.setMinimumWidth(0); bigger.setPadding(dp(10), 0, dp(10), 0);
-        bigger.setOnClickListener(v -> editor.adjustSelectedSize(1.1f));
+        bigger.setOnClickListener(v -> editor.adjustScale(1.1f));
         bar.addView(bigger);
         Button reset = new Button(this); reset.setText(R.string.btn_pad_editor_reset);
         reset.setMinWidth(0); reset.setMinimumWidth(0); reset.setPadding(dp(8), 0, dp(8), 0); reset.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -1888,8 +1891,7 @@ public class Launcher extends Activity {
             e.setBackground(new IceDrawable("row_normal", 42, 26));
             e.setStateListAnimator(null);
         }
-        // Compact bar centred at the top, clear of the LB/LT and
-        // RB/RT shoulders in the corners (full-width bar covered them).
+        // Compact bar centred at the top, clear of the arc and sticks.
         FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
