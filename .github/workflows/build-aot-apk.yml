@@ -191,6 +191,13 @@ jobs:
             grep -q -F "$f" /tmp/apk-list.txt || { echo "::error::missing from APK: $f"; exit 1; }
           done
           ! grep -qi "rajdhani" /tmp/apk-list.txt
+          grep -m1 -F 'launcher-font=teko-600' /tmp/dex.strings
+          grep -m1 -F 'prompt-badges=1' /tmp/dex.strings
+          for f in assets/fonts/Teko-wght.ttf assets/fonts/Teko-OFL.txt; do
+            grep -q -F "$f" /tmp/apk-list.txt || { echo "::error::missing from APK: $f"; exit 1; }
+          done
+          ! grep -qi "motioncontrol" /tmp/apk-list.txt
+          ! grep -qi "motion control" /tmp/dex.strings
           ! grep -Eiq '\.(exe|tiger|dat)$' /tmp/apk-list.txt
           # out/ is root-owned (Docker build), so write the sums with sudo.
           sudo sh -c 'cd out && sha256sum *.apk > SHA256SUMS'

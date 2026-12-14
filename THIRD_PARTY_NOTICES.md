@@ -55,3 +55,8 @@ The screenshots in `docs/screenshots/` are the project author's own device captu
 - **Project**: Google Noto Fonts — <https://github.com/notofonts>
 - **License**: SIL Open Font License 1.1 (`android/app/src/main/assets/fonts/NotoSans-OFL.txt`)
 - **Usage**: Bundled Medium/SemiBold for dynamic launcher text (device names, paths, status).
+
+## Teko
+- **Project**: The Teko Project Authors (Manushi Parikh, Jonny Pinhorn) — <https://github.com/googlefonts/teko>, taken unmodified from the official google/fonts repository (`ofl/teko/Teko[wght].ttf`, Version 2.000, google/fonts commit 97b86ff6f36da243cc5de16185f9e82eebec2970)
+- **License**: SIL Open Font License 1.1 (`android/app/src/main/assets/fonts/Teko-OFL.txt`)
+- **Usage**: Bundled variable font, instantiated at runtime at wght 600 for launcher menu/section/row labels, headings and finite setting values. Dynamic paths, device names and status stay Noto Sans.

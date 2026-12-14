@@ -66,7 +66,7 @@ public class Launcher extends Activity {
     // core-only-v1: ZeroFG, graphics-compression and perf switches removed (2026-12-14).
     private TextView status, helpView, locationView, panelTitle, menuHint;
     private View footerHints, menuPanel;
-    private Typeface fontMedium, fontSemi;
+    private Typeface fontMedium, fontSemi, fontLauncher;
     private float uiScale = 1f;
     private boolean enSprites = true;
     private final java.util.Map<String, android.graphics.Bitmap> iceCache = new java.util.HashMap<>();
@@ -438,8 +438,9 @@ public class Launcher extends Activity {
             String gpuModel = readSmallFile(new File("/sys/class/kgsl/kgsl-3d0/gpu_model"));
             if (!gpuModel.isEmpty()) sb.append("GPU: ").append(gpuModel).append('\n');
         }
-        sb.append("Menu: ice-launcher-v2 pad-nav=1 aot-cache-clear=1\n");
-        sb.append("Touch: native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim skip=missing-unproven\n");
+        sb.append("Menu: ice-launcher-v2 pad-nav=1 aot-cache-clear=1 launcher-font=teko-600 loaded=")
+          .append(fontLauncher != null ? "1" : "0-fallback-sprites").append('\n');
+        sb.append("Touch: native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim prompt-badges=1 skip=missing-unproven\n");
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("=================================================\n");
     }
@@ -695,6 +696,37 @@ public class Launcher extends Activity {
         cv.drawText(s, x, cy - (fm.ascent + fm.descent) / 2f, p);
     }
 
+    // Similar open launcher font (2026-12-14): Teko at wght 600, chosen by
+    // matched-cap-height comparison for the condensed industrial look the
+    // user asked for (GRAPHICS/CONTROLS widths nearest of the OFL
+    // candidates; Saira/Barlow/Khand/Oswald narrower and rounder, Chakra
+    // Petch/Michroma far wider). Official google/fonts Teko[wght] v2.000,
+    // SIL OFL 1.1 (assets/fonts/Teko-OFL.txt). Live text only: the panel,
+    // rows, icons, focus and every position stay the approved CI #28
+    // design, and the concept label sprites remain solely as the loud
+    // fallback if the font asset ever fails to load. Teko cap height is
+    // 0.622 em, so a fixed baseline keeps every row on one optical centre
+    // (its large ascent/descent would drift with FontMetrics centring).
+    private Paint launcherPaint(float designPx, int color) {
+        Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+        t.setTypeface(fontLauncher);
+        t.setTextSize(px(designPx));
+        t.setLetterSpacing(0.015f);
+        t.setColor(color);
+        return t;
+    }
+
+    private void drawLauncherText(Canvas cv, String s, float x, float cy, Paint p) {
+        cv.drawText(s, x, cy + p.getTextSize() * 0.31f, p);
+    }
+
+    /** Row label as printed; the driver row keeps its short concept label
+     *  (the full "(.zip / .so)" text stays the accessibility text). */
+    private String displayLabel(IceRow r) {
+        return "lbl_importdrv".equals(r.labelSprite) && enSprites
+                ? "Import Vulkan Driver" : r.labelText;
+    }
+
     /** One real menu/setting row, painted from the concept assets. The
      *  Button text is kept for accessibility but never drawn flat. */
     private class IceRow extends Button {
@@ -727,8 +759,15 @@ public class Launcher extends Activity {
             }
             int labelX = px(142);
             int labelEnd = labelX;
-            android.graphics.Bitmap lbl = enSprites ? ice(labelSprite) : null;
-            if (lbl != null) {
+            android.graphics.Bitmap lbl = fontLauncher == null && enSprites ? ice(labelSprite) : null;
+            if (fontLauncher != null && !displayLabel(this).isEmpty()) {
+                String label = displayLabel(this);
+                Paint t = launcherPaint(menuRow ? 80 : 70, focused ? Color.WHITE : ICE);
+                if (!isEnabled()) t.setAlpha(140);
+                t.setShadowLayer(px(6), 0, 0, Color.argb(focused ? 160 : 70, 70, 200, 255));
+                drawLauncherText(cv, label, labelX, cy, t);
+                labelEnd += (int) t.measureText(label);
+            } else if (lbl != null) {
                 labelEnd += drawSprite(cv, lbl, labelX, cy, p);
             } else if (!labelText.isEmpty()) {
                 Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -760,11 +799,15 @@ public class Launcher extends Activity {
                         Math.max(avail, px(60)), android.text.TextUtils.TruncateAt.END);
                 drawCentredText(cv, s.toString(), w - px(42) - t.measureText(s.toString()), cy, t);
             } else if (mode == MODE_CHEV) {
-                android.graphics.Bitmap v = enSprites ? ice(valueSprite) : null;
-                Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
-                t.setTypeface(font(true));
-                t.setTextSize(px(41));
-                t.setColor(Color.rgb(205, 232, 245));
+                boolean tekoValue = fontLauncher != null && valueSprite != null && !valueText.isEmpty();
+                android.graphics.Bitmap v = !tekoValue && enSprites ? ice(valueSprite) : null;
+                Paint t = tekoValue ? launcherPaint(62, Color.rgb(205, 232, 245))
+                        : new Paint(Paint.ANTI_ALIAS_FLAG);
+                if (!tekoValue) {
+                    t.setTypeface(font(true));
+                    t.setTextSize(px(41));
+                    t.setColor(Color.rgb(205, 232, 245));
+                }
                 if (!isEnabled()) t.setAlpha(140);
                 int valueW;
                 if (v != null) {
@@ -784,6 +827,7 @@ public class Launcher extends Activity {
                 if (!focused && isEnabled()) cp.setAlpha(175);
                 drawChevron(cv, cl, x, cy, cp);
                 if (v != null) drawSprite(cv, v, x + chevW + px(18), cy, p);
+                else if (tekoValue) drawLauncherText(cv, valueText, x + chevW + px(18), cy, t);
                 else drawCentredText(cv, valueText, x + chevW + px(18), cy, t);
                 drawChevron(cv, cr, x + chevW + px(18) + valueW + px(18), cy, cp);
             }
@@ -987,20 +1031,38 @@ public class Launcher extends Activity {
             boolean opt = idx == CAT_OPTIONS;
             headerHost.getLayoutParams().height = px(opt && enSprites ? 176 : 118);
             headerHost.requestLayout();
-            android.graphics.Bitmap hdr = enSprites ? ice(idx == CAT_GRAPHICS ? "hdr_graphics"
+            // Teko heading in the concept header's exact slot (same icon
+            // column, Options still centred over its LB/RB strip); the
+            // concept header sprite is only the font-failure fallback.
+            android.graphics.Bitmap hdr = fontLauncher == null && enSprites ? ice(idx == CAT_GRAPHICS ? "hdr_graphics"
                     : idx == CAT_CONTROLS ? "hdr_controls" : "hdr_options") : null;
-            headerImg.setImageBitmap(hdr);
-            headerImg.setVisibility(hdr != null ? View.VISIBLE : View.GONE);
+            android.graphics.Bitmap hdrIcon = fontLauncher != null && !opt
+                    ? ice(idx == CAT_GRAPHICS ? "ic_gear" : "ic_pad") : null;
+            headerImg.setImageBitmap(hdr != null ? hdr : hdrIcon);
+            headerImg.setVisibility(hdr != null || hdrIcon != null ? View.VISIBLE : View.GONE);
             if (hdr != null) {
                 FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(px(hdr.getWidth()), px(hdr.getHeight()));
                 lp.topMargin = px(26);
                 if (opt) lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
                 else lp.leftMargin = px(8);
                 headerImg.setLayoutParams(lp);
+            } else if (hdrIcon != null) {
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(px(68), px(68));
+                lp.topMargin = px(28);
+                lp.leftMargin = px(8);
+                headerImg.setLayoutParams(lp);
             }
             headerStrip.setVisibility(opt && enSprites ? View.VISIBLE : View.GONE);
             panelTitle.setText(idx == CAT_GRAPHICS ? R.string.menu_graphics
                     : idx == CAT_CONTROLS ? R.string.menu_controls : R.string.menu_options);
+            if (fontLauncher != null) {
+                FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, px(96));
+                tp.topMargin = px(opt ? 8 : 14);
+                if (opt) tp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                else tp.leftMargin = px(94);
+                panelTitle.setLayoutParams(tp);
+            }
             panelTitle.setVisibility(hdr == null ? View.VISIBLE : View.GONE);
         }
         focusInPanel = true;
@@ -1265,6 +1327,16 @@ public class Launcher extends Activity {
         } catch (Exception e) {
             android.util.Log.w("ROTTR", "ice-launcher-v2 bundled font failed: " + e);
         }
+        try {
+            fontLauncher = new Typeface.Builder(getAssets(), "fonts/Teko-wght.ttf")
+                    .setFontVariationSettings("'wght' 600").build();
+            if (fontLauncher == null) throw new IllegalStateException("Builder returned null");
+            android.util.Log.i("ROTTR", "launcher-font=teko-600 loaded=1");
+        } catch (Throwable t) {
+            // Loud, safe fallback: concept label/header sprites, same layout.
+            fontLauncher = null;
+            android.util.Log.e("ROTTR", "launcher-font=teko-600 FAILED, concept sprites fallback: " + t);
+        }
         enSprites = "en".equals(Locale.getDefault().getLanguage());
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_TOUCH).apply();
         initIceTap();
@@ -1496,7 +1568,7 @@ public class Launcher extends Activity {
         if (clearJitBtn != null) addFeature(pageOptions, clearJitBtn, 100, 10);
         addFeature(pageOptions, exportLogBtn, 100, 10);
         addFeature(pageOptions, copyLogBtn, 100, 10);
-        if (enSprites && ice("lbl_about") != null) {
+        if (fontLauncher == null && enSprites && ice("lbl_about") != null) {
             ImageView aboutHdr = new ImageView(this);
             aboutHdr.setImageBitmap(ice("lbl_about"));
             aboutHdr.setScaleType(ImageView.ScaleType.FIT_XY);
@@ -1509,8 +1581,9 @@ public class Launcher extends Activity {
             TextView aboutHdr = new TextView(this);
             aboutHdr.setText(R.string.sec_about);
             aboutHdr.setTextColor(ICE);
-            aboutHdr.setTypeface(font(true));
-            aboutHdr.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(46));
+            aboutHdr.setTypeface(fontLauncher != null ? fontLauncher : font(true));
+            aboutHdr.setIncludeFontPadding(false);
+            aboutHdr.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(fontLauncher != null ? 72 : 46));
             aboutHdr.setPadding(px(8), px(26), 0, px(6));
             pageOptions.addView(aboutHdr);
         }
@@ -1576,8 +1649,11 @@ public class Launcher extends Activity {
         headerHost.addView(headerStrip, stripLp);
         panelTitle = new TextView(this);
         panelTitle.setTextColor(Color.rgb(140, 235, 255));
-        panelTitle.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(52));
-        panelTitle.setTypeface(font(true));
+        panelTitle.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(fontLauncher != null ? 86 : 52));
+        panelTitle.setTypeface(fontLauncher != null ? fontLauncher : font(true));
+        panelTitle.setIncludeFontPadding(false);
+        panelTitle.setGravity(Gravity.CENTER_VERTICAL);
+        if (fontLauncher != null) panelTitle.setLetterSpacing(0.03f);
         panelTitle.setAllCaps(true);
         panelTitle.setShadowLayer(px(10), 0, 0, Color.argb(170, 50, 190, 255));
         panelTitle.setVisibility(View.GONE);

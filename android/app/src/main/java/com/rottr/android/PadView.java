@@ -535,6 +535,38 @@ public class PadView extends View {
         cv.drawRoundRect(r, cr, cr, stroke);
     }
 
+    /** Small prompt-letter badge (2026-12-14 device video: the game
+     *  prompts Xbox letters, the native buttons only said the action,
+     *  and the user fell four times before finding INTERACT=X and
+     *  JUMP=A). Action name and arc stay native; the letter is a tiny
+     *  ice-glass badge inside the same circle, no control moved. */
+    private String promptLetter(int i) {
+        switch (i) {
+            case C_JUMP: return "A";
+            case C_DODGE: return "B";
+            case C_INTERACT: case C_RELOAD: return "X";
+            case C_MELEE: return "Y";
+            default: return null;
+        }
+    }
+
+    private void drawBadge(Canvas cv, float cx, float cy, float r) {
+        fill.setColor(argb(225, 10, 30, 48));
+        cv.drawCircle(cx, cy, r, fill);
+        stroke.setStrokeWidth(Math.max(1.5f, unit * 0.02f));
+        stroke.setColor(argb(240, 120, 225, 255));
+        cv.drawCircle(cx, cy, r, stroke);
+    }
+
+    private void drawPromptBadge(Canvas cv, Ctrl c, String letter) {
+        float r = Math.max(unit * 0.20f, c.r * 0.27f);
+        float cx = c.cx + c.r * 0.64f, cy = c.cy - c.r * 0.64f;
+        drawBadge(cv, cx, cy, r);
+        text.setColor(argb(255, 240, 250, 255));
+        text.setTextSize(r * 1.25f);
+        cv.drawText(letter, cx, cy + r * 0.44f, text);
+    }
+
     private boolean owned(int code) {
         for (int i = 0; i < owner.size(); i++) {
             Integer o = owner.valueAt(i);
@@ -561,6 +593,8 @@ public class PadView extends View {
                 fitLabel(cv, c.label, c.cx, c.cy + c.r * 0.62f, c.r * 1.52f,
                         Math.min(unit * 0.30f, c.r * 0.40f));
             }
+            String letter = promptLetter(i);
+            if (letter != null) drawPromptBadge(cv, c, letter);
         }
         if (!editMode && state == STATE_NAV) {
             glassRect(cv, play, owned(OWN_PLAY));
@@ -579,6 +613,14 @@ public class PadView extends View {
                 text.setColor(argb(245, 225, 246, 255));
                 fitLabel(cv, WEAPONS[i], r.centerX(), r.bottom - r.height() * 0.10f,
                         r.width() * 0.9f, unit * 0.30f);
+                // Weapons are the D-pad keys (WEAPON_BITS: BOW Up, PISTOL
+                // Down, SHOTGUN Left, RIFLE Right); tiny direction badge,
+                // weapon image and name unchanged.
+                float br = unit * 0.19f;
+                float bx = r.right - br - unit * 0.06f, by = r.top + br + unit * 0.06f;
+                drawBadge(cv, bx, by, br);
+                drawIcon(cv, i == 0 ? "up" : i == 1 ? "down" : i == 2 ? "left" : "right",
+                        bx, by, br * 0.58f, false);
             }
         } else {
             glassRect(cv, chip, owned(OWN_CHIP));
