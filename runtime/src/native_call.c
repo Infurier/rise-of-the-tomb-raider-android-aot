@@ -110,9 +110,14 @@ static void range_init_once(void)
                       g_ranges[i].name,
                       (unsigned long long)g_ranges[i].code_lo, (unsigned long long)g_ranges[i].code_hi,
                       (unsigned long long)g_ranges[i].img_lo, (unsigned long long)g_ranges[i].img_hi);
+#ifdef ROTTR_DXVK19
+    w64_log_error("[dxvk] dual-dxvk-v1 backend=dxvk-native-1.9 com ranges=%d", g_nranges);
+    (void)dxvk;
+#else
     w64_log_error("[dxvk] dxvk-modern-v2 com-libs=%d/2 ranges=%d cutscene=missing gpu-profiler=dropped cache=dxvk321",
                   dxvk, g_nranges);
-#ifdef __ANDROID__
+#endif
+#if defined(__ANDROID__) && !defined(ROTTR_DXVK19)
     if (dxvk < 2)
         w64_log_error("[dxvk] dxvk-modern-v2 FAILED com range registration: %d/2 DXVK libraries found; "
                       "guest COM calls into the missing library will not be recognised", dxvk);
@@ -424,8 +429,18 @@ void hp_dxvk_log(int level, const char *line)
     static int min = -1;
     /* Every 3.2.1 Logger::info site is one-shot init/presenter state
      * (checked: no per-shader or per-draw info), so forward info+. */
+#ifdef ROTTR_DXVK19
+    /* 1.9: errors only, plus the sparse one-shot lines (as on main). */
+    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 4; }
+    if (level >= min ||
+        !strncmp(line, "hp: loaded VkPipelineCache", 26) ||
+        !strncmp(line, "hp: DXVK async pipeline compiler", 32) ||
+        !strncmp(line, "hp: SetMaximumFrameLatency", 26))
+        w64_log_error("[dxvk] %s", line);
+#else
     if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 2; }
     if (level >= min) w64_log_error("[dxvk] %s", line);
+#endif
 #else
     (void)level; (void)line;
 #endif

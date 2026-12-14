@@ -612,7 +612,11 @@ extern "C" int32_t hp_native_desc_call(int kind, void* self, uint64_t fn, void* 
 
 extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32_t flags, const void* levels,
                                           uint32_t nlevels, uint32_t sdk, void** device, void* level, void** context) {
+#ifdef ROTTR_DXVK19
+    if (!getenv("DXVK_STATE_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
+#else
     if (!getenv("DXVK_SHADER_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_SHADER_CACHE_PATH", w64_userdir, 0);
+#endif
 #ifndef __ANDROID__
     // host test: present into an X window (Xvfb), sized like the runtime's screen
     if (!hp_wsi_window_handle()) {
@@ -627,9 +631,14 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
         static int once;
         if (!once) {
             once = 1;
+#ifdef ROTTR_DXVK19
+            w64_log_error("[dxvk] dual-dxvk-v1 backend=dxvk-native-1.9 state-cache-path=%s",
+                          getenv("DXVK_STATE_CACHE_PATH") ? getenv("DXVK_STATE_CACHE_PATH") : "(unset)");
+#else
             w64_log_error("[dxvk] dxvk-modern-v1 DXVK 3.2.1 shader-cache-path=%s DXVK_LOG_LEVEL=%s cutscene=missing gpu-profiler=dropped",
                           getenv("DXVK_SHADER_CACHE_PATH") ? getenv("DXVK_SHADER_CACHE_PATH") : "(unset)",
                           getenv("DXVK_LOG_LEVEL") ? getenv("DXVK_LOG_LEVEL") : "(unset)");
+#endif
         }
     }
     flags &= ~uint32_t(D3D11_CREATE_DEVICE_DEBUG);

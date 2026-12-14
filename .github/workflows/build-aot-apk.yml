@@ -87,9 +87,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp', 'gfx/dxvk/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp') }}-
+            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp', 'gfx/dxvk/**') }}-
             native-
       - name: Restore Gradle cache
         uses: actions/cache/restore@v4
@@ -215,6 +215,13 @@ jobs:
           grep -m1 -F 'dxvk-modern-v3 shared Vulkan device created call=' /tmp/dxvk_dxgi.strings
           grep -m1 -F 'dxvk-modern-v4 float-controls=sz-off-qualcomm driverID=' /tmp/dxvk_d3d11.strings
           grep -m1 -F 'dxvk-modern-v5 present-alpha=forced-1 swapchain-format=' /tmp/dxvk_d3d11.strings
+          # dual-dxvk-v1: the 1.9 backend ships beside 3.2.1 and must not
+          # depend on the 3.2.1 libraries.
+          grep -q -F 'lib/arm64-v8a/libmain19.so' /tmp/apk-list.txt
+          strings android/app/src/main/jniLibs/arm64-v8a/libmain19.so > /tmp/libmain19.strings
+          grep -m1 -F 'dual-dxvk-v1 backend=dxvk-native-1.9' /tmp/libmain19.strings
+          ! readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain19.so | grep -q 'libdxvk_'
+          grep -m1 -F 'dual-dxvk-v1 backend=' /tmp/dex.strings
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep NEEDED
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q 'libdxvk_d3d11.so'
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q 'libdxvk_dxgi.so'
@@ -277,7 +284,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp', 'gfx/dxvk/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Save Gradle cache
         if: always()
         uses: actions/cache/save@v4

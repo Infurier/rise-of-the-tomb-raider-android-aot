@@ -226,3 +226,14 @@ Android composition. v5 ports it to the four 3.2.1 present shaders
 and logs the swapchain format. Not device-verified. If still black,
 alpha is ruled out (the presented RGB itself is black); next are
 float rounding/denorm modes and the four failed pipelines.
+
+## dual-dxvk-v1: backend chosen by the launcher's driver setting
+
+Device result for v5 (2026-12-15): Turnip 27 (imported custom driver)
+renders; the System Qualcomm driver still shows a black scene. The APK
+therefore carries both backends: `libmain.so` (3.2.1) for an imported
+custom driver, `libmain19.so` (DXVK native 1.9, as on `main`) for
+System, Auto and the bundled Turnip. `RottrActivity.getLibraries()`
+picks one before the `:game` process loads native code. Limit: if a
+custom driver fails its probe and falls back to System, 3.2.1 is
+already loaded and the scene will be black. Not device-verified.

@@ -28,6 +28,12 @@ fi
 [ "$(git -C dxvk-3.2.1 rev-parse HEAD)" = "$DXVK_COMMIT" ] || { echo "DXVK pin mismatch" >&2; exit 1; }
 echo "DXVK $DXVK_TAG $DXVK_COMMIT"
 
+# DXVK native 1.9.2b for libmain19 (System driver backend), as on main.
+if [ ! -d dxvk-native/.git ]; then
+  git clone -q --depth 1 --branch native-1.9.2b https://github.com/Joshua-Ashton/dxvk-native.git dxvk-native
+  echo "dxvk-native native-1.9.2b"
+fi
+
 [ -d SDL3-3.2.12 ] || {
   get https://github.com/libsdl-org/SDL/releases/download/release-3.2.12/SDL3-3.2.12.tar.gz dl/SDL3-3.2.12.tar.gz
   tar xzf dl/SDL3-3.2.12.tar.gz

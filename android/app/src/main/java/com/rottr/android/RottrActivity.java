@@ -137,8 +137,29 @@ public class RottrActivity extends SDLActivity {
         }
     };
 
+    /* dual-dxvk-v1: two complete game libraries ship in the APK.
+     *   libmain.so   = DXVK 3.2.1, only for an imported custom driver
+     *   libmain19.so = DXVK native 1.9, for System / Auto / bundled Turnip
+     *                  (3.2.1 shows a black scene on the Qualcomm driver)
+     * Decided once, before the libraries load; the :game process is killed
+     * in onDestroy, so a changed driver takes effect on the next start. */
+    private Boolean modernDxvk;
+
+    private boolean useModernDxvk() {
+        if (modernDxvk == null) {
+            android.content.Intent in = getIntent();
+            String vkMode = in != null ? in.getStringExtra("vk_driver") : null;
+            modernDxvk = vkMode != null ? "custom".equals(vkMode)
+                    : VulkanDriverManager.findSelected(this,
+                            getSharedPreferences(Launcher.PREFS, MODE_PRIVATE)) != null;
+            Log.i("ROTTRRecomp", "[driver] dual-dxvk-v1 backend="
+                    + (modernDxvk ? "dxvk-3.2.1" : "dxvk-native-1.9"));
+        }
+        return modernDxvk;
+    }
+
     @Override protected String[] getLibraries() {
-        return new String[] { "SDL3", "main" };
+        return new String[] { "SDL3", useModernDxvk() ? "main" : "main19" };
     }
 
     static boolean hasBundledAot(android.content.Context ctx) {
@@ -569,11 +590,21 @@ public class RottrActivity extends SDLActivity {
         nativeSetenv("ROTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
         String userExtra = in != null ? in.getStringExtra("user_dir") : null;
         File user = userExtra != null ? new File(userExtra) : Launcher.userDir(this);
-        File dxvkCache = new File(new File(new File(user, "dxvk_cache"),
-                cacheKey != null ? cacheKey : "auto-system"), "dxvk321");
+        /* dual-dxvk-v1: each backend keeps its own cache location and env
+         * name; 1.9 uses the same paths as the main branch. */
+        File dxvkCache;
+        if (useModernDxvk()) {
+            dxvkCache = new File(new File(new File(user, "dxvk_cache"),
+                    cacheKey != null ? cacheKey : "auto-system"), "dxvk321");
+        } else {
+            dxvkCache = cacheKey == null ? user
+                    : new File(new File(user, "dxvk_cache"), cacheKey);
+        }
         dxvkCache.mkdirs();
-        nativeSetenv("DXVK_SHADER_CACHE_PATH", dxvkCache.getAbsolutePath());
+        nativeSetenv(useModernDxvk() ? "DXVK_SHADER_CACHE_PATH" : "DXVK_STATE_CACHE_PATH",
+                dxvkCache.getAbsolutePath());
         Log.i("ROTTRRecomp", "[driver] driver-cache-v1 dxvk-modern-v1 cache=dxvk321 mode=" + selectedMode
+                + " modern=" + useModernDxvk()
                 + " key=" + (cacheKey != null ? cacheKey : "auto-system")
                 + " dxvk=" + dxvkCache.getAbsolutePath()
                 + " mesa=" + mesaCache.getAbsolutePath());

@@ -28,7 +28,9 @@ int hp_wsi_has_window(void);
 void hp_wsi_set_screen(uint32_t w, uint32_t h);
 void hp_wsi_pause(int paused, int wait_ms);
 void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
+#ifndef ROTTR_DXVK19
 void rottr_dxvk_modern_init(void);
+#endif
 void rottrLoadCustomVulkanDriver(const char *tempDir);
 const char *rottrGetVulkanDriverSummary(void);
 const char *rottrGetDetectedGpu(void);
@@ -837,10 +839,18 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
      * warn/error, so gameplay does not flush shader chatter.
      * GPU profiler dropped in this build (it was DXVK-1.9-internal),
      * so no HP_GPU_PROF default and no 1-in-300 hitch. */
+#ifdef ROTTR_DXVK19
+    setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
+    setenv("DXVK_LOG_PATH", w64_userdir, 0);
+    setenv("DXVK_LOG_LEVEL", "warn", 0);
+    setenv("HP_GPU_PROF", "1", 0);
+    setenv("HP_DXVK_IMPLICIT_FLUSH", "0", 0);
+#else
     setenv("DXVK_SHADER_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_LEVEL", "info", 0);
     setenv("ROTTR_DXVK_EXE_PATH", "ROTTR/ROTTR.exe", 0);
+#endif
     {
         const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -890,7 +900,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 
     /* Load selected Vulkan driver (Auto Adreno-6xx Turnip / System / Custom user .zip/.so) BEFORE DXVK init. */
     const char *vk_tmp = getenv("ROTTR_VK_TEMP_DIR");
+#ifndef ROTTR_DXVK19
     rottr_dxvk_modern_init();   /* wire both DXVK 3.2.1 libraries before driver selection */
+#endif
     rottrLoadCustomVulkanDriver(vk_tmp ? vk_tmp : w64_userdir);
     int is_panvk = (rottrGetVulkanDriverSummary() && strcasestr(rottrGetVulkanDriverSummary(), "panvk"))
                 || (rottrGetDetectedGpu() && strcasestr(rottrGetDetectedGpu(), "panvk"));
