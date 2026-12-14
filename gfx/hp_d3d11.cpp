@@ -603,7 +603,7 @@ extern "C" int32_t hp_native_desc_call(int kind, void* self, uint64_t fn, void* 
 
 extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32_t flags, const void* levels,
                                           uint32_t nlevels, uint32_t sdk, void** device, void* level, void** context) {
-    if (!getenv("DXVK_STATE_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
+    if (!getenv("DXVK_SHADER_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_SHADER_CACHE_PATH", w64_userdir, 0);
 #ifndef __ANDROID__
     // host test: present into an X window (Xvfb), sized like the runtime's screen
     if (!hp_wsi_window_handle()) {
@@ -612,22 +612,15 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
         hp_wsi_host_open(w, h);
     }
 #endif
-    {   // fix-v1, once: did a persistent pipeline cache exist before DXVK
-        // opened it, and is async compile env-disabled? The DXVK warn lines
-        // themselves are whitelisted in hp_dxvk_log; this also covers the
-        // absent-cache case, which logs nothing there.
+    {   // dxvk-modern-v1, once: cache namespace + log level actually
+        // in effect. 3.2.1 has no vk_pipeline.cache and no DXVK_ASYNC
+        // (upstream compiler workers); do not log dead knobs.
         static int once;
         if (!once) {
             once = 1;
-            const char* dir = getenv("DXVK_STATE_CACHE_PATH");
-            char p[1200]; struct stat st;
-            std::snprintf(p, sizeof p, "%s/vk_pipeline.cache", dir && *dir ? dir : ".");
-            long long bytes = stat(p, &st) == 0 ? (long long)st.st_size : -1;
-            const char* as = getenv("DXVK_ASYNC");
-            w64_log_error("[dxvk] fix-v1 vk_pipeline.cache=%lldB DXVK_ASYNC=%s DXVK_LOG_LEVEL=%s state-cache-path=%s",
-                          bytes, as && *as ? as : "(unset: on for Android)",
-                          getenv("DXVK_LOG_LEVEL") ? getenv("DXVK_LOG_LEVEL") : "(unset)",
-                          dir && *dir ? dir : "(unset)");
+            w64_log_error("[dxvk] dxvk-modern-v1 DXVK 3.2.1 shader-cache-path=%s DXVK_LOG_LEVEL=%s cutscene=missing gpu-profiler=dropped",
+                          getenv("DXVK_SHADER_CACHE_PATH") ? getenv("DXVK_SHADER_CACHE_PATH") : "(unset)",
+                          getenv("DXVK_LOG_LEVEL") ? getenv("DXVK_LOG_LEVEL") : "(unset)");
         }
     }
     flags &= ~uint32_t(D3D11_CREATE_DEVICE_DEBUG);

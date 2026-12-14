@@ -28,6 +28,7 @@ int hp_wsi_has_window(void);
 void hp_wsi_set_screen(uint32_t w, uint32_t h);
 void hp_wsi_pause(int paused, int wait_ms);
 void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
+void rottr_dxvk_modern_init(void);
 void rottrLoadCustomVulkanDriver(const char *tempDir);
 const char *rottrGetVulkanDriverSummary(void);
 const char *rottrGetDetectedGpu(void);
@@ -846,17 +847,20 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     mkdir(w64_userdir, 0777);
     { extern void rottr_reg_defaults(void); rottr_reg_defaults(); } /* real registry.dat, now that userdir is known */
     session_init();   /* crash.txt = no-crash for THIS session, before anything can fault */
-    setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
+    /* dxvk-modern-v1: 3.2.1 has no DXVK_STATE_CACHE_PATH (that was
+     * 1.9); its shader cache is DXVK_SHADER_CACHE_PATH, set by Java
+     * to the versioned per-driver dxvk321 namespace. Log level info
+     * because device compatibility ("Found device" / "Skipping:
+     * <reason>") is Logger::info in 3.2.1 and must be visible in
+     * the exported log on the first device test; hp_dxvk_log
+     * forwards the sparse identity/compat/presenter info lines plus
+     * warn/error, so gameplay does not flush shader chatter.
+     * GPU profiler dropped in this build (it was DXVK-1.9-internal),
+     * so no HP_GPU_PROF default and no 1-in-300 hitch. */
+    setenv("DXVK_SHADER_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
-    /* Boot stage (no first Present yet): DXVK info log on, so a stuck
-     * Vulkan/device init is visible in the exported log instead of silence.
-     * Revisit errors-only once menu/gameplay are device-verified. */
-    setenv("DXVK_LOG_LEVEL", "warn", 0); /* load-v1: info flushed shader lines during loading */
-    /* perf-v1: existing DXVK GPU profiler, one timestamped snapshot frame
-     * per 300 presents (one hitch) naming the expensive passes; plus the
-     * [perf] present split this decides GPU-pass vs CPU submission.
-     * Diagnostic: remove once the frame limiter is proven. */
-    setenv("HP_GPU_PROF", "1", 0);
+    setenv("DXVK_LOG_LEVEL", "info", 0);
+    setenv("ROTTR_DXVK_EXE_PATH", "ROTTR/ROTTR.exe", 0);
     {
         const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -868,8 +872,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         setenv("MESA_SHADER_CACHE_DIR", mcache, 0);
         setenv("XDG_CACHE_HOME", mcache, 0);
     }
-    /* Avoid unnecessary mid-frame render-pass splits on tile-based mobile GPUs (Adreno/Mali). */
-    setenv("HP_DXVK_IMPLICIT_FLUSH", "0", 0);
+    /* HP_DXVK_IMPLICIT_FLUSH was a 1.9 local patch; 3.2.1 dynamic
+     * rendering owns its own submission boundaries. */
     {
         char errp[1200];
         snprintf(errp, sizeof errp, "%s/stderr.log", w64_userdir);
@@ -906,6 +910,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 
     /* Load selected Vulkan driver (Auto Adreno-6xx Turnip / System / Custom user .zip/.so) BEFORE DXVK init. */
     const char *vk_tmp = getenv("ROTTR_VK_TEMP_DIR");
+    rottr_dxvk_modern_init();   /* wire both DXVK 3.2.1 libraries before driver selection */
     rottrLoadCustomVulkanDriver(vk_tmp ? vk_tmp : w64_userdir);
     int is_panvk = (rottrGetVulkanDriverSummary() && strcasestr(rottrGetVulkanDriverSummary(), "panvk"))
                 || (rottrGetDetectedGpu() && strcasestr(rottrGetDetectedGpu(), "panvk"));
@@ -924,6 +929,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         if (cf) {
             /* core-only-v1: no forced MSAA/barriers/latency/cache/compiler
              * lines (DXVK defaults); only low-RAM/PanVK memory caps stay.
+             * dxgi.maxDeviceMemory verified present in 3.2.1
+             * (src/dxgi/dxgi_options.cpp), so it is kept.
              * Rewritten every launch so a stale conf cannot re-force them. */
             if (is_panvk) {
                 fprintf(cf,

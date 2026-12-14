@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fetch the pinned third-party sources used by the build into third_party/ (never committed):
-#   - dxvk-native (zlib, Direct3D 11 -> Vulkan) at tag native-1.9.2b
+#   - DXVK v3.2.1 (zlib, Direct3D 11 -> Vulkan), pinned 83247ae, recursive
 #   - SDL 3.2.12 (zlib, Android window/input/gamepad/audio)
 #   - libadrenotools (BSD-2-Clause, custom Vulkan driver loader)
 #   - Mesa Turnip v26.0.0-R8 GMEM (MIT, Adreno 6xx/7xx Vulkan driver)
@@ -8,17 +8,25 @@ set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TP=$ROOT/third_party
 
-DXVK_REPO=https://github.com/Joshua-Ashton/dxvk-native.git
-DXVK_TAG=native-1.9.2b
+DXVK_REPO=https://github.com/doitsujin/dxvk.git
+DXVK_TAG=v3.2.1
+DXVK_COMMIT=83247ae03db742faee609d31619a86dcdbfe0a3e
 
 mkdir -p "$TP/dl"
 cd "$TP"
 get() { [ -s "$2" ] || curl -fsSL -o "$2" "$1"; }
 
-if [ ! -d dxvk-native/.git ]; then
-  git clone -q --depth 1 --branch "$DXVK_TAG" "$DXVK_REPO" dxvk-native
-  echo "dxvk-native $DXVK_TAG"
+# New directory name on purpose: CI deps restore-keys can restore a
+# third_party from the DXVK-Native 1.9 build, and the old fetch only
+# checked that .git existed. Verify the exact pinned commit and
+# submodule presence every time; reclone anything else.
+git config --global --add safe.directory '*' 2>/dev/null || true
+if [ ! -d dxvk-3.2.1/.git ] || [ "$(git -C dxvk-3.2.1 rev-parse HEAD 2>/dev/null)" != "$DXVK_COMMIT" ] || [ ! -f dxvk-3.2.1/subprojects/dxbc-spirv/meson.build ]; then
+  rm -rf dxvk-3.2.1
+  git clone -q --depth 1 --shallow-submodules --branch "$DXVK_TAG" --recurse-submodules "$DXVK_REPO" dxvk-3.2.1
 fi
+[ "$(git -C dxvk-3.2.1 rev-parse HEAD)" = "$DXVK_COMMIT" ] || { echo "DXVK pin mismatch" >&2; exit 1; }
+echo "DXVK $DXVK_TAG $DXVK_COMMIT"
 
 [ -d SDL3-3.2.12 ] || {
   get https://github.com/libsdl-org/SDL/releases/download/release-3.2.12/SDL3-3.2.12.tar.gz dl/SDL3-3.2.12.tar.gz

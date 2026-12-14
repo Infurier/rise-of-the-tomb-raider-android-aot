@@ -35,6 +35,11 @@ if [ -d "$BD/adrenotools" ]; then
     [ -n "$SRC" ] && "$S" --strip-unneeded -o "$J/$h" "$SRC"
   done
 fi
+# Modern DXVK 3.2.1 shared libraries (DT_NEEDED from libmain).
+for h in libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so; do
+  test -f "$ROOT/build/dxvk-modern/lib/$h"
+  "$S" --strip-unneeded -o "$J/$h" "$ROOT/build/dxvk-modern/lib/$h"
+done
 if [ -f "$ROOT/third_party/turnip/libvulkan_turnip.so" ]; then
   cp "$ROOT/third_party/turnip/libvulkan_turnip.so" "$J/libvulkan_turnip.so"
 fi

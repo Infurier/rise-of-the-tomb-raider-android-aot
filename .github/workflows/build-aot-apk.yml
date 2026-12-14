@@ -87,9 +87,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-
+            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp') }}-
             native-
       - name: Restore Gradle cache
         uses: actions/cache/restore@v4
@@ -184,9 +184,29 @@ jobs:
           grep -m1 -F '[cpu] cpu-perf-v3 fast-hle=time+critsec+srw-try/release+memcpy' /tmp/libmain.strings
           grep -m1 -F 'cpu-perf-v2 caps=c' /tmp/libmain.strings
           grep -m1 -F '[hle-top] cpu-perf-v3' /tmp/libmain.strings
-          grep -m1 -F 'gfx-perf-v2 tbdr-opt' /tmp/libmain.strings
-          grep -m1 -F 'cutscene-stretch-v2 armed' /tmp/libmain.strings
-          grep -m1 -F 'driver-cache-v1 mode=' /tmp/dex.strings
+          # dxvk-modern-v1: real DXVK 3.2.1 shared libraries, honest
+          # missing-feature markers, and NO relabelled 1.9 strings.
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1' /tmp/libmain.strings
+          grep -m1 -F 'cutscene=missing' /tmp/libmain.strings
+          grep -m1 -F 'gpu-profiler=dropped' /tmp/libmain.strings
+          grep -m1 -F 'cache=dxvk321' /tmp/dex.strings
+          ! grep -q -F 'gfx-perf-v2 tbdr-opt' /tmp/libmain.strings
+          ! grep -q -F 'cutscene-stretch-v2 armed' /tmp/libmain.strings
+          for l in libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so; do
+            grep -q -F "lib/arm64-v8a/$l" /tmp/apk-list.txt || { echo "::error::missing from APK: $l"; exit 1; }
+          done
+          unzip -p "$APK" lib/arm64-v8a/libdxvk_d3d11.so > /tmp/dxvk_d3d11.so
+          unzip -p "$APK" lib/arm64-v8a/libdxvk_dxgi.so > /tmp/dxvk_dxgi.so
+          strings /tmp/dxvk_d3d11.so > /tmp/dxvk_d3d11.strings
+          strings /tmp/dxvk_dxgi.so > /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 (83247ae)' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 (83247ae)' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'Found device:' /tmp/dxvk_d3d11.strings
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep NEEDED
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q 'libdxvk_d3d11.so'
+          readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q 'libdxvk_dxgi.so'
+          ! readelf -d /tmp/dxvk_d3d11.so | grep -E 'libdxvk_[a-z0-9]*\.so\.'
+          grep -m1 -F 'driver-cache-v1 dxvk-modern-v1 cache=dxvk321 mode=' /tmp/dex.strings
           grep -m1 -F 'touch-gamepad-hide-v1 decision reason=' /tmp/dex.strings
           grep -m1 -F 'uinput-xiaomi-kept=1' /tmp/dex.strings
           grep -m1 -F 'heavy-only threshold=128' /tmp/dex.strings
@@ -242,7 +262,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/wsi_android.cpp', 'gfx/dxvk_modern/hp_platform.cpp') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Save Gradle cache
         if: always()
         uses: actions/cache/save@v4

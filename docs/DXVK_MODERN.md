@@ -1,0 +1,129 @@
+# Modern DXVK 3.2.1 (dxvk-modern-v1)
+
+Branch `modern-dxvk`. Upstream doitsujin/dxvk **v3.2.1**, pinned
+`83247ae03db742faee609d31619a86dcdbfe0a3e`, fetched recursive at
+build time into `third_party/dxvk-3.2.1` (never committed), Meson
+cross-build for aarch64 Android 29, release (-O3). Why this version:
+latest stable upstream 3.x, dxbc-spirv shader compiler, dynamic
+rendering, descriptor-heap/binding-model work, present timing where
+the driver offers it. No clean native-Android DXVK fork exists
+(Winlator is Wine, Vortek is a wrapper), so this is upstream plus
+this project's own Android WSI.
+
+CI green is not device proof. First device test can black-screen or
+crash: required Vulkan 1.3 feature bits on the System Adreno 825
+driver are unproven (extension names were present in the dump, no
+`graphics_pipeline_library`), and no 3.2.1 build of this port has
+ever loaded on a device. The compatibility result is in the
+Download log (`[dxvk] Found device:` / `Skipping: <reason>`).
+
+## Reused earlier work
+
+`1fa8436` in this repo's ancestry already CI-built pinned 3.2.1 for
+ARM64 (Meson, NDK clang, WSI registration patches, a first Android
+WSI), then was removed in `37cdb8a`; its first device gate failed at
+dlopen extraction and it never loaded or presented. The fetch pin,
+Meson cross file and registration patches are adapted from it. Its
+WSI gaps (no acquire/release, no buffer geometry, no-op resize, no
+resume recreation, env display mode) are replaced with the proven
+1.9 `hp_wsi.cpp` lifecycle.
+
+## Layout
+
+Upstream shared libraries, plain sonames, 16-KiB pages:
+`libdxvk_dxgi.so`, `libdxvk_d3d11.so` (D3D10 interfaces inside,
+upstream layout), `libdxvk_d3d10core.so` (`enable_d3d10=true`).
+`libmain.so` is DT_NEEDED-linked against dxgi+d3d11, so the Android
+linker loads them from the APK like libSDL3 (`extractNativeLibs`
+stays false; no dlopen path hunting, which is what failed in the
+earlier attempt).
+
+Upstream statically links its core into each library, so there are
+two WSI drivers / loaders / loggers. All platform state stays in
+libmain (`gfx/dxvk_modern/hp_platform.cpp`: acquired ANativeWindow,
+render-size buffer geometry, surface generation, stable fake HWND,
+present gate) and both libraries get the same `RottrDxvkHost`
+callback table plus the custom-driver `vkGetInstanceProcAddr`,
+registered by dlsym on each already-loaded library before driver
+selection. Present gate, pacer, `[perf] perf-v1`, HUD present count
+and the COM forwarding in `gfx/hp_d3d11.cpp` are unchanged.
+Graphics, resolution and effects are untouched; the only DXVK
+config line ever written is the pre-existing low-RAM/PanVK
+`dxgi.maxDeviceMemory`, verified present in 3.2.1
+(`src/dxgi/dxgi_options.cpp`).
+
+Caches: `DXVK_SHADER_CACHE_PATH` (3.2.1 has no
+`DXVK_STATE_CACHE_PATH`) points at
+`user/dxvk_cache/<driver-key>/dxvk321/` for every driver, System
+included, so 1.9 caches are never read or poisoned and a 1.9 build
+still finds them untouched. First launch therefore recompiles
+shaders/pipelines: expect a slower first load and stutter that a
+second launch should not have.
+
+## 1.9 local patches: keep / drop / reimplement
+
+Checked against 3.2.1 source, not assumed:
+
+- **Log hook — reimplemented.** Logger lines go to the runtime
+  Download log; `DXVK_LOG_LEVEL=info` because compatibility is
+  `Logger::info` in 3.2.1 and every info site is one-shot.
+- **SUBOPTIMAL ignore — reimplemented, needed.** 3.2.1 has no
+  `VK_SUBOPTIMAL_KHR` handling: any non-SUCCESS acquire/present
+  recreates the swapchain. Android identity pre-transform presents
+  SUBOPTIMAL every frame (proven in 1.9), so it is normalised to
+  SUCCESS at the three acquires and the present.
+- **Waitable frame-latency + Flush1 guest handles — reimplemented,
+  needed.** Upstream native `util_win32_compat.h` stubs return
+  nullptr/FALSE: NULL waitable object, Flush1/fence events never
+  signal. Semaphores/events are guest handles again.
+  `SetMaximumFrameLatency` itself is native in 3.2.1
+  (`D3D11SwapChain::SetFrameLatency` releases the semaphore), so
+  only the stubs underneath it were replaced.
+- **GetFrameStatistics QPC — reimplemented, needed.** 3.2.1 fills
+  it natively but in CLOCK_MONOTONIC nanoseconds; the guest QPF is
+  10 MHz, i.e. 100x too fast. Only the returned `SyncQPCTime` is
+  replaced with the guest clock.
+- **Resume stale surface — reimplemented.** Surface generation
+  check in `Presenter::updateSwapChain()` drives upstream's own
+  dirty-surface recreation; Adreno does not reliably return
+  SURFACE_LOST for the old window.
+- **GIPA custom-driver hook — reimplemented** in both libraries;
+  System leaves it unset and upstream `libvulkan.so` loading runs.
+- **Qualcomm floatControls off — dropped.** `d3d11.floatControls`
+  no longer exists in 3.2.1 (dxbc-spirv decides float controls);
+  the 1.9 bug was documented on Adreno 830, unproven on 825. If the
+  device test shows a collapsed post chain, this is the first
+  suspect to revisit in dxbc-spirv options, with evidence.
+- **Persistent VkPipelineCache — dropped.** 3.2.1 creates no
+  VkPipelineCache; its shader cache plus the driver's own cache
+  replace it.
+- **Local async compile — dropped.** Modern upstream compiler
+  workers.
+- **TBDR/render-pass patches, implicit-flush control, command
+  buffer limits — dropped.** Dynamic rendering; the 1.9 render-pass
+  model they patched is gone.
+- **Fence-backed GpuEvent, mega-compute-shader guard, memory-budget
+  fallback, small memory chunks, heap budget — dropped for the
+  first build.** All were 1.9/Adreno workarounds with no 3.2.1
+  evidence yet; stacking them blind would hide what modern DXVK
+  does on its own. Revisit only from a device log that shows the
+  symptom.
+- **GPU profiler — dropped** (`gpu-profiler=dropped`, no
+  `HP_GPU_PROF` default, no 1-in-300 hitch). `[perf] perf-v1`
+  CPU/present split remains.
+- **Cutscene stretch — MISSING** (`cutscene=missing` in the log and
+  CI markers). The 1.9 detection logic (`gfx/dxvk/hp_cutscene.h`)
+  is reusable, its Vulkan present-blit plumbing is not, and the
+  3.2.1 blitter/presenter is a different design. Cutscenes will
+  have black sides again in this build. Port it only after 3.2.1
+  is device-proven to boot and present.
+
+## Expectations
+
+No FPS promise. Device logs put CPU-record at roughly 44-96 ms in
+heavy scenes (guest AOT + HLE + recording) alongside 41-56 ms GPU
+graphics, so even a perfect renderer cannot reach emulator
+80-120 FPS until the CPU side moves too. What modern DXVK can
+plausibly change: shader quality/compile, descriptor and recording
+cost, dynamic rendering on TBDR, present pacing. It can also be
+slower, or not boot on the System driver at all.

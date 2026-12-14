@@ -1,0 +1,258 @@
+// hp_platform.cpp - Android platform state + modern DXVK wiring
+// (libmain side).
+//
+// The ANativeWindow lifecycle and present gate are the proven
+// DXVK-Native 1.9 hp_wsi.cpp code, unchanged in behaviour:
+// acquire/release, render-size buffer geometry, surface generation
+// on every window change, a stable fake HWND token for the life of
+// the process, and a Present gate that waits while paused or
+// surface-less. What changed is only who consumes it: instead of
+// DXVK code statically linked into libmain, the DXVK 3.2.1 shared
+// libraries read this state through the RottrDxvkHost callback
+// table (rottr_dxvk_host.h), registered into BOTH libdxvk_dxgi.so
+// and libdxvk_d3d11.so because upstream statically links its core
+// into each. The custom-driver vkGetInstanceProcAddr from
+// android/native/vk_driver.cpp is forwarded to both the same way.
+#include "rottr_dxvk_host.h"
+
+#include <android/native_window.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <mutex>
+
+extern "C" {
+void w64_log_error(const char* fmt, ...);
+void hp_dxvk_log(int level, const char* line);
+void* hp_dxvk_sem_create(uint32_t initial, uint32_t max);
+void hp_dxvk_sem_release(void* h);
+void hp_dxvk_event_set(void* h);
+void hp_dxvk_handle_close(void* h);
+uint64_t w64_qpc(void);
+int w64_user32_mode(int i, int* w, int* h);
+// Addresses only: dladdr on these finds each DXVK library exactly
+// as the linker loaded it (APK path included), no soname hunting.
+void D3D11CreateDevice(void);
+void CreateDXGIFactory1(void);
+}
+
+namespace {
+std::mutex g_mu;
+uint32_t g_screen_w = 1280, g_screen_h = 720;
+uint32_t g_buf_w = 0, g_buf_h = 0;
+void* g_handle = nullptr;
+uintptr_t g_generation = 0x1000;
+ANativeWindow* g_window = nullptr;
+bool g_screen_fixed = false;
+std::atomic<uint64_t> g_surface_gen{0};
+
+std::mutex g_gate_mu;
+std::condition_variable g_gate_cv;
+bool g_paused = false, g_presenting = false;
+bool target_now() {
+  std::lock_guard<std::mutex> l(g_mu);
+  return g_window != nullptr;
+}
+void notify_gate() {
+  std::lock_guard<std::mutex> l(g_gate_mu);
+  g_gate_cv.notify_all();
+}
+}  // namespace
+
+extern "C" {
+
+void hp_wsi_get_screen(uint32_t* w, uint32_t* h) {
+  std::lock_guard<std::mutex> l(g_mu);
+  if (w) *w = g_screen_w;
+  if (h) *h = g_screen_h;
+}
+void* hp_wsi_window_handle(void) {
+  std::lock_guard<std::mutex> l(g_mu);
+  return g_handle;
+}
+uint64_t hp_wsi_surface_gen(void) {
+  return g_surface_gen.load(std::memory_order_acquire);
+}
+int hp_wsi_has_window(void) {
+  std::lock_guard<std::mutex> l(g_mu);
+  return g_window != nullptr;
+}
+// The game's screen (render size): DXGI's output modes and the
+// window size come from it, and the surface buffers are given that
+// size. Without it the surface could still report the display size
+// when the game starts, and the game then rendered into part of a
+// bigger back buffer.
+void hp_wsi_set_screen(uint32_t w, uint32_t h) {
+  std::lock_guard<std::mutex> l(g_mu);
+  g_screen_w = w;
+  g_screen_h = h;
+  g_screen_fixed = true;
+  if (g_window)
+    ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, 0);
+}
+void* hp_wsi_set_window(ANativeWindow* window) {
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (window == g_window) return g_handle;
+    if (window) {
+      ANativeWindow_acquire(window);
+      if (g_screen_fixed)
+        ANativeWindow_setBuffersGeometry(window, (int32_t)g_screen_w,
+                                         (int32_t)g_screen_h, 0);
+      else {
+        g_screen_w = (uint32_t)ANativeWindow_getWidth(window);
+        g_screen_h = (uint32_t)ANativeWindow_getHeight(window);
+      }
+    }
+    if (g_window) ANativeWindow_release(g_window);
+    g_window = window;
+    g_buf_w = g_buf_h = 0;
+    g_surface_gen.fetch_add(1, std::memory_order_release);
+    // The HWND token stays the same for the life of the process: the
+    // swap chain keeps it, and a new surface after a pause must
+    // still be "its" window.
+    if (window && !g_handle)
+      g_handle = reinterpret_cast<void*>(++g_generation);
+  }
+  if (window) notify_gate();
+  return g_handle;
+}
+
+// ---- present gate --------------------------------------------------
+// While the app is paused or has no surface, the game's Present
+// call waits here (with the machine lock released by the caller)
+// instead of presenting to a window that is going away.
+// hp_wsi_pause(1, ms) returns once no Present is in flight, or
+// after ms milliseconds.
+void hp_wsi_present_begin(void) {
+  std::unique_lock<std::mutex> l(g_gate_mu);
+  while (g_paused || !target_now())
+    g_gate_cv.wait_for(l, std::chrono::milliseconds(100));
+  g_presenting = true;
+}
+void hp_wsi_present_end(void) {
+  std::lock_guard<std::mutex> l(g_gate_mu);
+  g_presenting = false;
+  g_gate_cv.notify_all();
+}
+void hp_wsi_pause(int paused, int wait_ms) {
+  std::unique_lock<std::mutex> l(g_gate_mu);
+  g_paused = paused != 0;
+  g_gate_cv.notify_all();
+  if (paused && wait_ms > 0)
+    g_gate_cv.wait_for(l, std::chrono::milliseconds(wait_ms),
+                       [] { return !g_presenting; });
+}
+
+}  // extern "C"
+
+namespace {
+
+void cb_runtime_log(const char* line) { w64_log_error("%s", line); }
+void* cb_native_window() {
+  std::lock_guard<std::mutex> l(g_mu);
+  return g_window;
+}
+void cb_window_size(uint32_t* w, uint32_t* h) {
+  std::lock_guard<std::mutex> l(g_mu);
+  bool ok = g_window != nullptr;
+  if (w) *w = ok ? (g_buf_w ? g_buf_w : g_screen_w) : 0;
+  if (h) *h = ok ? (g_buf_h ? g_buf_h : g_screen_h) : 0;
+}
+int cb_resize(uint32_t w, uint32_t h) {
+  std::lock_guard<std::mutex> l(g_mu);
+  if (g_window && ANativeWindow_setBuffersGeometry(
+                      g_window, (int32_t)w, (int32_t)h, 0) == 0) {
+    g_buf_w = w;
+    g_buf_h = h;
+    return 1;
+  }
+  return 0;
+}
+
+const RottrDxvkHost kHost = {
+    1,          hp_dxvk_log,   cb_runtime_log, cb_native_window,
+    hp_wsi_has_window, hp_wsi_surface_gen, hp_wsi_get_screen,
+    cb_window_size,    cb_resize,     w64_user32_mode,
+    hp_dxvk_sem_create, hp_dxvk_sem_release, hp_dxvk_event_set,
+    hp_dxvk_handle_close, w64_qpc,
+};
+
+struct DxvkLib {
+  const char* name;
+  void* entry;  // a symbol libmain is DT_NEEDED-linked against
+  void (*set_gipa)(void*);
+  int registered;
+};
+DxvkLib g_libs[] = {
+    {"libdxvk_dxgi.so", (void*)&CreateDXGIFactory1, nullptr, 0},
+    {"libdxvk_d3d11.so", (void*)&D3D11CreateDevice, nullptr, 0},
+};
+void* g_pending_gipa = nullptr;
+int g_init_done = 0;
+
+void* open_lib(DxvkLib& lib) {
+  Dl_info info{};
+  if (dladdr(lib.entry, &info) && info.dli_fname) {
+    if (void* h = dlopen(info.dli_fname, RTLD_NOW | RTLD_LOCAL))
+      return h;
+  }
+  return dlopen(lib.name, RTLD_NOW | RTLD_LOCAL);
+}
+
+}  // namespace
+
+extern "C" void rottr_dxvk_modern_init(void) {
+  if (g_init_done) return;
+  g_init_done = 1;
+  setenv("DXVK_WSI_DRIVER", "Android", 0);
+  int ok = 0;
+  for (DxvkLib& lib : g_libs) {
+    void* h = open_lib(lib);
+    auto reg = h ? (void (*)(const RottrDxvkHost*))dlsym(
+                       h, "rottr_dxvk_register_host")
+                 : nullptr;
+    lib.set_gipa = h ? (void (*)(void*))dlsym(
+                           h, "rottr_dxvk_set_instance_proc_addr")
+                     : nullptr;
+    if (reg && lib.set_gipa) {
+      reg(&kHost);
+      if (g_pending_gipa) lib.set_gipa(g_pending_gipa);
+      lib.registered = 1;
+      ok++;
+    } else {
+      // Loud, never a silent no-op: without this the WSI has no
+      // window and DXVK would fail later with no named cause.
+      w64_log_error(
+          "[dxvk] dxvk-modern-v1 FAILED to wire %s (handle=%p "
+          "register=%p gipa=%p err=%s)",
+          lib.name, h, (void*)reg, (void*)lib.set_gipa,
+          dlerror() ? dlerror() : "?");
+    }
+  }
+  w64_log_error(
+      "[dxvk] dxvk-modern-v1 DXVK 3.2.1 libs-wired=%d/2 "
+      "cutscene=missing gpu-profiler=dropped cache=dxvk321",
+      ok);
+}
+
+// android/native/vk_driver.cpp: custom/Turnip driver entry point.
+// Upstream DXVK's loader only tries libvulkan.so, so both libraries
+// get the adrenotools vkGetInstanceProcAddr explicitly; System
+// driver leaves it unset and upstream loading runs as-is.
+extern "C" void dxvkAndroidSetInstanceProcAddr(void* entry) {
+  g_pending_gipa = entry;
+  rottr_dxvk_modern_init();
+  int n = 0;
+  for (DxvkLib& lib : g_libs)
+    if (lib.set_gipa) {
+      lib.set_gipa(entry);
+      n++;
+    }
+  w64_log_error("[dxvk] dxvk-modern-v1 custom-driver gipa set in %d/2 "
+                "libraries",
+                n);
+}

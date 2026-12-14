@@ -330,23 +330,22 @@ void *hp_dxvk_sem_create(uint32_t initial, uint32_t max)
 void hp_dxvk_sem_release(void *h) { w64_sem_release((uint64_t)(uintptr_t)h); }
 void hp_dxvk_event_set(void *h) { w64_sem_release((uint64_t)(uintptr_t)h); }
 void hp_dxvk_handle_close(void *h) { w64_handle_close((uint64_t)(uintptr_t)h); }
-/* DXVK also writes every line to stderr itself; on Android that goes nowhere, so the runtime log
- * (logcat) gets warnings and errors. */
+/* DXVK also writes every line to stderr itself; on Android that goes
+ * nowhere useful, so the runtime (Download) log gets the lines that
+ * decide a device test. dxvk-modern-v1: 3.2.1 device compatibility
+ * is Logger::info ("Found device:", "  Skipping: <reason>",
+ * "Creating device:", driver/feature dump, swapchain properties),
+ * so DXVK_LOG_LEVEL=info and those sparse info prefixes are
+ * forwarded, plus every warn/error. HP_DXVK_LOG overrides the floor
+ * (2 = all info, 3 = warn, 4 = error). */
 void hp_dxvk_log(int level, const char *line)
 {
 #ifdef __ANDROID__
     static int min = -1;
-    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 4; }   /* 2 = info, 3 = warn, 4 = error */
-    /* fix-v1: the pipeline-cache / async-compiler / frame-latency lines are
-     * Logger::warn in the DXVK patches, so at the default error floor they
-     * only ever reached stderr.log and no runtime log proved whether the
-     * cache loaded or async compile ran. Whitelist exactly those sparse
-     * one-shot prefixes; everything else keeps the floor. */
-    if (level >= min ||
-        !strncmp(line, "hp: loaded VkPipelineCache", 26) ||
-        !strncmp(line, "hp: DXVK async pipeline compiler", 32) ||
-        !strncmp(line, "hp: SetMaximumFrameLatency", 26))
-        w64_log_error("[dxvk] %s", line);
+    /* Every 3.2.1 Logger::info site is one-shot init/presenter state
+     * (checked: no per-shader or per-draw info), so forward info+. */
+    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 2; }
+    if (level >= min) w64_log_error("[dxvk] %s", line);
 #else
     (void)level; (void)line;
 #endif

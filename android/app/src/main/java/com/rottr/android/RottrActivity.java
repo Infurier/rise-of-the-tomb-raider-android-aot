@@ -555,6 +555,13 @@ public class RottrActivity extends SDLActivity {
          * custom driver that fails its native probe and falls back to
          * System writes into its own namespace, never into the legacy
          * System cache. */
+        /* dxvk-modern-v1: DXVK 3.2.1 gets its own versioned namespace
+         * under every driver key, System included. The 1.9 state /
+         * vk_pipeline caches are never read, reused or poisoned, and
+         * going back to a 1.9 build finds its caches untouched.
+         * 3.2.1's cache env is DXVK_SHADER_CACHE_PATH (there is no
+         * DXVK_STATE_CACHE_PATH any more). Mesa's own cache is
+         * driver-versioned by Mesa itself and keeps its path. */
         String cacheKey = driverCacheKey(selectedMode, customDir);
         File mesaCache = cacheKey == null ? new File(getCacheDir(), "mesa_cache")
                 : new File(new File(getCacheDir(), "mesa_cache"), cacheKey);
@@ -562,12 +569,12 @@ public class RottrActivity extends SDLActivity {
         nativeSetenv("ROTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
         String userExtra = in != null ? in.getStringExtra("user_dir") : null;
         File user = userExtra != null ? new File(userExtra) : Launcher.userDir(this);
-        File dxvkCache = cacheKey == null ? user
-                : new File(new File(user, "dxvk_cache"), cacheKey);
+        File dxvkCache = new File(new File(new File(user, "dxvk_cache"),
+                cacheKey != null ? cacheKey : "auto-system"), "dxvk321");
         dxvkCache.mkdirs();
-        nativeSetenv("DXVK_STATE_CACHE_PATH", dxvkCache.getAbsolutePath());
-        Log.i("ROTTRRecomp", "[driver] driver-cache-v1 mode=" + selectedMode
-                + " key=" + (cacheKey != null ? cacheKey : "legacy-auto-system")
+        nativeSetenv("DXVK_SHADER_CACHE_PATH", dxvkCache.getAbsolutePath());
+        Log.i("ROTTRRecomp", "[driver] driver-cache-v1 dxvk-modern-v1 cache=dxvk321 mode=" + selectedMode
+                + " key=" + (cacheKey != null ? cacheKey : "auto-system")
                 + " dxvk=" + dxvkCache.getAbsolutePath()
                 + " mesa=" + mesaCache.getAbsolutePath());
 

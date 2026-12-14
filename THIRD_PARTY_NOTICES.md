@@ -14,10 +14,26 @@ Building the Android APK fetches and links the following open-source third-party
 - **License**: MIT License
 - **Usage**: x86-64 instruction decoding in `jit/`.
 
-## DXVK Native 1.9.2b
-- **Project**: <https://github.com/Joshua-Ashton/dxvk-native> (upstream <https://github.com/doitsujin/dxvk>)
-- **License**: zlib/libpng License
-- **Usage**: Direct3D 11 & DXGI translation layer over Vulkan (with Android WSI in `gfx/dxvk/`).
+## DXVK 3.2.1
+- **Project**: <https://github.com/doitsujin/dxvk>, pinned v3.2.1 commit `83247ae03db742faee609d31619a86dcdbfe0a3e`, fetched at build time with its pinned submodules, never committed
+- **License**: zlib/libpng License (Copyright (c) 2017 Philip Rebohle, 2019 Joshua Ashton, 2019 Robin Kertels, 2023 Jeffrey Ellison)
+- **Usage**: Direct3D 11, D3D10 and DXGI translation layer over Vulkan, Meson cross-build with this project's Android WSI backend (`gfx/dxvk_modern/`, `tools/build_dxvk_android.sh`). The DXVK-Native 1.9.2b tree under `gfx/dxvk/` is the previous build's source and is not compiled on this branch.
+
+## dxbc-spirv (DXVK submodule)
+- **License**: MIT License (Copyright (c) 2025 Philip Rebohle)
+- **Usage**: DXBC to SPIR-V shader compiler inside DXVK 3.2.1.
+
+## libdisplay-info (DXVK submodule)
+- **License**: MIT License (Copyright (c) 2022 The libdisplay-info Contributors)
+- **Usage**: EDID/display parsing linked into DXVK's WSI.
+
+## Vulkan-Headers / SPIRV-Headers (DXVK submodules)
+- **License**: Apache License 2.0 OR MIT (Khronos Group); SPIRV-Headers Khronos MIT-style license
+- **Usage**: Build-time headers.
+
+## MinGW-w64 DirectX headers (DXVK native headers submodule)
+- **License**: LGPL v2.1+ for the headers themselves (`COPYING.MinGW-w64.txt` / submodule README in the fetched tree; data-structure/macro headers, using them does not make LGPL apply to this project, per LGPLv2.1 section 5)
+- **Usage**: Direct3D/DXGI interface headers for the native build.
 
 ## SDL3 (3.2.12)
 - **Project**: <https://github.com/libsdl-org/SDL>
