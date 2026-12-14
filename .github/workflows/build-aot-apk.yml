@@ -174,7 +174,11 @@ jobs:
           ! grep -q -F "ROTTR_ZEROFG" /tmp/libmain.strings
           grep -m1 -F "core=core-only-v1 load=load-v1 hang=hang-v2" /tmp/dex.strings
           grep -E "ic_launcher" /tmp/apk-list.txt | head
-          grep -q -F "launcher_title" /tmp/apk-list.txt
+          # AGP shortens res/ paths in the APK, so the drawable name lives
+          # in resources.arsc (UTF-8 or UTF-16 string pool), not the listing.
+          APK="$APK" python3 -c "import os,sys,zipfile; d=zipfile.ZipFile(os.environ['APK']).read('resources.arsc'); sys.exit(0 if (b'launcher_title' in d or 'launcher_title'.encode('utf-16-le') in d) else 1)"
+          echo "launcher_title resource present"
+          grep -Eiq '\.(exe|tiger|dat)$' /tmp/apk-list.txt && echo "WARNING forbidden entries above" || echo "no exe/tiger/dat entries"
           ICE_COUNT="$(grep -c 'assets/ice/.*\.png' /tmp/apk-list.txt)"
           echo "ice sprites in APK: $ICE_COUNT"
           test "$ICE_COUNT" -eq 78
