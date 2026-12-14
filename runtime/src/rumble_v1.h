@@ -1,5 +1,5 @@
 /*
- * rumble_v1.h - rumble-v1 motor -> phone-vibrator amplitude mapping.
+ * rumble_v1.h - rumble motor -> phone-vibrator amplitude mapping (v3 heavy-only).
  *
  * A phone has one actuator, an Xbox pad has two (left = low-frequency
  * heavy motor, right = high-frequency light motor, each 0..65535).
@@ -28,4 +28,21 @@ static inline int w64_rumble_amplitude(uint16_t left, uint16_t right)
     if (combined > 65535u) combined = 65535u;
     int amp = (int)((combined * 255u + 32767u) / 65535u);
     return amp < 1 ? 1 : amp > 255 ? 255 : amp;
+}
+
+/* rumble-v3 heavy-only (user 2026-12-15: vibration works but is too
+ * much/irritating, even small things vibrate; only heavy actions --
+ * dangerous, falling, close to death). NO amplitude floor/boost.
+ * Raw native amplitude below 128 (~50% combined motor; the logged
+ * small effect was 26) is ignored completely. Above it, rescale
+ * 128..255 -> 80..255 so a just-heavy effect is clear but not full
+ * and full motor stays full. Threshold is tunable from the
+ * suppressed/passed/max counters logged in xinput.c. */
+#define W64_RUMBLE_HEAVY_THRESHOLD 128
+static inline int w64_rumble_heavy_amplitude(int raw)
+{
+    if (raw < W64_RUMBLE_HEAVY_THRESHOLD) return 0;
+    if (raw > 255) raw = 255;
+    return 80 + (raw - W64_RUMBLE_HEAVY_THRESHOLD) * 175 /
+           (255 - W64_RUMBLE_HEAVY_THRESHOLD);
 }

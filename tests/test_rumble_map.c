@@ -36,6 +36,17 @@ int main(void)
         int b = w64_rumble_amplitude(20000, (uint16_t)m);
         assert(b == a);
     }
-    printf("rumble-v1 mapping ok\n");
+    /* rumble-v3 heavy-only: small effects ignored completely (logged
+     * small effect raw=26), no floor; 128..255 rescaled 80..255 */
+    assert(w64_rumble_heavy_amplitude(0) == 0);
+    assert(w64_rumble_heavy_amplitude(26) == 0);
+    assert(w64_rumble_heavy_amplitude(127) == 0);
+    assert(w64_rumble_heavy_amplitude(128) == 80);
+    assert(w64_rumble_heavy_amplitude(192) == 168);
+    assert(w64_rumble_heavy_amplitude(255) == 255);
+    assert(w64_rumble_heavy_amplitude(999) == 255);
+    prev = 0;
+    for (int a = 0; a <= 255; a++) { int o = w64_rumble_heavy_amplitude(a); assert(o >= prev && o <= 255); prev = o; }
+    printf("rumble-v3 heavy-only mapping ok\n");
     return 0;
 }

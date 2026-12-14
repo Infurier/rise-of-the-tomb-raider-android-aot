@@ -180,14 +180,14 @@ jobs:
           grep -m1 -F '[perf] perf-v1' /tmp/libmain.strings
           grep -m1 -F '[gfxreg] snapshot' /tmp/libmain.strings
           grep -m1 -F 'touch-editor-v1 custom=' /tmp/dex.strings
-          grep -m1 -F 'rumble-v2 vibrator=' /tmp/libmain.strings
+          grep -m1 -F 'rumble-v3 heavy-only threshold=128 vibrator=' /tmp/libmain.strings
           grep -m1 -F '[cpu] cpu-perf-v3 fast-hle=time+critsec+srw-try/release+memcpy' /tmp/libmain.strings
           grep -m1 -F 'cpu-perf-v2 caps=c' /tmp/libmain.strings
           grep -m1 -F '[hle-top] cpu-perf-v3' /tmp/libmain.strings
           grep -m1 -F 'gfx-perf-v2 tbdr-opt' /tmp/libmain.strings
           grep -m1 -F 'cutscene-stretch-v2 armed' /tmp/libmain.strings
           grep -m1 -F 'driver-cache-v1 mode=' /tmp/dex.strings
-          grep -m1 -F 'curve=floor48+gamma0.6' /tmp/dex.strings
+          grep -m1 -F 'heavy-only threshold=128' /tmp/dex.strings
           grep -m1 -F "host std fd kept" /tmp/libmain.strings
           ! grep -q -F "ZeroFG x" /tmp/libmain.strings
           ! grep -q -F "ROTTR_ZEROFG" /tmp/libmain.strings

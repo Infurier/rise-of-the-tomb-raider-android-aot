@@ -646,7 +646,7 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeRumbleInit(JNI
                                                                              jint present, jint amplitude, jint sdk)
 {
     (void)env; (void)cls;
-    w64_log_error("[rumble] rumble-v2 vibrator=%d amplitude-control=%d sdk=%d poll=25ms sources=xinput+wgi",
+    w64_log_error("[rumble] rumble-v3 heavy-only threshold=128 vibrator=%d amplitude-control=%d sdk=%d poll=25ms sources=xinput+wgi",
                   (int)present, (int)amplitude, (int)sdk);
 }
 

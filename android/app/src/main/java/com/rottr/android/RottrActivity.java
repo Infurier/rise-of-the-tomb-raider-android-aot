@@ -173,13 +173,13 @@ public class RottrActivity extends SDLActivity {
     static native int nativeRumbleAmplitude();
     static native void nativeRumbleInit(int present, int amplitude, int sdk);
 
-    /* ---- rumble-v2: gamepad motors -> phone vibrator ------------------
+    /* ---- rumble-v3: gamepad motors -> phone vibrator ------------------
      * Native keeps only atomic motor state (xinput.c, XInput + WGI); this
      * activity owns the Vibrator. A 25 ms main-looper poll (one JNI call,
      * atomic loads -- nothing against 61-79 ms game frames, and the
      * guest thread never attaches to the JVM or blocks on a binder call)
      * turns it into vibration:
-     *  - bounded 600 ms one-shots renewed at 400 ms while the motors stay
+     *  - bounded 200 ms one-shots renewed at 100 ms while the motors stay
      *    nonzero, so if this poller or the process stops the effect ends
      *    within the one-shot, and renewal lands before the effect ends;
      *  - re-issued early only when the amplitude moves by 8/255 or more,
@@ -189,17 +189,16 @@ public class RottrActivity extends SDLActivity {
      *  - zero motors cancel on the next poll (<=25 ms); pause, focus loss
      *    and destroy cancel synchronously, and nothing vibrates while
      *    backgrounded or unfocused even if the game left motors nonzero.
-     * v2: the native level is linear (first device effect left=6682 ->
-     * 26/255, barely felt on a phone LRA), so RumbleCurve applies a
-     * nonzero floor + gamma 0.6 on the phone side only (26 -> 101,
-     * 128 -> 185, 255 -> 255, 0 -> 0). Native already logs the raw
-     * motors on its first nonzero call; the first nonzero poll here logs
-     * the native amplitude it observed beside the mapped phone amplitude.
+     * v3 heavy-only (user: too much, even small things vibrate): native
+     * ignores raw amplitude below 128 completely, no floor/boost, and
+     * rescales 128..255 -> 80..255; counters/maxima in runtime.log.
+     * 200 ms one-shots renewed at 100 ms, and zero/below-threshold
+     * cancels on the next 25 ms poll, so duration follows the game.
      * No amplitude control: same on/off behaviour at DEFAULT_AMPLITUDE.
      * No vibrator or any failure: logged once, rumble off, never a crash. */
     private static final long RUMBLE_POLL_MS = 25;
-    private static final long RUMBLE_ONESHOT_MS = 600;
-    private static final long RUMBLE_RENEW_MS = 400;
+    private static final long RUMBLE_ONESHOT_MS = 200;
+    private static final long RUMBLE_RENEW_MS = 100;
     private static final int RUMBLE_REISSUE_DELTA = 8;
     private Vibrator vibrator;
     private boolean rumbleAmplitude;
@@ -229,16 +228,16 @@ public class RottrActivity extends SDLActivity {
             rumbleAmplitude = vibrator != null && vibrator.hasAmplitudeControl();
         } catch (Throwable t) {
             vibrator = null;
-            Log.w("ROTTRRecomp", "[rumble] rumble-v2 vibrator lookup failed: " + t);
+            Log.w("ROTTRRecomp", "[rumble] rumble-v3 vibrator lookup failed: " + t);
         }
-        Log.i("ROTTRRecomp", "[rumble] rumble-v2 vibrator=" + (vibrator != null ? 1 : 0)
+        Log.i("ROTTRRecomp", "[rumble] rumble-v3 vibrator=" + (vibrator != null ? 1 : 0)
                 + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
-                + " curve=floor48+gamma0.6");
+                + " heavy-only threshold=128");
         try {
             nativeRumbleInit(vibrator != null ? 1 : 0, rumbleAmplitude ? 1 : 0,
                     Build.VERSION.SDK_INT);
         } catch (Throwable t) {
-            Log.w("ROTTRRecomp", "[rumble] rumble-v2 native init failed: " + t);
+            Log.w("ROTTRRecomp", "[rumble] rumble-v3 native init failed: " + t);
         }
     }
 
@@ -260,7 +259,7 @@ public class RottrActivity extends SDLActivity {
         } catch (Throwable t) {
             if (!rumbleErrorLogged) {
                 rumbleErrorLogged = true;
-                Log.w("ROTTRRecomp", "[rumble] rumble-v2 native poll failed, rumble off: " + t);
+                Log.w("ROTTRRecomp", "[rumble] rumble-v3 native poll failed, rumble off: " + t);
             }
             stopRumble();
             vibrator = null;
@@ -269,12 +268,12 @@ public class RottrActivity extends SDLActivity {
         if (amp < 0) amp = 0;
         if (amp > 255) amp = 255;
         int nativeAmp = amp;
-        // rumble-v2 curve only where amplitude is real; on/off actuators
-        // keep one level so a ramp cannot churn re-issues.
-        if (amp > 0) amp = rumbleAmplitude ? RumbleCurve.phoneAmplitude(amp) : 255;
+        // Native already applied heavy-only threshold/scale; on/off
+        // actuators keep one level so a ramp cannot churn re-issues.
+        if (amp > 0 && !rumbleAmplitude) amp = 255;
         if (nativeAmp > 0 && !rumbleFirstLogged) {
             rumbleFirstLogged = true;
-            Log.i("ROTTRRecomp", "[rumble] rumble-v2 first nonzero native-amplitude="
+            Log.i("ROTTRRecomp", "[rumble] rumble-v3 first nonzero native-amplitude="
                     + nativeAmp + " phone-amplitude=" + amp
                     + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
                     + " (raw motors in runtime.log first nonzero line)");
@@ -295,7 +294,7 @@ public class RottrActivity extends SDLActivity {
         } catch (Throwable t) {
             if (!rumbleErrorLogged) {
                 rumbleErrorLogged = true;
-                Log.w("ROTTRRecomp", "[rumble] rumble-v2 vibrate failed, rumble off: " + t);
+                Log.w("ROTTRRecomp", "[rumble] rumble-v3 vibrate failed, rumble off: " + t);
             }
             stopRumble();
             vibrator = null;
@@ -322,7 +321,7 @@ public class RottrActivity extends SDLActivity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (mSurface == null) return;
-        initRumble();   // rumble-v2; polling starts in onResume
+        initRumble();   // rumble-v3; polling starts in onResume
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
         padPopup = (in != null && in.hasExtra("pad_popup")) ? in.getBooleanExtra("pad_popup", true)
@@ -562,7 +561,7 @@ public class RottrActivity extends SDLActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        // rumble-v2: poll only while resumed; tick() also gates on focus.
+        // rumble-v3: poll only while resumed; tick() also gates on focus.
         rumbleResumed = true;
         rumbleHandler.removeCallbacks(rumblePoll);
         rumbleHandler.post(rumblePoll);
@@ -572,7 +571,7 @@ public class RottrActivity extends SDLActivity {
         // native-touch-v2: backgrounding must never leave a stick,
         // trigger or button held in the game.
         if (padView != null) padView.clearInput("activity pause");
-        // rumble-v2: no vibration in the background, whatever the motors say.
+        // rumble-v3: no vibration in the background, whatever the motors say.
         rumbleResumed = false;
         rumbleHandler.removeCallbacks(rumblePoll);
         stopRumble();
@@ -582,13 +581,13 @@ public class RottrActivity extends SDLActivity {
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus && padView != null) padView.clearInput("window focus loss");
-        rumbleFocused = hasFocus;          // rumble-v2
+        rumbleFocused = hasFocus;          // rumble-v3
         if (!hasFocus) stopRumble();
     }
 
     @Override protected void onDestroy() {
         bootHandler.removeCallbacks(bootPoll);
-        rumbleResumed = false;             // rumble-v2
+        rumbleResumed = false;             // rumble-v3
         rumbleHandler.removeCallbacks(rumblePoll);
         stopRumble();
         padHandler.removeCallbacks(hidePadPopup);

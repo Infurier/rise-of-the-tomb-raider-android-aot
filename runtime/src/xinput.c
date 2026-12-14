@@ -120,11 +120,11 @@ void w64_rumble_set(int source, uint16_t left, uint16_t right)
     static int seen_call[2], seen_nonzero[2];
     const char *name = source == W64_RUMBLE_WGI ? "wgi" : "xinput";
     if (!__atomic_exchange_n(&seen_call[source], 1, __ATOMIC_RELAXED))
-        w64_log_error("[rumble] rumble-v2 first %s rumble call left=%u right=%u",
+        w64_log_error("[rumble] rumble-v3 first %s rumble call left=%u right=%u",
                       name, left, right);
     if ((left || right) &&
         !__atomic_exchange_n(&seen_nonzero[source], 1, __ATOMIC_RELAXED))
-        w64_log_error("[rumble] rumble-v2 first nonzero %s left=%u right=%u amplitude=%d",
+        w64_log_error("[rumble] rumble-v3 first nonzero %s left=%u right=%u amplitude=%d",
                       name, left, right, w64_rumble_amplitude(left, right));
 }
 
@@ -139,7 +139,27 @@ int w64_rumble_current_amplitude(void)
         if ((uint16_t)(m >> 16) > left) left = (uint16_t)(m >> 16);
         if ((uint16_t)m > right) right = (uint16_t)m;
     }
-    return w64_rumble_amplitude(left, right);
+    int raw = w64_rumble_amplitude(left, right);
+    int out = w64_rumble_heavy_amplitude(raw);
+    /* rumble-v3 tuning counters (poll thread only, 25 ms): cumulative
+     * suppressed-nonzero vs passed polls and maxima, logged every 400
+     * polls (~10 s) when they changed, so the returned log shows what
+     * the game actually sends and whether 128 is the right threshold. */
+    static unsigned long suppressed, passed, polls, logged_total;
+    static int max_raw, max_suppressed;
+    static uint16_t max_left, max_right;
+    if (raw > 0 && out == 0) { suppressed++; if (raw > max_suppressed) max_suppressed = raw; }
+    if (out > 0) passed++;
+    if (raw > max_raw) max_raw = raw;
+    if (left > max_left) max_left = left;
+    if (right > max_right) max_right = right;
+    if (++polls % 400 == 0 && suppressed + passed != logged_total) {
+        logged_total = suppressed + passed;
+        w64_log_error("[rumble] rumble-v3 heavy-only threshold=%d suppressed-polls=%lu passed-polls=%lu max-raw=%d max-suppressed=%d max-left=%u max-right=%u",
+                      W64_RUMBLE_HEAVY_THRESHOLD, suppressed, passed,
+                      max_raw, max_suppressed, max_left, max_right);
+    }
+    return out;
 }
 
 #define ERROR_DEVICE_NOT_CONNECTED 1167u
@@ -245,7 +265,7 @@ static void XInputEnable_(CPU *c)
     if (was != on) {
         static unsigned n;
         if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 8)
-            w64_log_error("[rumble] rumble-v2 XInputEnable(%d)%s", on,
+            w64_log_error("[rumble] rumble-v3 XInputEnable(%d)%s", on,
                           on ? "" : ": xinput motors stopped");
     }
     RETV();
