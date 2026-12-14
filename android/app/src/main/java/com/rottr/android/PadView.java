@@ -57,10 +57,14 @@ import android.view.View;
  * SKIP button: ROTTR's cutscene-skip input is unproven, and a
  * guessed one (e.g. Shadow's hold-View) must not ship.
  *
- * ALWAYS ON: no top-of-screen toggle, no Auto/Off setting and no
- * gamepad gate. A physical pad, uinput-xiaomi or any other input
- * device can be present and accessible at the same time; none of
- * them can hide or disable these controls.
+ * touch-gamepad-hide-v1: no top-of-screen toggle and no Auto/Off
+ * setting. Touch is on from the start unless a real EXTERNAL
+ * physical gamepad is connected; then only this overlay hides and
+ * its held state clears. Internal/virtual devices never hide it.
+ * In particular uinput-xiaomi stays accessible, keeps its existing
+ * notification path, and can never hide touch (the CI27 failure).
+ * Disconnecting the last external pad restores the same NAV/GAME
+ * state. The launcher editor is always visible.
  * Multitouch: one pointer owns one control, one pointer per stick,
  * pointer up clears exactly its control, cancel / pause / focus
  * loss clears everything. No free-drag mouse look in gameplay (the
@@ -150,7 +154,7 @@ public class PadView extends View {
             stroke = new Paint(Paint.ANTI_ALIAS_FLAG),
             text = new Paint(Paint.ANTI_ALIAS_FLAG),
             line = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private boolean editMode, firstTouchLogged;
+    private boolean editMode, firstTouchLogged, hiddenForGamepad;
     private int editTab = EDIT_GAME;
     // Moved centres only, normalized {x, y}; empty = all defaults.
     // In the editor this is the unsaved working copy: Cancel/Back
@@ -210,6 +214,80 @@ public class PadView extends View {
         return out;
     }
 
+    private static boolean hasGamepadSources(InputDevice d) {
+        if (d == null) return false;
+        int src = d.getSources();
+        return (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+    }
+
+    /** touch-gamepad-hide-v1, VISIBILITY ONLY. isRealGamepad() above
+     *  is deliberately unchanged, so notification, launcher status
+     *  and every input-access path keep their CI33 behaviour.
+     *  A device may hide touch only when Android reports it external
+     *  and non-virtual and it passes the existing gamepad/joystick
+     *  source + known-fake checks. Vendor/product are logged but not
+     *  gated on: some generic Bluetooth pads report zero IDs.
+     *  Belt-and-braces exact-name guard: no device log has ever
+     *  captured uinput-xiaomi's external flag, and CI27 proved what
+     *  happens if it is misclassified, so that exact internal device
+     *  can never hide touch even if a ROM reports it external. This
+     *  does not remove, filter or disable its input or notification. */
+    static boolean hidesTouch(InputDevice d) {
+        if (d == null || d.isVirtual() || !d.isExternal() || !isRealGamepad(d)) return false;
+        String name = d.getName();
+        return name == null || !"uinput-xiaomi".equalsIgnoreCase(name.trim());
+    }
+
+    /** Every gamepad/joystick-source device, including internal and
+     *  virtual ones, so the returned log proves the classification
+     *  of both the real pad and uinput-xiaomi. */
+    static java.util.List<InputDevice> touchVisibilityCandidates() {
+        java.util.List<InputDevice> out = new java.util.ArrayList<>();
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (hasGamepadSources(d)) out.add(d);
+        }
+        return out;
+    }
+
+    static String touchDeviceDiagnostic(InputDevice d) {
+        String name = d.getName() != null ? d.getName().trim() : "";
+        name = name.replace('\n', ' ').replace('\r', ' ').replace('"', '\'');
+        return "id=" + d.getId() + " name=\"" + name + "\""
+                + " external=" + (d.isExternal() ? 1 : 0)
+                + " virtual=" + (d.isVirtual() ? 1 : 0)
+                + " sources=0x" + Integer.toHexString(d.getSources())
+                + " vendor=0x" + Integer.toHexString(d.getVendorId())
+                + " product=0x" + Integer.toHexString(d.getProductId())
+                + " notification-pad=" + (isRealGamepad(d) ? 1 : 0)
+                + " hides-touch=" + (hidesTouch(d) ? 1 : 0);
+    }
+
+    String stateName() { return state == STATE_NAV ? "nav" : "game"; }
+
+    /** Hide/show only this overlay. Hiding first publishes neutral
+     *  touch state (native merge keeps hardware pads separate, so
+     *  physical input is untouched); showing preserves NAV/GAME,
+     *  with no owners, sticks, pulses or weapon bar left held. */
+    void setHiddenForGamepad(boolean hidden, String why) {
+        if (editMode) {
+            hiddenForGamepad = false;
+            setVisibility(VISIBLE); setEnabled(true); setClickable(true);
+            return;
+        }
+        if (hidden) clearInput("real external gamepad (" + why + ")");
+        boolean changed = hiddenForGamepad != hidden;
+        hiddenForGamepad = hidden;
+        setVisibility(hidden ? GONE : VISIBLE);
+        setEnabled(!hidden);
+        setClickable(!hidden);
+        if (!hidden) recompute(); // neutral touch pad, preserved state
+        if (changed) log("touch-gamepad-hide-v1 touch=" + (hidden ? "hidden" : "visible")
+                + " state=" + stateName() + " (" + why + ")");
+        invalidate();
+    }
+
     static String gamepadName(InputDevice d) {
         if (d == null) return null;
         String n = d.getName();
@@ -219,8 +297,8 @@ public class PadView extends View {
     public PadView(Context c, float scale) {
         super(c);
         this.scale = Math.max(0.80f, Math.min(1.20f, scale));
-        // native-touch-v2: unconditional. No saved mode, toggle or
-        // input-device list is consulted here, ever.
+        // Visible until RottrActivity proves a real external pad;
+        // no saved mode or toggle can leave touch dead at start.
         setVisibility(VISIBLE);
         setEnabled(true);
         setClickable(true);
@@ -238,20 +316,26 @@ public class PadView extends View {
         } catch (Throwable ignored) { }
         if (text.getTypeface() == null) text.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         loadPrefs();
-        log("always-on=1 state=nav scale=" + this.scale);
+        log("touch-gamepad-hide-v1 state=nav scale=" + this.scale);
     }
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        setVisibility(VISIBLE);
-        setEnabled(true);
+        // Attach must not resurrect touch over a real external pad
+        // (activity may classify before this callback), nor hide the
+        // editor. No external pad = visible exactly as CI33.
+        boolean hidden = hiddenForGamepad && !editMode;
+        setVisibility(hidden ? GONE : VISIBLE);
+        setEnabled(!hidden);
+        setClickable(!hidden);
         if (editMode) {
             log("touch-editor-v1 editor=1 custom=" + (customPos.isEmpty() ? 0 : 1)
                     + " count=" + customPos.size() + " tabs=game,aim,weapon,nav");
         } else {
-            log("attached visible=1 enabled=1 state=nav always-on=1 touch-editor-v1 custom="
+            log("attached touch-gamepad-hide-v1 touch=" + (hidden ? "hidden" : "visible")
+                    + " state=" + stateName() + " touch-editor-v1 custom="
                     + (customPos.isEmpty() ? 0 : 1) + " count=" + customPos.size());
-            recompute(); // publish the neutral pad: native touch active from the start
+            recompute(); // neutral touch state either way; hardware stays separate
         }
     }
 
@@ -274,6 +358,8 @@ public class PadView extends View {
     public void setEditMode(boolean e) {
         editMode = e;
         if (e) {
+            hiddenForGamepad = false;
+            setVisibility(VISIBLE); setEnabled(true); setClickable(true);
             state = STATE_GAME; weaponOpen = false; owner.clear();
             editTab = EDIT_GAME; selectedId = null; dragId = null; dragPointer = -1;
         }
@@ -817,6 +903,7 @@ public class PadView extends View {
     }
 
     @Override protected void onDraw(Canvas cv) {
+        if (hiddenForGamepad && !editMode) return;
         if (editMode) cv.drawColor(Color.argb(190, 8, 18, 28));
         drawStick(cv, moveCx, moveCy, moveR, lx, ly, "MOVE");
         drawStick(cv, camCx, camCy, camR, rx, ry, "CAMERA");
@@ -1041,6 +1128,7 @@ public class PadView extends View {
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (editMode) return onEditorTouch(e);
+        if (hiddenForGamepad) return false; // GONE normally; never consume touch
         int a = e.getActionMasked(), idx = e.getActionIndex(), id = e.getPointerId(idx);
         switch (a) {
         case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: {

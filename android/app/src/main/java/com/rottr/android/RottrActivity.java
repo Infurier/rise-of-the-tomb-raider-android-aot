@@ -51,19 +51,54 @@ public class RottrActivity extends SDLActivity {
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
         @Override public void onInputDeviceAdded(int deviceId) {
             InputDevice d = InputDevice.getDevice(deviceId);
-            if (!PadView.isRealGamepad(d)) return;
-            String name = PadView.gamepadName(d);
-            if (name == null) name = getString(R.string.gamepad_generic);
-            knownPads.put(deviceId, name);
-            showPadPopup(getString(R.string.gamepad_connected, name));
+            // Notification path unchanged (uinput-xiaomi included);
+            // visibility is classified separately in PadView.
+            if (PadView.isRealGamepad(d)) {
+                String name = PadView.gamepadName(d);
+                if (name == null) name = getString(R.string.gamepad_generic);
+                knownPads.put(deviceId, name);
+                showPadPopup(getString(R.string.gamepad_connected, name));
+            }
+            refreshTouchVisibility("device-added-" + deviceId);
         }
         @Override public void onInputDeviceRemoved(int deviceId) {
             String name = knownPads.remove(deviceId);
-            if (name == null) return;
-            showPadPopup(getString(R.string.gamepad_disconnected, name));
+            if (name != null) showPadPopup(getString(R.string.gamepad_disconnected, name));
+            refreshTouchVisibility("device-removed-" + deviceId);
         }
-        @Override public void onInputDeviceChanged(int deviceId) { }
+        @Override public void onInputDeviceChanged(int deviceId) {
+            refreshTouchVisibility("device-changed-" + deviceId);
+        }
     };
+    /* One delayed startup confirmation, not polling: SDL_main opens
+     * runtime.log after onCreate, so this guarantees the initial
+     * classification lands in the log the user returns. */
+    private final Runnable touchStartupConfirm = () -> refreshTouchVisibility("startup-confirm");
+
+    private void touchLog(String s) {
+        Log.i("ROTTRRecomp", s);
+        try { nativeTouchLog(s); } catch (Throwable ignored) { }
+    }
+
+    /** touch-gamepad-hide-v1: event-driven (start, add/remove/change,
+     *  resume, focus gained), no polling. Hide while at least one
+     *  real external pad is present; HUD and ice notification are
+     *  separate views and stay. Every candidate's Android properties
+     *  and the decision go to runtime.log. */
+    private void refreshTouchVisibility(String why) {
+        if (padView == null) return;
+        int externalPads = 0;
+        for (InputDevice d : PadView.touchVisibilityCandidates()) {
+            if (PadView.hidesTouch(d)) externalPads++;
+            touchLog("[touch] touch-gamepad-hide-v1 device " + PadView.touchDeviceDiagnostic(d)
+                    + " reason=" + why);
+        }
+        padView.setHiddenForGamepad(externalPads > 0, why);
+        touchLog("[touch] touch-gamepad-hide-v1 decision reason=" + why
+                + " external-pads=" + externalPads
+                + " touch=" + (externalPads > 0 ? "hidden" : "visible")
+                + " state=" + padView.stateName());
+    }
 
     /** Gamepad connected/disconnected name popup, top-right under the HUD pill. */
     private void showPadPopup(String text) {
@@ -172,6 +207,7 @@ public class RottrActivity extends SDLActivity {
     static native String nativeHudBadge();
     static native int nativeRumbleAmplitude();
     static native void nativeRumbleInit(int present, int amplitude, int sdk);
+    static native void nativeTouchLog(String line);
 
     /* ---- rumble-v3: gamepad motors -> phone vibrator ------------------
      * Native keeps only atomic motor state (xinput.c, XInput + WGI); this
@@ -327,8 +363,8 @@ public class RottrActivity extends SDLActivity {
         padPopup = (in != null && in.hasExtra("pad_popup")) ? in.getBooleanExtra("pad_popup", true)
                 : prefs.getBoolean(Launcher.PREF_PAD_POPUP, true);
         if (mLayout != null) {
-            padView = new PadView(this, 1f); // always on; no mode/gamepad gate
-            Log.i("ROTTRRecomp", "[touch] native-touch-v2 always-on=1 ice-hud=1 ice-popup=1");
+            padView = new PadView(this, 1f); // visible unless a real external pad is proven below
+            Log.i("ROTTRRecomp", "[touch] native-touch-v2 touch-gamepad-hide-v1 ice-hud=1 ice-popup=1");
             mLayout.addView(padView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -444,6 +480,8 @@ public class RottrActivity extends SDLActivity {
                 String first = knownPads.values().iterator().next();
                 padHandler.postDelayed(() -> showPadPopup(getString(R.string.gamepad_connected, first)), 900);
             }
+            refreshTouchVisibility("game-start");
+            padHandler.postDelayed(touchStartupConfirm, 1500);
         }
 
         /* saves=private-v1: app-private internal storage, never the old
@@ -565,6 +603,7 @@ public class RottrActivity extends SDLActivity {
         rumbleResumed = true;
         rumbleHandler.removeCallbacks(rumblePoll);
         rumbleHandler.post(rumblePoll);
+        refreshTouchVisibility("resume");
     }
 
     @Override protected void onPause() {
@@ -581,6 +620,7 @@ public class RottrActivity extends SDLActivity {
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus && padView != null) padView.clearInput("window focus loss");
+        if (hasFocus) refreshTouchVisibility("focus-gained");
         rumbleFocused = hasFocus;          // rumble-v3
         if (!hasFocus) stopRumble();
     }
@@ -591,6 +631,7 @@ public class RottrActivity extends SDLActivity {
         rumbleHandler.removeCallbacks(rumblePoll);
         stopRumble();
         padHandler.removeCallbacks(hidePadPopup);
+        padHandler.removeCallbacks(touchStartupConfirm);
         if (inputManager != null) inputManager.unregisterInputDeviceListener(gamepadListener);
         if (hudView != null) hudView.stop();
         super.onDestroy();

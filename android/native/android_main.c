@@ -650,6 +650,20 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeRumbleInit(JNI
                   (int)present, (int)amplitude, (int)sdk);
 }
 
+/* touch-gamepad-hide-v1: Java input-device classification into
+ * runtime.log (the exported log), not only logcat. Sparse event
+ * lines only: start, add/remove/change, resume, focus gained. */
+JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeTouchLog(JNIEnv *env, jclass cls, jstring line)
+{
+    (void)cls;
+    if (!line) return;
+    const char *s = (*env)->GetStringUTFChars(env, line, NULL);
+    if (s) {
+        w64_log_error("%s", s);
+        (*env)->ReleaseStringUTFChars(env, line, s);
+    }
+}
+
 JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeKey(JNIEnv *env, jclass cls, jint vk, jboolean down)
 {
     (void)env; (void)cls;
