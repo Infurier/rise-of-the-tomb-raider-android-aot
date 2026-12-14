@@ -137,6 +137,8 @@ void w64_host_path(const char *win, char *out, size_t cap);   /* Windows path ->
 int w64_save_absent(const char *host); /* cached FUSE save listing: 1 = known save name, absent */
 void w64_save_cache_invalidate(void);
 void w64_save_cache_invalidate_for(const char *a, const char *b); /* only if a/b under W64_SAVEDIR */
+void w64_remote_storage_prewarm(const char *reason); /* steam.c: off-thread RemoteStorage snapshot */
+void w64_remote_storage_dirty(void);                /* steam.c: saves mutation -> async rescan */
 /* fix-v1 sparse diagnostics (k32_file.c / k32_sync.c), read by the 10 s [load] line */
 void w64_path_stats(unsigned long long *exact, unsigned long long *miss, unsigned long long *ci_ok,
                     unsigned long long *ci_readdirs, unsigned long long *save_readdirs,

@@ -631,7 +631,8 @@ static void srw_lock_x(srw_t *s)
     atomic_fetch_add_explicit(&s->wwait, 1, memory_order_relaxed);
     for (int spin = 0; spin < 64; spin++) {
         z = 0;
-        if (atomic_compare_exchange_weak_explicit(
+        if (atomic_load_explicit(&s->state, memory_order_relaxed) == 0 &&
+            atomic_compare_exchange_weak_explicit(
                 &s->state, &z, SRW_WRITER, memory_order_acquire, memory_order_relaxed)) {
             atomic_fetch_sub_explicit(&s->wwait, 1, memory_order_relaxed);
             return;
@@ -1031,6 +1032,7 @@ static inline uint32_t sem_wait_fast(wobj_t *x, uint32_t ms)
 static inline int event_try_take(wobj_t *o)
 {
     if (o->manual) return atomic_load_explicit(&o->signaled, memory_order_acquire) != 0;
+    if (atomic_load_explicit(&o->signaled, memory_order_acquire) == 0) return 0; /* no CAS on a clear event */
     int32_t one = 1;
     return atomic_compare_exchange_strong_explicit(&o->signaled, &one, 0,
                                                    memory_order_acq_rel, memory_order_acquire);
@@ -1039,10 +1041,9 @@ static inline void event_wake(wobj_t *o, int all)
 {
     atomic_thread_fence(memory_order_seq_cst);
     if (__builtin_expect(atomic_load_explicit(&o->waiters, memory_order_relaxed) != 0, 0)) {
-        /* Waiters sleep on ev_gen (see event_wait_fast); also wake the old
-         * signaled word in case anything still sleeps there. */
+        /* Waiters sleep on ev_gen only (see event_wait_fast); nothing ever
+         * futex-waits on the signaled word, so that second wake was dead. */
         syscall(SYS_futex, (uint32_t *)&o->ev_gen, FUTEX_WAKE_PRIVATE, all ? INT32_MAX : 1, NULL, NULL, 0);
-        syscall(SYS_futex, (int32_t *)&o->signaled, FUTEX_WAKE_PRIVATE, all ? INT32_MAX : 1, NULL, NULL, 0);
     }
     if (__builtin_expect(atomic_load_explicit(&o->multi_waiters, memory_order_relaxed) != 0, 0)) {
         multi_wake();
@@ -1051,7 +1052,11 @@ static inline void event_wake(wobj_t *o, int all)
 static inline void event_set_fast(wobj_t *o)
 {
     wobj_note_op(o, 2, 1);
-    atomic_store_explicit(&o->signaled, 1, memory_order_release);
+    /* Transition only: re-setting a signaled event used to bump the
+     * generation and broadcast to every multi waiter (one log event had
+     * 69,580 ops). A sleeping waiter saw signaled==0 after snapshotting
+     * ev_gen, so the set that matters is always the 0->1 transition. */
+    if (atomic_exchange_explicit(&o->signaled, 1, memory_order_acq_rel) == 1) return;
     atomic_fetch_add_explicit(&o->ev_gen, 1, memory_order_acq_rel);
     event_wake(o, o->manual);
 }

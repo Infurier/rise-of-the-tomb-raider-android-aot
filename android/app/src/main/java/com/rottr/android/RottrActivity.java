@@ -293,9 +293,12 @@ public class RottrActivity extends SDLActivity {
             }
         }
 
-        /* Accessible saves in Android/media/<pkg>/saves */
-        String saveDir = (in != null && in.hasExtra("save_dir")) ? in.getStringExtra("save_dir") : Launcher.saveDir(this).getAbsolutePath();
-        nativeSetenv("W64_SAVEDIR", saveDir);
+        /* saves=private-v1: app-private internal storage, never the old
+         * Android/media FUSE folder (the Continue/New Game freeze). Always
+         * resolved here, not from an intent extra an old build may have
+         * filled with the media path; migration must be done first. */
+        Launcher.migrateSavesToPrivate(this);
+        nativeSetenv("W64_SAVEDIR", Launcher.saveDir(this).getAbsolutePath());
 
         /* Graphics preset & FPS cap */
         String preset = (in != null && in.hasExtra("gfx_preset")) ? in.getStringExtra("gfx_preset") : prefs.getString(Launcher.PREF_PRESET, "balanced");

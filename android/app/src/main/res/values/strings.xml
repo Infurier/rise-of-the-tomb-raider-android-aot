@@ -74,7 +74,7 @@
     <string name="status_pack_unreadable_err">Data pack could not be read: %1$s</string>
     <string name="progress_extracting">Extracting data pack: %1$s … %2$.2f / %3$.2f GB%4$s</string>
     <string name="progress_copying">Copying %1$s … %2$.2f / %3$.2f GB%4$s</string>
-    <string name="help_text">Requires your own PC copy of Rise of the Tomb Raider (containing ROTTR.exe and .tiger data archives; approx. 25 GB).\n\nImport target (%1$s, %2$.1f GB free):\n%3$s\n\nYou can also copy the PC folder directly via USB/SD card into any external app folder listed above or OBB folder:\n%4$s\n\nAccessible saves:\n%5$s\n\nConfig overlay and AOT cache:\n%6$s</string>
+    <string name="help_text">Requires your own PC copy of Rise of the Tomb Raider (containing ROTTR.exe and .tiger data archives; approx. 25 GB).\n\nImport target (%1$s, %2$.1f GB free):\n%3$s\n\nYou can also copy the PC folder directly via USB/SD card into any external app folder listed above or OBB folder:\n%4$s\n\nPrivate saves (app storage, migrated automatically):\n%5$s\n\nConfig overlay and AOT cache:\n%6$s</string>
     <string name="imp_missing_files">ROTTR.exe and .tiger data archives are missing in this folder. Select your Rise of the Tomb Raider PC installation folder.</string>
     <string name="imp_low_space">Not enough free storage: %1$.1f GB required, %2$.1f GB free.</string>
     <string name="imp_low_space_extract">Not enough free storage to extract: %1$.1f GB required, %2$.1f GB free.</string>

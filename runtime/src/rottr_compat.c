@@ -1227,6 +1227,18 @@ __attribute__((constructor(104))) static void rottr_compat_init(void)
     if (!getenv("W64_ARGS")) setenv("W64_ARGS", "-nolauncher", 1);
     /* Watchdog/input logging OFF by default (release = errors-only, FPS/heat);
      * opt back in with W64_WATCH=<s> / W64_INPUT_LOG=1 / W64_LOG=1. */
+    /* Registry defaults are NOT seeded here: this constructor runs before
+     * SDL_main sets w64_userdir, and reg_load() latched "done" on the
+     * placeholder ./user, so the real registry.dat was never loaded and
+     * in-game settings could not persist. rottr_reg_defaults() is called
+     * after the user dir is known. */
+}
+
+void rottr_reg_defaults(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
     /* DX11 selection lives under the Eidos Montreal registry key (string
      * verified in ROTTR.exe). Value name is unverified: seed both the
      * plain and $-prefixed spellings seen in the binary, DWORD 0 = DX11. */

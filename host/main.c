@@ -88,6 +88,7 @@ int main(int argc, char **argv)
     if (getenv("W64_TRACE")) w64_trace = atoi(getenv("W64_TRACE"));
     { extern int g_eh_trace; if (getenv("W64_EH_TRACE")) g_eh_trace = 1; }
     if (chdir(w64_gamedir)) {}
+    { extern void rottr_reg_defaults(void); rottr_reg_defaults(); }
     w64_log("[host] game %s, user %s", w64_gamedir, w64_userdir);
 
     static uint8_t altstack[1 << 16];

@@ -543,7 +543,7 @@ static void *gpu_sampler_thread(void *arg)
                 const volatile uint32_t *e = mem + id * entry_words;
                 if (e[0] != 0 || id >= first_ring) live[n_live++] = (int)id;
             }
-            until_scan = 200;
+            until_scan = 40; /* 5 ms samples: same ~200 ms context rescan */
         }
         int busy = 0;
         for (int i = 0; i < n_live; i++) {
@@ -552,7 +552,7 @@ static void *gpu_sampler_thread(void *arg)
         }
         if (busy) atomic_fetch_add_explicit(&g_gpu_busy_samples, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&g_gpu_samples, 1, memory_order_relaxed);
-        struct timespec ts = { 0, 1000000 };
+        struct timespec ts = { 0, 5000000 }; /* 5 ms: ~100 samples per 500 ms HUD poll, 5x fewer wakeups than 1 kHz */
         nanosleep(&ts, NULL);
     }
     return NULL;
@@ -811,6 +811,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     snprintf(w64_gamedir, sizeof w64_gamedir, "%s", argc > 1 ? argv[1] : "/sdcard/Android/data/com.rottr.android/files/game");
     snprintf(w64_userdir, sizeof w64_userdir, "%s", argc > 2 ? argv[2] : "/sdcard/Android/data/com.rottr.android/files/user");
     mkdir(w64_userdir, 0777);
+    { extern void rottr_reg_defaults(void); rottr_reg_defaults(); } /* real registry.dat, now that userdir is known */
     session_init();   /* crash.txt = no-crash for THIS session, before anything can fault */
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
@@ -818,6 +819,11 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
      * Vulkan/device init is visible in the exported log instead of silence.
      * Revisit errors-only once menu/gameplay are device-verified. */
     setenv("DXVK_LOG_LEVEL", "warn", 0); /* load-v1: info flushed shader lines during loading */
+    /* perf-v1: existing DXVK GPU profiler, one timestamped snapshot frame
+     * per 300 presents (one hitch) naming the expensive passes; plus the
+     * [perf] present split this decides GPU-pass vs CPU submission.
+     * Diagnostic: remove once the frame limiter is proven. */
+    setenv("HP_GPU_PROF", "1", 0);
     {
         const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -888,13 +894,11 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
              * Rewritten every launch so a stale conf cannot re-force them. */
             if (is_panvk) {
                 fprintf(cf,
-                    "dxvk.maxChunkSize = 32\n"
                     "dxgi.maxDeviceMemory = 1536\n");
             } else if (low_ram0) {
                 /* <=8 GB devices (e.g. One UI + RADV): 32 MiB DXVK allocator slabs & 2048 MiB
                  * DXGI VRAM cap reduce fragmentation spikes and prevent Android LMK kills. */
                 fprintf(cf,
-                    "dxvk.maxChunkSize = 32\n"
                     "dxgi.maxDeviceMemory = 2048\n");
             }
             fclose(cf);
@@ -920,9 +924,15 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     char scr[32];
     snprintf(scr, sizeof scr, "%dx%d", g_sw, g_sh);
     setenv("W64_SCREEN", scr, 1);
+    { extern void w64_reg_dump_game(const char *); w64_reg_dump_game("boot"); }
     { extern void rottr_purge_forced_gfx(void); rottr_purge_forced_gfx(); }
     seed_rottr_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
     { extern void w64_seed_profile(void); w64_seed_profile(); }
+    /* Continue/New Game freeze fix: scan the FUSE saves dir for Steam
+     * RemoteStorage NOW, on a worker thread, long before the menu can be
+     * clicked. #18/#19 at click time are memory lookups. */
+    w64_log_error("[saves] saves=private-v1 dir=%s", getenv("W64_SAVEDIR") ? getenv("W64_SAVEDIR") : "(default)");
+    { extern void w64_remote_storage_prewarm(const char *); w64_remote_storage_prewarm("native-start"); }
 
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
     /* fix-v1: one always-emitted session line (the w64_log diag lines below

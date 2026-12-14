@@ -176,20 +176,30 @@ public class Launcher extends Activity {
         return bestImportDir(a);
     }
 
-    /** Accessible save directory in Android/media/<pkg>/saves with .nomedia (falls back to userDir/steam_saves). */
-    @SuppressWarnings("deprecation")
+    /** saves=private-v1: real app-private internal storage (data/data),
+     *  NOT Android/media FUSE. Device log 2026-12-14: the main thread froze
+     *  ~5 s in Steam RemoteStorage #19 doing directory work on the media
+     *  saves folder at Continue/New Game click. The user does not need to
+     *  pull saves out, so saves/profile/RemoteStorage all live here now;
+     *  existing saves are migrated once (migrateSavesToPrivate) and the
+     *  originals stay untouched as backup. In-place updates keep this
+     *  directory; uninstalling the app deletes it. Clear AOT Cache only
+     *  touches userDir caches, never this. */
     static File saveDir(Activity a) {
+        File s = new File(a.getFilesDir(), "saves");
+        s.mkdirs();
+        return s;
+    }
+
+    /** Every place a previous build may have written saves. */
+    @SuppressWarnings("deprecation")
+    private static List<File> legacySaveDirs(Activity a) {
+        List<File> out = new ArrayList<>();
         File[] media = a.getExternalMediaDirs();
-        if (media != null && media.length > 0 && media[0] != null
-                && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(media[0]))) {
-            File s = new File(media[0], "saves");
-            s.mkdirs();
-            try { new File(media[0], ".nomedia").createNewFile(); } catch (Exception ignored) { }
-            return s;
-        }
-        File fallback = new File(userDir(a), "steam_saves");
-        fallback.mkdirs();
-        return fallback;
+        if (media != null) for (File m : media) if (m != null) out.add(new File(m, "saves"));
+        out.add(new File(userDir(a), "steam_saves"));
+        out.add(new File(userDir(a), "C/Users/Player/Documents/Rise of the Tomb Raider"));
+        return out;
     }
 
     static File userDir(Activity a) { return new File(a.getExternalFilesDir(null), "user"); }
@@ -442,6 +452,9 @@ public class Launcher extends Activity {
           .append(fontLauncher != null ? "1" : "0-fallback-sprites").append('\n');
         sb.append("Touch: native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim prompt-badges=1 skip=missing-unproven\n");
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
+        sb.append("Saves: saves=private-v1 ").append(saveDir(this).getAbsolutePath()).append('\n');
+        String mig = readSmallFile(new File(getFilesDir(), ".saves_private_v1_report"));
+        sb.append("SaveMigration: ").append(mig.isEmpty() ? "(not run yet)" : mig).append('\n');
         sb.append("=================================================\n");
     }
 
@@ -1261,29 +1274,80 @@ public class Launcher extends Activity {
         return true; // launcher owns pad motion; right stick/triggers unused
     }
 
-    /** Saves written before the Documents routing fix sit in the user-dir
-     *  Documents tree; copy any missing files into the real save dir so
-     *  the game still sees them. Existing files are never overwritten.
-     *  Called from refresh() and startGame() -- it must not depend on a
-     *  save-listing screen existing. */
+    /** One-time migration of existing saves into private storage.
+     *  Kicked on a worker thread from refresh() so a slow FUSE listing
+     *  cannot hang the launcher; startGame()/RottrActivity call the
+     *  synchronized migration directly, which waits for that worker, so
+     *  the game never starts before migration finished. Newest mtime
+     *  wins, an empty file never replaces a real one, a newer private
+     *  save is never overwritten by an older media copy, originals are
+     *  left untouched, and the marker is only written when nothing
+     *  failed (otherwise the next launch retries). */
+    private static volatile boolean saveMigrationKicked;
+
     private void migrateLegacySaves() {
-        File legacy = new File(userDir(this), "C/Users/Player/Documents/Rise of the Tomb Raider");
-        copyMissing(legacy, saveDir(this), 0);
+        if (saveMigrationKicked || new File(getFilesDir(), ".saves_private_v1").exists()) return;
+        saveMigrationKicked = true;
+        new Thread(() -> migrateSavesToPrivate(this), "save-migration").start();
     }
 
-    private void copyMissing(File src, File dst, int depth) {
-        if (src == null || depth > 3) return;
+    static synchronized void migrateSavesToPrivate(Activity a) {
+        File marker = new File(a.getFilesDir(), ".saves_private_v1");
+        if (marker.exists()) return;
+        long t0 = System.currentTimeMillis();
+        int[] counts = new int[3]; // copied, kept-newer, failed
+        File dst = saveDir(a);
+        for (File src : legacySaveDirs(a)) {
+            if (src.getAbsolutePath().equals(dst.getAbsolutePath())) continue;
+            migrateTree(src, dst, 0, counts);
+        }
+        String report = "saves=private-v1 copied=" + counts[0] + " kept-newer=" + counts[1]
+                + " failed=" + counts[2] + " took=" + (System.currentTimeMillis() - t0)
+                + "ms dst=" + dst.getAbsolutePath() + " (originals untouched)";
+        android.util.Log.i("ROTTRRecomp", "[saves] " + report);
+        try {
+            java.nio.file.Files.write(new File(a.getFilesDir(), ".saves_private_v1_report").toPath(),
+                    report.getBytes(StandardCharsets.UTF_8));
+            if (counts[2] == 0) {
+                java.nio.file.Files.write(marker.toPath(), report.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Exception e) {
+            android.util.Log.w("ROTTRRecomp", "[saves] migration marker write failed: " + e);
+        }
+    }
+
+    private static void migrateTree(File src, File dst, int depth, int[] counts) {
+        if (src == null || depth > 4) return;
         File[] kids = src.listFiles();
         if (kids == null) return;
         for (File k : kids) {
+            if (k.isDirectory()) { migrateTree(k, new File(dst, k.getName()), depth + 1, counts); continue; }
+            if (!k.isFile() || k.length() <= 0 || ".nomedia".equals(k.getName())) continue;
             File d = new File(dst, k.getName());
-            if (k.isDirectory()) { copyMissing(k, d, depth + 1); continue; }
-            if (k.length() <= 0 || (d.isFile() && d.length() > 0)) continue;
+            if (!d.exists()) { // FUSE is case-insensitive, private storage is not
+                File[] have = dst.listFiles();
+                if (have != null) for (File h : have)
+                    if (h.getName().equalsIgnoreCase(k.getName())) { d = h; break; }
+            }
+            if (d.isFile() && d.length() > 0 && d.lastModified() >= k.lastModified()) {
+                counts[1]++;
+                continue;
+            }
             try {
                 dst.mkdirs();
-                java.nio.file.Files.copy(k.toPath(), d.toPath());
+                File tmp = new File(dst, k.getName() + ".migrating");
+                java.nio.file.Files.copy(k.toPath(), tmp.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                if (tmp.length() != k.length()) { tmp.delete(); counts[2]++; continue; }
+                tmp.setLastModified(k.lastModified());
+                java.nio.file.Files.move(tmp.toPath(), d.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 d.setLastModified(k.lastModified());
-            } catch (Exception ignored) { }
+                counts[0]++;
+            } catch (Exception e) {
+                counts[2]++;
+                android.util.Log.w("ROTTRRecomp", "[saves] migrate failed " + k + " -> " + d + ": " + e);
+            }
         }
     }
 
@@ -1904,7 +1968,7 @@ public class Launcher extends Activity {
     }
 
     private void startGame() {
-        migrateLegacySaves();
+        migrateSavesToPrivate(this); // waits for the refresh() worker if running
         stopStickRepeat();
         confirmKeyDown = 0;
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);

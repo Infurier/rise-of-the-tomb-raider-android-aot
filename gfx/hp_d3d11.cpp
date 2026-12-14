@@ -29,6 +29,7 @@ void* hp_wsi_window_handle(void);
 void hp_wsi_present_begin(void);
 void hp_wsi_present_end(void);
 void w64_sem_release(uint64_t h);
+extern unsigned long long g_perf_hle, g_perf_com_fast, g_perf_com_generic;
 }
 
 extern "C" HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
@@ -764,14 +765,58 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     if (sync_ovr >= 0) sync = (uint32_t)sync_ovr;
     int st = stutter_on();
     uint64_t pt0 = st ? mono_us() : 0;
+    /* perf-v1: always-on present split, 4 vDSO timestamps per present.
+     * dxvk = submit+acquire+frame-latency GPU wait (backpressure);
+     * cpu-record = interval - gate - dxvk - pace (guest AOT + HLE + DXVK
+     * recording + render-thread waits). One [perf] line per 10 s. */
+    uint64_t pf0 = mono_ns();
     hp_wsi_present_begin();
+    uint64_t pf1 = mono_ns();
     HRESULT hr;
     if (kind == NK_PRESENT1)
         hr = reinterpret_cast<HRESULT (*)(void*, UINT, UINT, const void*)>(fn)(self, sync, flags, params);
     else
         hr = reinterpret_cast<HRESULT (*)(void*, UINT, UINT)>(fn)(self, sync, flags);
     hp_wsi_present_end();
+    uint64_t pf2 = mono_ns();
     if (!(flags & DXGI_PRESENT_TEST)) pace_frame_if_capped();
+    uint64_t pf3 = mono_ns();
+    if (!(flags & DXGI_PRESENT_TEST)) {
+        static uint64_t prev3, win0, s_int, s_gate, s_dxvk, s_pace, m_int, m_dxvk;
+        static unsigned frames;
+        static uint32_t ring[512];
+        static unsigned long long c_hle, c_fast, c_gen;
+        if (prev3 && pf3 > prev3) {
+            uint64_t in = pf3 - prev3;
+            if (in < 2000000000ull) {           /* skip freezes/background */
+                if (!win0) { win0 = prev3; c_hle = __atomic_load_n(&g_perf_hle, __ATOMIC_RELAXED);
+                             c_fast = __atomic_load_n(&g_perf_com_fast, __ATOMIC_RELAXED);
+                             c_gen = __atomic_load_n(&g_perf_com_generic, __ATOMIC_RELAXED); }
+                s_int += in; s_gate += pf1 - pf0; s_dxvk += pf2 - pf1; s_pace += pf3 - pf2;
+                if (in > m_int) m_int = in;
+                if (pf2 - pf1 > m_dxvk) m_dxvk = pf2 - pf1;
+                if (frames < 512) ring[frames] = (uint32_t)(in / 1000);
+                frames++;
+                if (pf3 - win0 >= 10000000000ull && frames >= 10) {
+                    unsigned rn = frames < 512 ? frames : 512;
+                    uint32_t tmp[512]; std::memcpy(tmp, ring, rn * 4); std::sort(tmp, tmp + rn);
+                    double f = frames;
+                    w64_log_error("[perf] perf-v1 %.1fs frames=%u fps=%.1f frame avg=%.1f p95=%.1f max=%.1fms | "
+                                  "dxvk-present avg=%.1f max=%.1f gate=%.2f pace=%.2f cpu-record avg=%.1fms | "
+                                  "hle/f=%.0f com-fast/f=%.0f com-generic/f=%.0f sync=%u",
+                                  (pf3 - win0) / 1e9, frames, f / ((pf3 - win0) / 1e9),
+                                  s_int / f / 1e6, tmp[(rn * 95) / 100 < rn ? (rn * 95) / 100 : rn - 1] / 1000.0, m_int / 1e6,
+                                  s_dxvk / f / 1e6, m_dxvk / 1e6, s_gate / f / 1e6, s_pace / f / 1e6,
+                                  (s_int - s_gate - s_dxvk - s_pace) / f / 1e6,
+                                  (__atomic_load_n(&g_perf_hle, __ATOMIC_RELAXED) - c_hle) / f,
+                                  (__atomic_load_n(&g_perf_com_fast, __ATOMIC_RELAXED) - c_fast) / f,
+                                  (__atomic_load_n(&g_perf_com_generic, __ATOMIC_RELAXED) - c_gen) / f, sync);
+                    win0 = 0; s_int = s_gate = s_dxvk = s_pace = m_int = m_dxvk = 0; frames = 0;
+                }
+            }
+        }
+        prev3 = pf3;
+    }
     uint64_t pt1 = st ? mono_us() : 0;
     static unsigned long n, bad;
     n++;

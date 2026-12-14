@@ -1080,6 +1080,62 @@ static int reg_subkeys(const char *path, char (*out)[256], int max)
     return n;
 }
 
+/* [gfxreg] capped trace of the game's OWN registry key only. The launcher
+ * Low/Balanced/High preset seeds an INI with no proven ROTTR consumer, and
+ * the 12 registry names purged in core-only are Shadow carryover, so wiring
+ * a preset from them would be guessing. This captures the real names,
+ * types and values the game itself queries/writes (boot dump + first query
+ * per distinct value + every actual write change), so the next build can
+ * wire the preset from evidence. Dozens of boot/menu lines, cap 512, no
+ * per-frame work: registry calls do not happen in the frame loop. */
+#define GFXREG_PREFIX "hkcu\\software\\crystal dynamics\\rise of the tomb raider"
+static int gfxreg_is_game(const char *path)
+{
+    size_t l = strlen(GFXREG_PREFIX);
+    return path && !strncmp(path, GFXREG_PREFIX, l) && (!path[l] || path[l] == '\\');
+}
+static void gfxreg_log(const char *op, const char *path, const char *name,
+                       uint32_t type, uint32_t size, const uint8_t *data, int rc)
+{
+    static unsigned lines;
+    static char *seen[512];
+    static int nseen;
+    if (!gfxreg_is_game(path) || lines >= 512) return;
+    char val[96] = "-";
+    if (data && size == 4) {
+        uint32_t u; memcpy(&u, data, 4);
+        snprintf(val, sizeof val, "dword=%d/%u", (int32_t)u, u);
+    } else if (data && size) {
+        size_t o = 0;
+        o += (size_t)snprintf(val + o, sizeof val - o, "hex=");
+        for (uint32_t i = 0; i < size && i < 24 && o + 3 < sizeof val; i++)
+            o += (size_t)snprintf(val + o, sizeof val - o, "%02x", data[i]);
+    }
+    char line[900];
+    snprintf(line, sizeof line, "[gfxreg] op=%s key=%s name=%s type=%u size=%u %s rc=%d",
+             op, path, name ? name : "", type, size, val, rc);
+    if (!strcmp(op, "query")) {           /* first distinct result only */
+        for (int i = 0; i < nseen; i++) if (!strcmp(seen[i], line)) return;
+        if (nseen < 512) seen[nseen++] = strdup(line);
+    }
+    lines++;
+    w64_log_error("%s", line);
+    if (lines == 512) w64_log_error("[gfxreg] cap reached, further lines suppressed");
+}
+void w64_reg_dump_game(const char *phase)
+{
+    pthread_mutex_lock(&g_reg_mu); reg_load();
+    int n = 0;
+    for (int i = 0; i < g_nreg; i++)
+        if (gfxreg_is_game(g_reg[i].key) && !reg_is_sentinel(&g_reg[i])) n++;
+    w64_log_error("[gfxreg] snapshot phase=%s values=%d", phase, n);
+    for (int i = 0; i < g_nreg; i++)
+        if (gfxreg_is_game(g_reg[i].key) && !reg_is_sentinel(&g_reg[i]))
+            gfxreg_log(phase, g_reg[i].key, g_reg[i].name, g_reg[i].type,
+                       g_reg[i].size, g_reg[i].data, 0);
+    pthread_mutex_unlock(&g_reg_mu);
+}
+
 static void reg_create(CPU *c, int wide, uint64_t h, uint64_t sub, uint64_t out, uint64_t disp)
 {
     pthread_mutex_lock(&g_reg_mu); reg_load();
@@ -1145,6 +1201,7 @@ static void reg_query(CPU *c, int wide)
     char *n = wide ? wname(A(1)) : strdup(A(1) ? AS(1) : "");
     reg_display_log(c, "RegQueryValueEx", path, n);
     regval_t *v = val_find(path, n);
+    gfxreg_log("query", path, n, v ? v->type : 0, v ? v->size : 0, v ? v->data : NULL, v ? 0 : 2);
     free(n);
     uint64_t ty = A(3), data = w64_arg(c, 4), cb = w64_arg(c, 5);
     if (!v) { pthread_mutex_unlock(&g_reg_mu); RET(2); }                         /* ERROR_FILE_NOT_FOUND */
@@ -1167,6 +1224,9 @@ static void reg_set(CPU *c, int wide)
     uint32_t ty = AU(3), sz = (uint32_t)w64_arg(c, 5);
     const uint8_t *d = (const uint8_t *)(uintptr_t)w64_arg(c, 4);
     regval_t *v = val_find(path, n);
+    int changed = !v || v->type != ty || v->size != sz
+                  || (sz && (!v->data || !d || memcmp(v->data, d, sz)));
+    if (changed) gfxreg_log("set", path, n, ty, sz, d, 0);
     if (!v) {
         if (g_nreg == g_capreg) { g_capreg = g_capreg ? g_capreg * 2 : 64; g_reg = realloc(g_reg, sizeof *g_reg * (size_t)g_capreg); }
         v = &g_reg[g_nreg++];
@@ -1176,7 +1236,7 @@ static void reg_set(CPU *c, int wide)
     v->type = ty; v->size = sz; v->data = malloc(sz ? sz : 1);
     if (sz && d) memcpy(v->data, d, sz);
     reg_ensure_key(path);
-    reg_save();
+    if (changed) reg_save();   /* unchanged write: no registry.dat rewrite on FUSE */
     pthread_mutex_unlock(&g_reg_mu);
     RET(0);
 }

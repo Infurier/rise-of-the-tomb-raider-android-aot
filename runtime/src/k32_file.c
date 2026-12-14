@@ -101,6 +101,9 @@ void w64_save_cache_invalidate_for(const char *a, const char *b)
     for (int i = 0; i < 2; i++)
         if (ps[i] && !strncmp(ps[i], sd, sl) && (ps[i][sl] == '/' || !ps[i][sl])) {
             w64_save_cache_invalidate();
+            /* Steam RemoteStorage snapshot too: rescan starts now,
+             * off-thread, not at the next Continue/New Game click. */
+            w64_remote_storage_dirty();
             return;
         }
 }

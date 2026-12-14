@@ -521,10 +521,12 @@ int w64_thread_resume(uint64_t tid)
 }
 CPU *w64_thread_cpu(uint64_t tid) { treg_t *t = treg_of(tid); return t ? t->c : NULL; }
 
+unsigned long long g_perf_hle;
 void dispatch(CPU *c, uint64_t target)
 {
     uint64_t k = target - HLE_BASE;
     if (k < (uint64_t)W64_SENT_SLOTS * HLE_STRIDE) {
+        { extern unsigned long long g_perf_hle; __atomic_fetch_add(&g_perf_hle, 1, __ATOMIC_RELAXED); }
         uint64_t i = k / HLE_STRIDE;
         slot_t *s = &g_slots[i];
         if (g_slot_stat) {

@@ -902,7 +902,7 @@ replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::dispatch(\n          uint32_t x,\n          uint32_t y,\n          uint32_t z) {\n",
         "  static bool hpAdrenoSkipMegaCs(const Rc<DxvkDevice>& dev, const Rc<DxvkShader>& cs) {\n"
         "    if (cs == nullptr) return false;\n"
-        "    if (const char* sk = getenv(\"HP_SKIP_SHADERS\")) {\n"
+        "    static const char* sk_env = getenv(\"HP_SKIP_SHADERS\"); if (const char* sk = sk_env) {\n"
         "      if (*sk && cs->debugName().find(sk) != std::string::npos) return true;\n"
         "    }\n"
         "    static int safeCs = -1;\n"
