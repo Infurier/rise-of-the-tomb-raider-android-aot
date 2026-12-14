@@ -187,7 +187,9 @@ jobs:
           done
           ! grep -qi "rajdhani" /tmp/apk-list.txt
           ! grep -Eiq '\.(exe|tiger|dat)$' /tmp/apk-list.txt
-          (cd out && sha256sum *.apk > SHA256SUMS && cat SHA256SUMS)
+          # out/ is root-owned (Docker build), so write the sums with sudo.
+          sudo sh -c 'cd out && sha256sum *.apk > SHA256SUMS'
+          cat out/SHA256SUMS
       # ---- Save caches even if the build failed ----
       - name: Fix cache ownership for save
         if: always()
