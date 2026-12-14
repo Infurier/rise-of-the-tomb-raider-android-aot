@@ -5,11 +5,20 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.input.InputManager;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.InputDevice;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -55,19 +64,37 @@ public class Launcher extends Activity {
     static final String PREF_HUD = "hud_on";       // boolean, default on
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
     // core-only-v1: ZeroFG, graphics-compression and perf switches removed (2026-12-14).
-    private TextView status, helpView, readyPill, locationView, topInfoChip, batteryChip;
+    private TextView status, helpView, locationView, panelTitle, menuHint;
+    private View footerHints, menuPanel;
+    private Typeface fontMedium, fontSemi;
+    private float uiScale = 1f;
+    private boolean enSprites = true;
+    private final java.util.Map<String, android.graphics.Bitmap> iceCache = new java.util.HashMap<>();
+    private ImageView headerImg, headerStrip;
+    private FrameLayout headerHost;
     private LinearLayout contentPanel;
     private LinearLayout progressPanel;
-    private Button[] catBtns;
     private View[] catPages;
-    private int selectedCat = 0;
+    private int openCat = -1;
     private ProgressBar bar;
-    private Button play, importBtn, packBtn, cancelBtn;
-    private Button continueBtn, loadBtn;
-    private LinearLayout loadPage;
-    // remake-menu-v1: this screen is both the Android launcher and main menu.
-    private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
-    private Button gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
+    private IceRow play, graphicsBtn, controlsBtn, exitBtn, optionsBtn, repoBtn;
+    private IceRow importBtn, packBtn;
+    private Button cancelBtn;
+    // ice-launcher-v1 (was modern-launcher-v1): this screen is both the
+    // Android launcher and the main menu -- one Start, ice-glass panel
+    // from the approved concepts, full pad navigation.
+    private final List<Button> menuButtons = new ArrayList<>();
+    private final List<List<Button>> pageButtons = new ArrayList<>();
+    private final java.util.Map<Button, java.util.function.IntConsumer> cyclers =
+            new java.util.IdentityHashMap<>();
+    private final Button[] rememberedPageFocus = new Button[3];
+    private Button focusedButton;
+    private boolean focusInPanel;
+    private View padEditorRoot;
+    private int confirmKeyDown, stickDir, lastNavDir;
+    private long lastNavTime;
+    private IceRow presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
+    private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
         @Override public void onInputDeviceAdded(int deviceId) { updateGamepadButton(); }
@@ -163,6 +190,9 @@ public class Launcher extends Activity {
 
     static File userDir(Activity a) { return new File(a.getExternalFilesDir(null), "user"); }
     static File jitCacheDir(Activity a) { return new File(userDir(a), "jit_cache"); }
+    /** The runtime's actual AOT code cache (w64_jit.c). jit_cache is the
+     *  seeded-bundle directory; size and clear must cover both. */
+    static File aotCacheDir(Activity a) { return new File(userDir(a), "aot_cache"); }
 
     private int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
@@ -220,6 +250,8 @@ public class Launcher extends Activity {
         if ("balanced".equals(preset)) pStr = R.string.preset_balanced;
         else if ("high".equals(preset)) pStr = R.string.preset_high;
         presetBtn.setText(getString(R.string.setting_preset, getString(pStr)));
+        presetBtn.valueText = getString(pStr);
+        presetBtn.valueSprite = "val_preset_" + ("balanced".equals(preset) || "high".equals(preset) ? preset : "low");
 
         String res = p.getString(PREF_RES, defaultRes());
         int resStr = R.string.res_720p;
@@ -228,45 +260,111 @@ public class Launcher extends Activity {
         else if ("1080".equals(res)) resStr = R.string.res_1080p;
         else if ("native".equals(res)) resStr = R.string.res_native;
         resBtn.setText(getString(R.string.setting_res, getString(resStr)));
+        resBtn.valueText = getString(resStr);
+        resBtn.valueSprite = "val_res_" + (java.util.Arrays.asList("540","720","900","1080","native").contains(res) ? res : "720");
 
         int fps = p.getInt(PREF_FPS, defaultFps());
         fpsBtn.setText(getString(R.string.setting_fps, getString(
                 fps == 30 ? R.string.fps_30 : fps == 90 ? R.string.fps_90
                         : fps == 120 ? R.string.fps_120 : R.string.fps_60)));
-        if (hudBtn != null) hudBtn.setText(getString(R.string.setting_hud,
-                getString(p.getBoolean(PREF_HUD, true) ? R.string.hud_on : R.string.hud_off)));
+        fpsBtn.valueText = getString(fps == 30 ? R.string.fps_30 : fps == 90 ? R.string.fps_90
+                : fps == 120 ? R.string.fps_120 : R.string.fps_60);
+        fpsBtn.valueSprite = "val_fps_" + (fps == 30 || fps == 90 || fps == 120 ? fps : 60);
+        if (hudBtn != null) {
+            boolean hud = p.getBoolean(PREF_HUD, true);
+            hudBtn.setText(getString(R.string.setting_hud, getString(hud ? R.string.hud_on : R.string.hud_off)));
+            hudBtn.valueText = getString(hud ? R.string.hud_on : R.string.hud_off);
+            hudBtn.valueSprite = hud ? "val_on" : "val_off";
+        }
 
         String touch = p.getString(PREF_TOUCH, "auto");
         int tStr = R.string.touch_auto;
         if ("on".equals(touch)) tStr = R.string.touch_on;
         else if ("off".equals(touch)) tStr = R.string.touch_off;
         touchBtn.setText(getString(R.string.setting_touch, getString(tStr)));
+        touchBtn.valueText = getString(tStr);
+        touchBtn.valueSprite = "on".equals(touch) ? "val_always_on" : "off".equals(touch) ? "val_off" : "val_auto";
 
-        if (padPopupBtn != null) padPopupBtn.setText(getString(R.string.setting_pad_popup,
-                getString(p.getBoolean(PREF_PAD_POPUP, true) ? R.string.hud_on : R.string.hud_off)));
+        if (padPopupBtn != null) {
+            boolean popup = p.getBoolean(PREF_PAD_POPUP, true);
+            padPopupBtn.setText(getString(R.string.setting_pad_popup, getString(popup ? R.string.hud_on : R.string.hud_off)));
+            padPopupBtn.valueText = getString(popup ? R.string.hud_on : R.string.hud_off);
+            padPopupBtn.valueSprite = popup ? "toggle_on" : "toggle_off";
+        }
         updateGamepadButton();
-        updateTopChips();
 
         drvBtn.setText(getString(R.string.setting_driver, driverLabel(p)));
+        drvBtn.valueText = driverLabel(p);
         VulkanDriverManager.CustomDriver selCustom = VulkanDriverManager.findSelected(this, p);
+        String drvMode = p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+        // Custom driver names are unknown dynamic text: live Noto, no sprite.
+        drvBtn.valueSprite = selCustom != null ? null
+                : "turnip".equals(drvMode) ? "val_drv_turnip"
+                : "system".equals(drvMode) ? "val_drv_system" : "val_auto";
+        for (IceRow r : new IceRow[]{presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, padPopupBtn, drvBtn}) {
+            if (r != null) r.invalidate();
+        }
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
+        ensureValidFocus();
     }
 
     /** Gamepad management status: connected hardware pad name(s), live-updated. */
     private void updateGamepadButton() {
-        if (gamepadBtn == null) return;
         List<InputDevice> pads = PadView.realGamepads();
+        if (gamepadBtn == null) return;
         if (pads.isEmpty()) {
             gamepadBtn.setText(getString(R.string.setting_gamepad, getString(R.string.gamepad_none)));
+            gamepadBtn.valueText = getString(R.string.gamepad_none);
         } else {
             String name = PadView.gamepadName(pads.get(0));
             if (name == null) name = getString(R.string.gamepad_generic);
             if (pads.size() > 1) name = getString(R.string.gamepad_plus_more, name, pads.size() - 1);
             gamepadBtn.setText(getString(R.string.setting_gamepad, name));
+            gamepadBtn.valueText = name;
         }
+        gamepadBtn.invalidate();
     }
 
-    private void cycleDriver() {
+    // Settings cyclers. dir is +1 (tap / A / Right) or -1 (Left); values
+    // and wrap-around are the old tap cycles, so touch is unchanged.
+    private void cycleStringPref(String key, String def, String[] values, int dir) {
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int i = java.util.Arrays.asList(values).indexOf(p.getString(key, def));
+        String next = values[i < 0 ? 0 : Math.floorMod(i + dir, values.length)];
+        p.edit().putString(key, next).apply();
+        updateSettingButtons();
+    }
+
+    private void cyclePreset(int dir) {
+        cycleStringPref(PREF_PRESET, defaultPreset(), new String[]{"low", "balanced", "high"}, dir);
+    }
+
+    private void cycleRes(int dir) {
+        cycleStringPref(PREF_RES, defaultRes(),
+                new String[]{"540", "720", "900", "1080", "native"}, dir);
+    }
+
+    private void cycleTouch(int dir) {
+        cycleStringPref(PREF_TOUCH, "auto", new String[]{"auto", "on", "off"}, dir);
+    }
+
+    private void cycleFps(int dir) {
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int[] values = {30, 60, 90, 120};
+        int cur = p.getInt(PREF_FPS, defaultFps());
+        int i = -1;
+        for (int k = 0; k < values.length; k++) if (values[k] == cur) i = k;
+        p.edit().putInt(PREF_FPS, values[i < 0 ? 0 : Math.floorMod(i + dir, values.length)]).apply();
+        updateSettingButtons();
+    }
+
+    private void togglePref(String key, boolean def) {
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        p.edit().putBoolean(key, !p.getBoolean(key, def)).apply();
+        updateSettingButtons();
+    }
+
+    private void cycleDriver(int dir) {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         List<String> modes = new ArrayList<>();
         modes.add("auto");
@@ -275,9 +373,8 @@ public class Launcher extends Activity {
         for (VulkanDriverManager.CustomDriver d : VulkanDriverManager.list(this)) {
             modes.add("custom:" + d.id);
         }
-        String cur = p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
-        int idx = modes.indexOf(cur);
-        String next = modes.get((idx + 1) % modes.size());
+        int idx = modes.indexOf(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
+        String next = modes.get(idx < 0 ? 0 : Math.floorMod(idx + dir, modes.size()));
         p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, next).apply();
         updateSettingButtons();
     }
@@ -285,7 +382,8 @@ public class Launcher extends Activity {
     private void updateJitCacheButton() {
         if (clearJitBtn == null) return;
         File u = userDir(this);
-        long bytes = dirSize(jitCacheDir(this))
+        long bytes = dirSize(aotCacheDir(this))
+                + dirSize(jitCacheDir(this))
                 + dirSize(new File(u, "dxvk_cache"))
                 + dirSize(new File(u, "mesa_cache"))
                 + dirSize(new File(getCacheDir(), "mesa_cache"))
@@ -295,7 +393,10 @@ public class Launcher extends Activity {
                 ? getString(R.string.status_jit_cache_empty)
                 : String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
         clearJitBtn.setText(getString(R.string.btn_clear_jit_cache, sz));
+        clearJitBtn.valueText = sz;
+        clearJitBtn.invalidate();
         clearJitBtn.setEnabled(bytes > 0L);
+        ensureValidFocus();
     }
 
     private String readSmallFile(File f) {
@@ -340,7 +441,7 @@ public class Launcher extends Activity {
             String gpuModel = readSmallFile(new File("/sys/class/kgsl/kgsl-3d0/gpu_model"));
             if (!gpuModel.isEmpty()) sb.append("GPU: ").append(gpuModel).append('\n');
         }
-        sb.append("Menu: remake-menu-v1\n");
+        sb.append("Menu: ice-launcher-v2 pad-nav=1 aot-cache-clear=1\n");
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("=================================================\n");
     }
@@ -387,10 +488,9 @@ public class Launcher extends Activity {
         }
         File errFile = new File(userDir(this), "stderr.log");
         if (errFile.isFile() && errFile.length() > 0L) {
-            String errTail = readSmallFile(errFile);
-            if (!errTail.isEmpty()) {
-                sb.append("\n--- stderr / JIT ---\n").append(errTail).append('\n');
-            }
+            // Tail, not the first 4 KB: the failure is at the end.
+            sb.append("\n--- stderr (tail) ---\n");
+            appendTailFiltered(sb, errFile, 64L * 1024L, "copy-log");
         }
         String out = sb.toString();
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -448,12 +548,49 @@ public class Launcher extends Activity {
         return sb.toString();
     }
 
+    /** Export straight to Download via MediaStore (no permission, and the
+     *  one folder the user can always reach); if that insert/write fails
+     *  for any reason, fall back to the system file picker. */
     private void exportRuntimeLog() {
         String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new java.util.Date());
+        String name = "rottr-log-" + ts + ".txt";
+        new Thread(() -> {
+            byte[] payload = buildExportLog().getBytes(StandardCharsets.UTF_8);
+            Uri uri = null;
+            try {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
+                values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain");
+                values.put(android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS);
+                values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1);
+                uri = getContentResolver().insert(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) throw new java.io.IOException("MediaStore insert returned null");
+                try (java.io.OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (os == null) throw new java.io.IOException("openOutputStream returned null");
+                    os.write(payload);
+                    os.flush();
+                }
+                android.content.ContentValues done = new android.content.ContentValues();
+                done.put(android.provider.MediaStore.Downloads.IS_PENDING, 0);
+                getContentResolver().update(uri, done, null, null);
+                int kb = Math.max(1, (payload.length + 1023) / 1024);
+                ui.post(() -> showStatus(getString(R.string.status_log_downloaded, name, kb)));
+            } catch (Exception e) {
+                if (uri != null) {
+                    try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) { }
+                }
+                ui.post(() -> exportRuntimeLogViaPicker(name));
+            }
+        }, "log-export").start();
+    }
+
+    private void exportRuntimeLogViaPicker(String name) {
         Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("text/plain");
-        i.putExtra(Intent.EXTRA_TITLE, "rottr-log-" + ts + ".txt");
+        i.putExtra(Intent.EXTRA_TITLE, name);
         try {
             startActivityForResult(i, EXPORT_LOG);
         } catch (Exception e) {
@@ -461,11 +598,81 @@ public class Launcher extends Activity {
         }
     }
 
+    // ---- ice-launcher-v2: the approved concepts themselves ----
+    // v1 redrew the concepts with flat Canvas shapes and Rajdhani, and the
+    // font visibly changed. v2 uses the concept images directly (see
+    // tools/make_ice_launcher_assets.py): the real ice-glass panel and
+    // frosted focus row, perspective-straightened and 9-sliced; the exact
+    // label, header, icon, chevron, toggle and hint sprites keyed out of
+    // the four approved concepts; matched lettering sprites only for
+    // finite values the concepts never show (Low, 540p, 120 FPS, ...).
+    // Only unknown dynamic text (gamepad name, custom driver, cache size,
+    // paths, log status) is live text, in bundled Noto Sans -- the
+    // humanist sans the concepts are actually lettered in, never the
+    // Android default. No [ < value > ] brackets: values sit right with
+    // the concept chevrons. Non-English locales draw the same rows with
+    // translated live text instead of the English sprites.
+    // Geometry is design px at the 2772x1280 phone (the concepts are
+    // 1280 tall too), scaled by uiScale, so the mocks and the device use
+    // one set of numbers. Every row is a real Button: nothing is baked.
+    private static final int CYAN = Color.rgb(94, 225, 255);
+    private static final int ICE = Color.rgb(238, 245, 250);
+    private static final int ICE_DIM = Color.rgb(178, 194, 208);
+    private static final int CREAM = ICE;
+    private static final int CREAM_DIM = ICE_DIM;
+    private static final int CAT_GRAPHICS = 0, CAT_CONTROLS = 1, CAT_OPTIONS = 2;
+    private static final int NAV_NONE = 0, NAV_UP = 1, NAV_DOWN = 2, NAV_LEFT = 3, NAV_RIGHT = 4;
+    private static final int MODE_NONE = 0, MODE_CHEV = 1, MODE_ARROW = 2, MODE_TOGGLE = 3, MODE_RIGHT = 4;
 
-    // ---- Launcher theme (jungle temple / gold, per design mock) ----
-    private static final int GOLD = Color.rgb(232, 178, 84);
-    private static final int CREAM = Color.rgb(243, 236, 222);
-    private static final int CREAM_DIM = Color.rgb(198, 188, 168);
+    private int px(float design) { return Math.round(design * uiScale); }
+
+    private android.graphics.Bitmap ice(String name) {
+        if (name == null) return null;
+        android.graphics.Bitmap b = iceCache.get(name);
+        if (b == null && !iceCache.containsKey(name)) {
+            try (java.io.InputStream in = getAssets().open("ice/" + name + ".png")) {
+                b = android.graphics.BitmapFactory.decodeStream(in);
+            } catch (Exception e) {
+                android.util.Log.w("ROTTR", "ice asset missing: " + name);
+            }
+            iceCache.put(name, b);
+        }
+        return b;
+    }
+
+    /** 9-slice a concept texture: cut corners and frosted edges keep their
+     *  design size, only the glass between them stretches. */
+    private void drawNine(Canvas cv, android.graphics.Bitmap b, int x, int y,
+                          int w, int h, int insetX, int insetY, Paint p) {
+        if (b == null || w <= 0 || h <= 0) return;
+        int ix = Math.min(px(insetX), w / 2), iy = Math.min(px(insetY), h / 2);
+        int sx = Math.min(insetX, b.getWidth() / 2), sy = Math.min(insetY, b.getHeight() / 2);
+        int[] sxs = {0, sx, b.getWidth() - sx, b.getWidth()};
+        int[] sys = {0, sy, b.getHeight() - sy, b.getHeight()};
+        int[] dxs = {x, x + ix, x + w - ix, x + w};
+        int[] dys = {y, y + iy, y + h - iy, y + h};
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
+            if (dxs[i + 1] <= dxs[i] || dys[j + 1] <= dys[j]) continue;
+            cv.drawBitmap(b, new Rect(sxs[i], sys[j], sxs[i + 1], sys[j + 1]),
+                    new Rect(dxs[i], dys[j], dxs[i + 1], dys[j + 1]), p);
+        }
+    }
+
+    private class IceDrawable extends android.graphics.drawable.Drawable {
+        private final String name;
+        private final int insetX, insetY;
+        IceDrawable(String name, int insetX, int insetY) {
+            this.name = name; this.insetX = insetX; this.insetY = insetY;
+        }
+        @Override public void draw(Canvas cv) {
+            Rect b = getBounds();
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            drawNine(cv, ice(name), b.left, b.top, b.width(), b.height(), insetX, insetY, p);
+        }
+        @Override public void setAlpha(int a) { }
+        @Override public void setColorFilter(android.graphics.ColorFilter f) { }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
 
     private GradientDrawable rounded(int fill, int stroke, int radiusDp) {
         GradientDrawable d = new GradientDrawable();
@@ -475,69 +682,494 @@ public class Launcher extends Activity {
         return d;
     }
 
-    private Button featureButton(int textRes, View.OnClickListener l) {
-        Button b = new Button(this);
-        if (textRes != 0) b.setText(textRes);
+    private IceDrawable panelDrawable() { return new IceDrawable("panel", 56, 56); }
+
+    /** Draw a design-px sprite left-aligned at x, centred on cy. Returns its width. */
+    private int drawSprite(Canvas cv, android.graphics.Bitmap b, int x, float cy, Paint p) {
+        if (b == null) return 0;
+        int w = px(b.getWidth()), h = px(b.getHeight());
+        cv.drawBitmap(b, null, new Rect(x, Math.round(cy - h / 2f), x + w, Math.round(cy + h / 2f)), p);
+        return w;
+    }
+
+    private void drawCentredText(Canvas cv, String s, float x, float cy, Paint p) {
+        Paint.FontMetrics fm = p.getFontMetrics();
+        cv.drawText(s, x, cy - (fm.ascent + fm.descent) / 2f, p);
+    }
+
+    /** One real menu/setting row, painted from the concept assets. The
+     *  Button text is kept for accessibility but never drawn flat. */
+    private class IceRow extends Button {
+        String icon, labelSprite, labelText = "", valueSprite, valueText = "";
+        int mode = MODE_NONE;
+        boolean menuRow;
+        IceRow() { super(Launcher.this); }
+
+        @Override protected void onDraw(Canvas cv) {
+            boolean focused = this == focusedButton;
+            int w = getWidth(), h = getHeight();
+            float cy = h / 2f;
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            if (!isEnabled()) p.setAlpha(140);
+            drawNine(cv, ice(focused ? "row_focused" : "row_normal"), 0, 0, w, h, 42, 26, p);
+            // Icon fitted into the concept's icon column, never touching the label.
+            android.graphics.Bitmap ic = ice(icon);
+            if (ic != null) {
+                float boxW = px(92), boxH = px(menuRow ? 76 : 66);
+                float s = Math.min(boxW / ic.getWidth(), boxH / ic.getHeight());
+                int iw = Math.round(ic.getWidth() * s), ih = Math.round(ic.getHeight() * s);
+                int x = px(38) + Math.round((boxW - iw) / 2f);
+                cv.drawBitmap(ic, null, new Rect(x, Math.round(cy - ih / 2f), x + iw, Math.round(cy + ih / 2f)), p);
+            }
+            int labelX = px(142);
+            int labelEnd = labelX;
+            android.graphics.Bitmap lbl = enSprites ? ice(labelSprite) : null;
+            if (lbl != null) {
+                labelEnd += drawSprite(cv, lbl, labelX, cy, p);
+            } else if (!labelText.isEmpty()) {
+                Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+                t.setTypeface(font(true));
+                t.setTextSize(px(menuRow ? 52 : 46));
+                t.setColor(focused ? Color.WHITE : ICE);
+                if (!isEnabled()) t.setAlpha(140);
+                t.setShadowLayer(px(6), 0, 0, Color.argb(focused ? 160 : 70, 70, 200, 255));
+                drawCentredText(cv, labelText, labelX, cy, t);
+                labelEnd += (int) t.measureText(labelText);
+            }
+            if (mode == MODE_ARROW) {
+                android.graphics.Bitmap a = ice("arrow_r");
+                if (a != null) drawSprite(cv, a, w - px(70), cy, p);
+            } else if (mode == MODE_TOGGLE) {
+                android.graphics.Bitmap t = ice(valueSprite);
+                if (t != null) drawSprite(cv, t, w - px(38) - px(t.getWidth()), cy, p);
+            } else if (mode == MODE_RIGHT && !valueText.isEmpty()) {
+                // Unknown dynamic text (pad/driver name, cache size): bundled
+                // Noto Medium in the concept's dim cyan, shrunk/ellipsised to
+                // the space the label leaves.
+                Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+                t.setTypeface(font(false));
+                t.setTextSize(px(38));
+                t.setColor(Color.rgb(165, 205, 230));
+                if (!isEnabled()) t.setAlpha(140);
+                float avail = w - px(42) - labelEnd - px(30);
+                CharSequence s = android.text.TextUtils.ellipsize(valueText, new android.text.TextPaint(t),
+                        Math.max(avail, px(60)), android.text.TextUtils.TruncateAt.END);
+                drawCentredText(cv, s.toString(), w - px(42) - t.measureText(s.toString()), cy, t);
+            } else if (mode == MODE_CHEV) {
+                android.graphics.Bitmap v = enSprites ? ice(valueSprite) : null;
+                Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+                t.setTypeface(font(true));
+                t.setTextSize(px(41));
+                t.setColor(Color.rgb(205, 232, 245));
+                if (!isEnabled()) t.setAlpha(140);
+                int valueW;
+                if (v != null) {
+                    valueW = px(v.getWidth());
+                } else {
+                    // Live value (custom driver, translated): shrink to fit.
+                    float avail = w - labelEnd - px(190);
+                    while (t.getTextSize() > px(24) && t.measureText(valueText) > avail) {
+                        t.setTextSize(t.getTextSize() - px(2));
+                    }
+                    valueW = (int) t.measureText(valueText);
+                }
+                android.graphics.Bitmap cl = ice("chev_l"), cr = ice("chev_r");
+                int chevW = px(30);
+                int x = w - px(38) - (chevW + px(18) + valueW + px(18) + chevW);
+                Paint cp = new Paint(p);
+                if (!focused && isEnabled()) cp.setAlpha(175);
+                drawChevron(cv, cl, x, cy, cp);
+                if (v != null) drawSprite(cv, v, x + chevW + px(18), cy, p);
+                else drawCentredText(cv, valueText, x + chevW + px(18), cy, t);
+                drawChevron(cv, cr, x + chevW + px(18) + valueW + px(18), cy, cp);
+            }
+        }
+
+        private void drawChevron(Canvas cv, android.graphics.Bitmap b, int x, float cy, Paint p) {
+            if (b == null) return;
+            int h = px(42), w = Math.round(b.getWidth() * (float) h / b.getHeight());
+            cv.drawBitmap(b, null, new Rect(x, Math.round(cy - h / 2f), x + w, Math.round(cy + h / 2f)), p);
+        }
+    }
+
+    private void styleRow(Button b) { if (b != null) b.invalidate(); }
+
+    /** Footer hints exactly as the concepts print them (A/B/LB/RB sprites on
+     *  a thin glass strip); translated text in other locales. */
+    private class IceHints extends View {
+        private final boolean inPanel;
+        IceHints(boolean inPanel) { super(Launcher.this); this.inPanel = inPanel; }
+        @Override protected void onDraw(Canvas cv) {
+            int w = getWidth(), h = getHeight();
+            float cy = h / 2f;
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            drawNine(cv, ice("row_normal"), 0, 0, w, h, 42, 24, p);
+            if (!enSprites) {
+                Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+                t.setTypeface(font(false));
+                t.setTextSize(px(30));
+                t.setColor(ICE_DIM);
+                String s = "A  " + getString(inPanel ? R.string.hint_select : R.string.hint_confirm)
+                        + (inPanel ? "      LB / RB  " + getString(R.string.hint_section) : "")
+                        + "      B  " + getString(R.string.hint_back);
+                drawCentredText(cv, s, (w - t.measureText(s)) / 2f, cy, t);
+                return;
+            }
+            drawSprite(cv, ice(inPanel ? "hint_select" : "hint_confirm"), px(30), cy, p);
+            if (inPanel) {
+                android.graphics.Bitmap s = ice("hint_section");
+                if (s != null) drawSprite(cv, s, (w - px(s.getWidth())) / 2, cy, p);
+            }
+            android.graphics.Bitmap b = ice(inPanel ? "hint_back" : "hint_back_home");
+            if (b != null) drawSprite(cv, b, w - px(30) - px(b.getWidth()), cy, p);
+        }
+    }
+
+    /** Controls concept preview, direct crop: joystick and D-pad separate,
+     *  as the real touch layout treats them (drag/resize each). */
+    private View touchPreview() {
+        ImageView v = new ImageView(this);
+        v.setImageBitmap(ice("touch_preview"));
+        v.setScaleType(ImageView.ScaleType.FIT_XY);
+        v.setContentDescription(getString(R.string.preview_caption));
+        return v;
+    }
+
+    /** Bundled Noto Sans (OFL, assets/fonts) -- never the default font. */
+    private Typeface font(boolean semi) {
+        Typeface t = semi ? fontSemi : fontMedium;
+        return t != null ? t : Typeface.SANS_SERIF;
+    }
+
+    private IceRow featureButton(int textRes, View.OnClickListener l) {
+        IceRow b = new IceRow();
+        if (textRes != 0) { b.setText(textRes); b.labelText = getString(textRes); }
         b.setAllCaps(false);
-        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        b.setTextColor(CREAM);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        b.setPadding(dp(14), dp(8), dp(14), dp(8));
-        b.setMinHeight(dp(44));
-        b.setBackground(rounded(Color.argb(165, 16, 18, 14), Color.argb(120, 232, 178, 84), 8));
+        b.setFocusable(false); // custom focus below owns pad/keyboard nav
+        b.setBackgroundColor(Color.TRANSPARENT);
+        b.setStateListAnimator(null);
+        b.setPadding(0, 0, 0, 0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
         if (l != null) b.setOnClickListener(l);
         return b;
     }
 
-    private TextView sectionLabel(int textRes) {
-        TextView t = new TextView(this);
-        t.setText(textRes);
-        t.setTextColor(GOLD);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setAllCaps(true);
-        t.setPadding(dp(2), dp(10), 0, dp(6));
-        return t;
+    private void setupRow(IceRow b, String icon, String labelSprite, int labelRes, int mode) {
+        b.icon = icon;
+        b.labelSprite = labelSprite;
+        if (labelRes != 0) b.labelText = getString(labelRes);
+        b.mode = mode;
     }
 
     private LinearLayout categoryPage() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(14), dp(2), dp(14), dp(14));
         return page;
     }
 
-    private void addFeature(LinearLayout page, Button b) {
+    private void addFeature(LinearLayout page, Button b, int rowDesignPx, int gapDesignPx) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
+                ViewGroup.LayoutParams.MATCH_PARENT, px(rowDesignPx));
+        lp.bottomMargin = px(gapDesignPx);
         page.addView(b, lp);
     }
 
-    private void selectCategory(int idx) {
-        boolean reopen = contentPanel != null && contentPanel.getVisibility() == View.VISIBLE && selectedCat == idx;
-        selectedCat = idx;
-        if (idx == 3) refreshLoadPage();
-        if (contentPanel != null) contentPanel.setVisibility(reopen ? View.GONE : View.VISIBLE);
+    // ---- Focus system (shared by touch, D-pad, stick and keyboard) ----
+
+    private boolean usable(Button b) {
+        return b != null && b.isEnabled() && b.getVisibility() == View.VISIBLE;
+    }
+
+    /** Rows the pad can land on right now. A visible import Cancel is
+     *  prepended so Up from the first row reaches it during an import. */
+    private List<Button> activeRows() {
+        List<Button> out = new ArrayList<>();
+        if (usable(cancelBtn)) out.add(cancelBtn);
+        List<Button> base = focusInPanel && openCat >= 0 && openCat < pageButtons.size()
+                ? pageButtons.get(openCat) : menuButtons;
+        for (Button b : base) if (usable(b)) out.add(b);
+        return out;
+    }
+
+    private void applyFocus() {
+        for (Button b : menuButtons) styleRow(b);
+        for (List<Button> page : pageButtons) for (Button b : page) styleRow(b);
+        if (cancelBtn != null && cancelBtn != focusedButton) {
+            cancelBtn.setBackground(rounded(Color.argb(200, 120, 32, 28), Color.argb(200, 220, 90, 80), 10));
+            cancelBtn.setTextColor(Color.rgb(255, 210, 200));
+        } else if (cancelBtn != null) {
+            cancelBtn.setBackground(rounded(Color.argb(235, 150, 42, 36), CYAN, 10));
+            cancelBtn.setTextColor(Color.WHITE);
+        }
+        final Button f = focusedButton;
+        if (f != null && focusInPanel) {
+            // Keep the pad cursor on screen in the scrolling settings panel.
+            f.post(() -> f.requestRectangleOnScreen(
+                    new android.graphics.Rect(0, 0, f.getWidth(), f.getHeight()), false));
+        }
+    }
+
+    private void setFocused(Button b, boolean inPanel) {
+        if (b == null) return;
+        focusInPanel = inPanel;
+        focusedButton = b;
+        if (inPanel && openCat >= 0 && b != cancelBtn) rememberedPageFocus[openCat] = b;
+        applyFocus();
+    }
+
+    /** After a row is hidden/disabled (driver removed, cache cleared,
+     *  import started) move the cursor to the nearest usable row. */
+    private void ensureValidFocus() {
+        if (menuButtons.isEmpty()) return;
+        if (focusedButton != null && activeRows().contains(focusedButton)) { applyFocus(); return; }
+        if (usable(cancelBtn)) { focusedButton = cancelBtn; applyFocus(); return; }
+        List<Button> base = focusInPanel && openCat >= 0 && openCat < pageButtons.size()
+                ? pageButtons.get(openCat) : menuButtons;
+        int at = Math.max(0, base.indexOf(focusedButton));
+        Button target = null;
+        for (int i = at; i < base.size() && target == null; i++) if (usable(base.get(i))) target = base.get(i);
+        for (int i = Math.min(at, base.size() - 1); i >= 0 && target == null; i--) if (usable(base.get(i))) target = base.get(i);
+        if (target == null) { focusInPanel = false; target = play; }
+        focusedButton = target;
+        applyFocus();
+    }
+
+    private Button menuButtonForCat(int cat) {
+        return cat == CAT_GRAPHICS ? graphicsBtn : cat == CAT_CONTROLS ? controlsBtn : optionsBtn;
+    }
+
+    private void openCategory(int idx) {
+        openCat = idx;
+        if (contentPanel != null) contentPanel.setVisibility(View.VISIBLE);
+        if (menuPanel != null) menuPanel.setVisibility(View.GONE);
         if (catPages != null) {
             for (int i = 0; i < catPages.length; i++) {
                 if (catPages[i] != null) catPages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
             }
         }
+        if (headerHost != null) {
+            // Exact concept headers; Options is centred over its real
+            // LB/RB section strip, so its header is taller.
+            boolean opt = idx == CAT_OPTIONS;
+            headerHost.getLayoutParams().height = px(opt && enSprites ? 176 : 118);
+            headerHost.requestLayout();
+            android.graphics.Bitmap hdr = enSprites ? ice(idx == CAT_GRAPHICS ? "hdr_graphics"
+                    : idx == CAT_CONTROLS ? "hdr_controls" : "hdr_options") : null;
+            headerImg.setImageBitmap(hdr);
+            headerImg.setVisibility(hdr != null ? View.VISIBLE : View.GONE);
+            if (hdr != null) {
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(px(hdr.getWidth()), px(hdr.getHeight()));
+                lp.topMargin = px(26);
+                if (opt) lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                else lp.leftMargin = px(8);
+                headerImg.setLayoutParams(lp);
+            }
+            headerStrip.setVisibility(opt && enSprites ? View.VISIBLE : View.GONE);
+            panelTitle.setText(idx == CAT_GRAPHICS ? R.string.menu_graphics
+                    : idx == CAT_CONTROLS ? R.string.menu_controls : R.string.menu_options);
+            panelTitle.setVisibility(hdr == null ? View.VISIBLE : View.GONE);
+        }
+        focusInPanel = true;
+        Button target = usable(rememberedPageFocus[idx]) ? rememberedPageFocus[idx] : null;
+        if (target == null) {
+            for (Button b : pageButtons.get(idx)) if (usable(b)) { target = b; break; }
+        }
+        if (target != null) setFocused(target, true); else ensureValidFocus();
     }
 
-    /** Real saves. ROTTR.exe (strings at 0xdb0590): profile.dat beside
-     *  lastauto.dat / lastcamp.dat / lastbackup.dat / replay.dat /
-     *  colddarkness.dat / croftmanor.dat / save%d.dat. The old scan only
-     *  matched saveN.dat, so an autosave (lastauto.dat, e.g. Mountain
-     *  Peak) showed as "no saves". Also, Documents routing in k32_file.c
-     *  used SOTTR's 51-char prefix length instead of ROTTR's 49 and never
-     *  matched, so existing saves are in the user-dir Documents tree;
-     *  copy them into the real save dir (missing files only) so the game
-     *  still sees them now that routing is fixed. profile.dat is not a save. */
-    private static final String SAVE_NAME =
-            "(save[0-9]+|lastauto|lastcamp|lastbackup|replay|colddarkness|croftmanor)\\.dat";
+    private void closeCategory() {
+        int was = openCat;
+        openCat = -1;
+        if (contentPanel != null) contentPanel.setVisibility(View.GONE);
+        if (menuPanel != null) menuPanel.setVisibility(View.VISIBLE);
+        Button back = was >= 0 ? menuButtonForCat(was) : play;
+        setFocused(usable(back) ? back : play, false);
+    }
 
+    /** Menu tap / A: open the section, or close it if it is already open. */
+    private void selectCategory(int idx) {
+        if (openCat == idx && contentPanel != null
+                && contentPanel.getVisibility() == View.VISIBLE && !focusInPanel) {
+            closeCategory();
+        } else {
+            openCategory(idx);
+        }
+    }
+
+    private void switchSection(int dir) {
+        int next = openCat < 0 ? (dir > 0 ? CAT_GRAPHICS : CAT_OPTIONS)
+                : (openCat + dir + 3) % 3;
+        openCategory(next);
+    }
+
+    private void moveFocus(int delta) {
+        List<Button> rows = activeRows();
+        if (rows.isEmpty()) return;
+        int i = rows.indexOf(focusedButton);
+        if (i < 0) { setFocused(rows.get(0), focusInPanel); return; }
+        int next = Math.max(0, Math.min(rows.size() - 1, i + delta)); // clamp, no wrap
+        setFocused(rows.get(next), focusInPanel);
+    }
+
+    private void navigate(int dir) {
+        if (dir == NAV_NONE || padEditorRoot != null) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        // One step per press even on pads that report the D-pad as both
+        // key events and a hat axis, and a sane floor under key repeats.
+        if (dir == lastNavDir && now - lastNavTime < 110) return;
+        lastNavDir = dir;
+        lastNavTime = now;
+        ensureValidFocus();
+        if (dir == NAV_UP) { moveFocus(-1); return; }
+        if (dir == NAV_DOWN) { moveFocus(1); return; }
+        if (focusInPanel) {
+            java.util.function.IntConsumer cycler = cyclers.get(focusedButton);
+            if (cycler != null) {
+                cycler.accept(dir == NAV_RIGHT ? 1 : -1);
+                applyFocus();
+            } else if (dir == NAV_LEFT && focusedButton != cancelBtn) {
+                // Left on an action row goes back: the settings panel
+                // replaced the menu in its slot, so this is B.
+                closeCategory();
+            }
+        } else if (dir == NAV_RIGHT) {
+            if (focusedButton == graphicsBtn) openCategory(CAT_GRAPHICS);
+            else if (focusedButton == controlsBtn) openCategory(CAT_CONTROLS);
+            else if (focusedButton == optionsBtn) openCategory(CAT_OPTIONS);
+            else if (openCat >= 0) openCategory(openCat);
+        }
+    }
+
+    private void confirmFocused() {
+        ensureValidFocus();
+        if (usable(focusedButton)) focusedButton.performClick();
+    }
+
+    /** B: panel -> menu. At the root menu B does nothing (Exit is explicit);
+     *  the system Back button still leaves the app. */
+    private void backFromPad() {
+        if (openCat >= 0) closeCategory();
+    }
+
+    private void closePadEditor() {
+        if (padEditorRoot == null) return;
+        ViewGroup content = findViewById(android.R.id.content);
+        if (content != null) content.removeView(padEditorRoot);
+        padEditorRoot = null;
+        ensureValidFocus();
+    }
+
+    private static boolean isPadKey(int code) {
+        return code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                || code == KeyEvent.KEYCODE_DPAD_CENTER
+                || (code >= KeyEvent.KEYCODE_BUTTON_A && code <= KeyEvent.KEYCODE_BUTTON_MODE)
+                || code == KeyEvent.KEYCODE_BUTTON_THUMBL || code == KeyEvent.KEYCODE_BUTTON_THUMBR;
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        int code = e.getKeyCode();
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        boolean up = e.getAction() == KeyEvent.ACTION_UP;
+        if (padEditorRoot != null) {
+            // Touch editor: B / Back closes without saving, every other pad
+            // key is swallowed here so nothing reaches the menu underneath.
+            if ((code == KeyEvent.KEYCODE_BUTTON_B || code == KeyEvent.KEYCODE_BACK
+                    || code == KeyEvent.KEYCODE_ESCAPE) && down) closePadEditor();
+            return isPadKey(code) || code == KeyEvent.KEYCODE_BACK
+                    || code == KeyEvent.KEYCODE_ESCAPE || super.dispatchKeyEvent(e);
+        }
+        if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+            // On down, not up: the up that follows closing the pad editor
+            // must not land here and close the panel or the app too.
+            if (down && e.getRepeatCount() == 0) { if (openCat >= 0) closeCategory(); else finish(); }
+            return true;
+        }
+        if (!isPadKey(code) && code != KeyEvent.KEYCODE_ENTER
+                && code != KeyEvent.KEYCODE_NUMPAD_ENTER && code != KeyEvent.KEYCODE_SPACE) {
+            return super.dispatchKeyEvent(e);
+        }
+        // From here the launcher owns the pad: nothing is left unhandled
+        // to beep, move Android focus, or leak into the game activity.
+        if (down) {
+            switch (code) {
+                case KeyEvent.KEYCODE_DPAD_UP: navigate(NAV_UP); break;
+                case KeyEvent.KEYCODE_DPAD_DOWN: navigate(NAV_DOWN); break;
+                case KeyEvent.KEYCODE_DPAD_LEFT: navigate(NAV_LEFT); break;
+                case KeyEvent.KEYCODE_DPAD_RIGHT: navigate(NAV_RIGHT); break;
+                case KeyEvent.KEYCODE_BUTTON_B: if (e.getRepeatCount() == 0) backFromPad(); break;
+                case KeyEvent.KEYCODE_BUTTON_L1: if (e.getRepeatCount() == 0) switchSection(-1); break;
+                case KeyEvent.KEYCODE_BUTTON_R1: if (e.getRepeatCount() == 0) switchSection(1); break;
+                case KeyEvent.KEYCODE_BUTTON_A:
+                case KeyEvent.KEYCODE_DPAD_CENTER:
+                case KeyEvent.KEYCODE_ENTER:
+                case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                case KeyEvent.KEYCODE_SPACE:
+                    if (e.getRepeatCount() == 0) confirmKeyDown = code;
+                    break;
+                default: break; // X/Y/triggers/start/stick clicks: consumed, unused
+            }
+        } else if (up && code == confirmKeyDown) {
+            // Confirm on release: a held A can never be the first input the
+            // game (separate :game process) sees when Start launches it.
+            confirmKeyDown = 0;
+            confirmFocused();
+        }
+        return true;
+    }
+
+    private final Runnable stickRepeat = new Runnable() {
+        @Override public void run() {
+            if (stickDir == NAV_NONE) return;
+            navigate(stickDir);
+            ui.postDelayed(this, 165);
+        }
+    };
+
+    private void stopStickRepeat() {
+        stickDir = NAV_NONE;
+        ui.removeCallbacks(stickRepeat);
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        int source = e.getSource();
+        if ((source & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK
+                && (source & InputDevice.SOURCE_GAMEPAD) != InputDevice.SOURCE_GAMEPAD) {
+            return super.dispatchGenericMotionEvent(e);
+        }
+        if (e.getAction() != MotionEvent.ACTION_MOVE) return true;
+        if (padEditorRoot != null) { stopStickRepeat(); return true; }
+        float hatX = e.getAxisValue(MotionEvent.AXIS_HAT_X);
+        float hatY = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        float x = Math.abs(hatX) > 0.5f ? hatX : e.getAxisValue(MotionEvent.AXIS_X);
+        float y = Math.abs(hatY) > 0.5f ? hatY : e.getAxisValue(MotionEvent.AXIS_Y);
+        // Engage past 0.55, release under 0.35 (hysteresis, so a resting
+        // or drifting stick cannot walk the cursor). Dominant axis only.
+        int dir = NAV_NONE;
+        float mag = Math.max(Math.abs(x), Math.abs(y));
+        if (mag > (stickDir == NAV_NONE ? 0.55f : 0.35f)) {
+            dir = Math.abs(y) >= Math.abs(x) ? (y < 0 ? NAV_UP : NAV_DOWN)
+                    : (x < 0 ? NAV_LEFT : NAV_RIGHT);
+        }
+        if (dir != stickDir) {
+            ui.removeCallbacks(stickRepeat);
+            stickDir = dir;
+            if (dir != NAV_NONE) {
+                navigate(dir);
+                // Held stick: pause, then repeat. A handler, not motion
+                // events, because a still stick may stop reporting.
+                ui.postDelayed(stickRepeat, 420);
+            }
+        }
+        return true; // launcher owns pad motion; right stick/triggers unused
+    }
+
+    /** Saves written before the Documents routing fix sit in the user-dir
+     *  Documents tree; copy any missing files into the real save dir so
+     *  the game still sees them. Existing files are never overwritten.
+     *  Called from refresh() and startGame() -- it must not depend on a
+     *  save-listing screen existing. */
     private void migrateLegacySaves() {
         File legacy = new File(userDir(this), "C/Users/Player/Documents/Rise of the Tomb Raider");
         copyMissing(legacy, saveDir(this), 0);
@@ -555,100 +1187,6 @@ public class Launcher extends Activity {
                 dst.mkdirs();
                 java.nio.file.Files.copy(k.toPath(), d.toPath());
                 d.setLastModified(k.lastModified());
-            } catch (Exception ignored) { }
-        }
-    }
-
-    private List<File> realSaveFiles() {
-        migrateLegacySaves();
-        List<File> out = new ArrayList<>();
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        File[] roots = {
-                saveDir(this),
-                new File(userDir(this), "steam_saves"),
-                new File(userDir(this), "C/Users/Player/Documents/Rise of the Tomb Raider")
-        };
-        for (File root : roots) collectSaves(root, 0, out, seen);
-        // Same save copied to media + legacy: show it once (newest copy wins by scan order).
-        List<File> dedup = new ArrayList<>();
-        java.util.Set<String> names = new java.util.HashSet<>();
-        for (File x : out) if (names.add(x.getName().toLowerCase(Locale.US))) dedup.add(x);
-        dedup.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        return dedup;
-    }
-
-    private void collectSaves(File dir, int depth, List<File> out, java.util.Set<String> seen) {
-        if (dir == null || depth > 3) return;
-        File[] kids = dir.listFiles();
-        if (kids == null) return;
-        for (File f : kids) {
-            if (f.isDirectory()) collectSaves(f, depth + 1, out, seen);
-            else if (f.length() > 0 && f.getName().toLowerCase(Locale.US).matches(SAVE_NAME)) {
-                String key;
-                try { key = f.getCanonicalPath(); } catch (Exception e) { key = f.getAbsolutePath(); }
-                if (seen.add(key)) out.add(f);
-            }
-        }
-    }
-
-    private void refreshLoadPage() {
-        if (loadPage == null) return;
-        loadPage.removeAllViews();
-        loadPage.addView(sectionLabel(R.string.menu_load));
-        List<File> saves = realSaveFiles();
-        if (saves.isEmpty()) {
-            TextView t = new TextView(this);
-            t.setText(R.string.menu_no_saves);
-            t.setTextColor(CREAM_DIM);
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            t.setPadding(dp(2), dp(6), dp(2), dp(6));
-            loadPage.addView(t);
-            return;
-        }
-        TextView note = new TextView(this);
-        note.setText(R.string.menu_direct_load_not_ready);
-        note.setTextColor(CREAM_DIM);
-        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        note.setPadding(dp(2), dp(4), dp(2), dp(8));
-        loadPage.addView(note);
-        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
-        for (File f : saves) {
-            Button b = featureButton(0, null);
-            b.setText(f.getName() + "  ·  " + fmt.format(new java.util.Date(f.lastModified()))
-                    + "  ·  " + Math.max(1, f.length() / 1024) + " KB");
-            b.setEnabled(false);
-            b.setAlpha(0.62f);
-            addFeature(loadPage, b);
-        }
-    }
-
-    private TextView chip(String text) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextColor(CREAM);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(12), dp(6), dp(12), dp(6));
-        t.setBackground(rounded(Color.argb(165, 14, 18, 22), Color.argb(120, 210, 215, 220), 8));
-        return t;
-    }
-
-    private void updateTopChips() {
-        if (topInfoChip != null) {
-            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String res = p.getString(PREF_RES, defaultRes());
-            String resLabel = "native".equals(res) ? getString(R.string.res_native) : res + "p";
-            topInfoChip.setText(getString(R.string.top_vulkan_chip, resLabel, p.getInt(PREF_FPS, defaultFps())));
-        }
-        if (batteryChip != null) {
-            try {
-                Intent bi = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-                int level = bi != null ? bi.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) : -1;
-                int scale = bi != null ? bi.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) : 100;
-                int temp = bi != null ? bi.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) : 0;
-                int pct = level >= 0 && scale > 0 ? Math.round(level * 100f / scale) : 0;
-                batteryChip.setText(getString(R.string.top_battery_chip, pct, Math.round(temp / 10f)));
             } catch (Exception ignored) { }
         }
     }
@@ -687,185 +1225,120 @@ public class Launcher extends Activity {
             return;
         }
         applyImmersive();
+        try {
+            fontMedium = Typeface.createFromAsset(getAssets(), "fonts/NotoSans-Medium.ttf");
+            fontSemi = Typeface.createFromAsset(getAssets(), "fonts/NotoSans-SemiBold.ttf");
+        } catch (Exception e) {
+            android.util.Log.w("ROTTR", "ice-launcher-v2 bundled font failed: " + e);
+        }
+        enSprites = "en".equals(Locale.getDefault().getLanguage());
         inputManager = (InputManager) getSystemService(INPUT_SERVICE);
         if (inputManager != null) inputManager.registerInputDeviceListener(gamepadListener, ui);
         for (File d : allImportDirs(this)) d.mkdirs();
         userDir(this).mkdirs();
 
-        // Root: eclipse / pyramids background (Lara right), exact design concept.
+        // Design space is the 2772x1280 phone (concepts are 1280 tall).
+        // Narrower screens scale the whole column down instead of
+        // reflowing it into a different-looking menu.
+        android.util.DisplayMetrics realDm = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(realDm);
+        int screenW = Math.max(realDm.widthPixels, realDm.heightPixels);
+        int screenH = Math.min(realDm.widthPixels, realDm.heightPixels);
+        uiScale = Math.min(screenH / 1280f, screenW / 2200f);
+
+        // Root: full-bleed concept key art (Lara + ice, clean of baked UI).
+        // No top bar, no cloud-save, battery or version chrome.
         FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.rgb(8, 14, 20));
         ImageView bg = new ImageView(this);
         bg.setImageResource(R.drawable.launcher_bg);
         bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
         root.addView(bg, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        View shade = new View(this);
-        GradientDrawable shadeGrad = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{Color.argb(175, 5, 8, 10), Color.argb(85, 5, 8, 10), Color.argb(0, 5, 8, 10)});
-        shade.setBackground(shadeGrad);
-        root.addView(shade, new FrameLayout.LayoutParams(
+
+        // Exact metallic title sprite above one panel slot: the ice-glass
+        // main menu, replaced in place by Graphics / Controls / Options
+        // exactly as the approved inner concepts show.
+        ImageView title = new ImageView(this);
+        title.setImageResource(R.drawable.launcher_title);
+        title.setScaleType(ImageView.ScaleType.FIT_XY);
+        title.setContentDescription(getString(R.string.title_tomb_raider));
+        FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(px(920), px(326));
+        titleLp.leftMargin = px(46);
+        titleLp.topMargin = px(-8);
+        root.addView(title, titleLp);
+        FrameLayout panelSlot = new FrameLayout(this);
+        FrameLayout.LayoutParams slotLp = new FrameLayout.LayoutParams(px(1090), px(936));
+        slotLp.leftMargin = px(56);
+        slotLp.topMargin = px(316);
+        root.addView(panelSlot, slotLp);
+        // No-game-data note lives in the empty sky, not squeezed into the panel.
+        menuHint = new TextView(this);
+        menuHint.setText(R.string.not_ready);
+        menuHint.setTextColor(Color.rgb(180, 225, 248));
+        menuHint.setTypeface(font(false));
+        menuHint.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(34));
+        menuHint.setBackground(new IceDrawable("row_normal", 42, 26));
+        menuHint.setPadding(px(36), px(22), px(36), px(22));
+        menuHint.setVisibility(View.GONE);
+        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(px(760),
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.leftMargin = px(1190);
+        hintLp.topMargin = px(36);
+        root.addView(menuHint, hintLp);
+
+        LinearLayout menuPanelLayout = new LinearLayout(this);
+        menuPanelLayout.setOrientation(LinearLayout.VERTICAL);
+        menuPanelLayout.setBackground(panelDrawable());
+        menuPanelLayout.setPadding(px(46), px(34), px(46), px(24));
+        menuPanel = menuPanelLayout;
+        panelSlot.addView(menuPanelLayout, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Remake main menu (also the Android launcher): glass panel left,
-        // Lara/snow mountain right. No status bar, cloud-save or version text.
-        LinearLayout menuCol = new LinearLayout(this);
-        menuCol.setOrientation(LinearLayout.VERTICAL);
-        menuCol.setPadding(dp(18), dp(14), dp(18), dp(10));
-        menuCol.setBackground(rounded(Color.argb(118, 18, 28, 38), Color.argb(150, 205, 220, 232), 16));
-        TextView titleSmall = new TextView(this);
-        titleSmall.setText(R.string.title_rise_of_the);
-        titleSmall.setGravity(Gravity.CENTER);
-        titleSmall.setTextColor(Color.rgb(220, 232, 242));
-        titleSmall.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        titleSmall.setTypeface(Typeface.DEFAULT_BOLD);
-        titleSmall.setLetterSpacing(0.38f);
-        menuCol.addView(titleSmall);
-        TextView title = new TextView(this);
-        title.setText(R.string.title_tomb_raider);
-        title.setGravity(Gravity.CENTER);
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 27);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setShadowLayer(dp(3), 0, dp(2), Color.argb(220, 0, 0, 0));
-        title.setPadding(0, 0, 0, dp(10));
-        menuCol.addView(title);
-
-        java.util.function.BiFunction<String, Boolean, Button> menuButton = (label, highlighted) -> {
-            Button btn = new Button(this);
-            btn.setText(label);
-            btn.setAllCaps(false);
-            btn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-            btn.setPadding(dp(18), 0, dp(14), 0);
-            btn.setMinHeight(0);
-            btn.setMinimumHeight(0);
-            if (highlighted) {
-                btn.setTextColor(Color.WHITE);
-                btn.setBackground(rounded(Color.argb(150, 24, 42, 60), Color.argb(255, 232, 190, 105), 22));
-            } else {
-                btn.setTextColor(Color.rgb(22, 30, 38));
-                btn.setBackground(rounded(Color.argb(238, 232, 238, 242), Color.argb(120, 255, 255, 255), 22));
-            }
+        java.util.function.Function<Integer, IceRow> menuButton = textRes -> {
+            IceRow btn = featureButton(textRes, null);
+            btn.menuRow = true;
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
-            lp.bottomMargin = dp(6);
-            menuCol.addView(btn, lp);
+                    ViewGroup.LayoutParams.MATCH_PARENT, px(146));
+            lp.bottomMargin = px(13);
+            menuPanelLayout.addView(btn, lp);
+            menuButtons.add(btn);
             return btn;
         };
-        continueBtn = menuButton.apply(getString(R.string.menu_continue), true);
-        continueBtn.setEnabled(false);
-        play = menuButton.apply(getString(R.string.menu_new_game), false);
+        // One Start: a normal boot, always. The game has no proven direct
+        // Continue/Load entry, so there are no dead rows pretending to be
+        // one; with no game data Start opens Options at the import rows.
+        // Order is the approved concept: Start Graphics Controls Options Exit.
+        play = menuButton.apply(R.string.menu_start);
+        setupRow(play, "ic_play", "lbl_start", 0, MODE_NONE);
         play.setOnClickListener(v -> {
             if (GameImporter.installed(gameDir(this))) startGame();
-            else { selectCategory(2); showStatus(R.string.status_no_data); }
+            else { openCategory(CAT_OPTIONS); setFocused(importBtn, true); showStatus(R.string.status_no_data); }
         });
-        loadBtn = menuButton.apply(getString(R.string.menu_load_button), false);
-        loadBtn.setOnClickListener(v -> {
-            if (GameImporter.installed(gameDir(this))) selectCategory(3);
-            else { selectCategory(2); showStatus(R.string.status_no_data); }
-        });
-        menuButton.apply(getString(R.string.menu_graphics), false)
-                .setOnClickListener(v -> selectCategory(0));
-        menuButton.apply(getString(R.string.menu_controls), false)
-                .setOnClickListener(v -> selectCategory(1));
-        menuButton.apply(getString(R.string.menu_exit), false)
-                .setOnClickListener(v -> finish());
-        View divider = new View(this);
-        divider.setBackgroundColor(Color.argb(110, 220, 232, 242));
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
-        divLp.topMargin = dp(2);
-        divLp.bottomMargin = dp(4);
-        menuCol.addView(divider, divLp);
-        Button optionsBtn = new Button(this);
-        optionsBtn.setText(R.string.menu_options);
-        optionsBtn.setAllCaps(false);
-        optionsBtn.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        optionsBtn.setTextColor(Color.rgb(232, 190, 105));
-        optionsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        optionsBtn.setPadding(dp(8), 0, dp(8), 0);
-        optionsBtn.setMinHeight(0);
-        optionsBtn.setMinimumHeight(0);
-        optionsBtn.setBackgroundColor(Color.TRANSPARENT);
-        optionsBtn.setOnClickListener(v -> selectCategory(2));
-        menuCol.addView(optionsBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(30)));
-        FrameLayout.LayoutParams menuLp = new FrameLayout.LayoutParams(dp(302),
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        menuLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
-        menuLp.leftMargin = dp(18);
-        root.addView(menuCol, menuLp);
+        graphicsBtn = menuButton.apply(R.string.menu_graphics);
+        setupRow(graphicsBtn, "ic_gear", "lbl_graphics", 0, MODE_NONE);
+        graphicsBtn.setOnClickListener(v -> selectCategory(CAT_GRAPHICS));
+        controlsBtn = menuButton.apply(R.string.menu_controls);
+        setupRow(controlsBtn, "ic_pad", "lbl_controls", 0, MODE_NONE);
+        controlsBtn.setOnClickListener(v -> selectCategory(CAT_CONTROLS));
+        optionsBtn = menuButton.apply(R.string.menu_options);
+        setupRow(optionsBtn, "ic_sliders", "lbl_options", 0, MODE_NONE);
+        optionsBtn.setOnClickListener(v -> selectCategory(CAT_OPTIONS));
+        exitBtn = menuButton.apply(R.string.menu_exit);
+        setupRow(exitBtn, "ic_gear", "lbl_exit", 0, MODE_NONE);
+        exitBtn.setOnClickListener(v -> finish());
+        footerHints = new IceHints(false);
+        menuPanelLayout.addView(footerHints, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, px(68)));
 
-        // Progress / status panel (import progress, transient messages).
-        progressPanel = new LinearLayout(this);
-        progressPanel.setVisibility(View.GONE);
-        progressPanel.setOrientation(LinearLayout.VERTICAL);
-        progressPanel.setPadding(dp(12), dp(6), dp(12), dp(7));
-        progressPanel.setBackground(rounded(Color.argb(205, 14, 16, 12), Color.argb(180, 232, 178, 84), 12));
-        LinearLayout statusRow = new LinearLayout(this);
-        statusRow.setOrientation(LinearLayout.HORIZONTAL);
-        statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        status = new TextView(this);
-        status.setTextColor(CREAM);
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        status.setMaxLines(2);
-        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        statusRow.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        cancelBtn = new Button(this);
-        cancelBtn.setText(R.string.btn_cancel);
-        cancelBtn.setAllCaps(true);
-        cancelBtn.setTextColor(Color.rgb(255, 210, 200));
-        cancelBtn.setBackground(rounded(Color.argb(200, 120, 32, 28), Color.argb(200, 220, 90, 80), 8));
-        cancelBtn.setVisibility(View.GONE);
-        cancelBtn.setOnClickListener(v -> { if (importer != null) importer.cancel(); });
-        statusRow.addView(cancelBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
-        progressPanel.addView(statusRow);
-        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(1000);
-        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(GOLD));
-        bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.argb(90, 255, 255, 255)));
-        bar.setVisibility(View.GONE);
-        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
-        barLp.topMargin = dp(8);
-        progressPanel.addView(bar, barLp);
-        FrameLayout.LayoutParams ppLp = new FrameLayout.LayoutParams(dp(430), ViewGroup.LayoutParams.WRAP_CONTENT);
-        ppLp.gravity = Gravity.TOP | Gravity.START;
-        ppLp.leftMargin = dp(336);
-        ppLp.topMargin = dp(14);
-        root.addView(progressPanel, ppLp);
-
-        // Feature buttons (same actions/prefs, grouped into the 2 content categories).
+        // Setting/action rows (same prefs and actions as before).
         importBtn = featureButton(R.string.btn_import_folder, v -> pickFolder());
         packBtn = featureButton(R.string.btn_import_pack, v -> pickPack());
-        presetBtn = featureButton(0, v -> {
-            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String cur = p.getString(PREF_PRESET, defaultPreset());
-            String next = "low".equals(cur) ? "balanced" : "balanced".equals(cur) ? "high" : "low";
-            p.edit().putString(PREF_PRESET, next).apply();
-            updateSettingButtons();
-        });
-        resBtn = featureButton(0, v -> {
-            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String cur = p.getString(PREF_RES, defaultRes());
-            String next = "720".equals(cur) ? "900" : "900".equals(cur) ? "1080" : "1080".equals(cur) ? "native" : "native".equals(cur) ? "540" : "720";
-            p.edit().putString(PREF_RES, next).apply();
-            updateSettingButtons();
-        });
-        fpsBtn = featureButton(0, v -> {
-            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            int cur = p.getInt(PREF_FPS, defaultFps());
-            int next = cur == 30 ? 60 : cur == 60 ? 90 : cur == 90 ? 120 : 30;
-            p.edit().putInt(PREF_FPS, next).apply();
-            updateSettingButtons();
-        });
-        hudBtn = featureButton(0, v -> {
-            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            p.edit().putBoolean(PREF_HUD, !p.getBoolean(PREF_HUD, true)).apply();
-            updateSettingButtons();
-        });
-        drvBtn = featureButton(0, v -> cycleDriver());
+        presetBtn = featureButton(0, v -> cyclePreset(1));
+        resBtn = featureButton(0, v -> cycleRes(1));
+        fpsBtn = featureButton(0, v -> cycleFps(1));
+        hudBtn = featureButton(0, v -> togglePref(PREF_HUD, true));
+        drvBtn = featureButton(0, v -> cycleDriver(1));
         importDrvBtn = featureButton(R.string.btn_import_driver, v -> pickDriver());
         removeDrvBtn = featureButton(R.string.btn_remove_driver, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -877,13 +1350,7 @@ public class Launcher extends Activity {
                 showStatus(R.string.drv_removed);
             }
         });
-        touchBtn = featureButton(0, v -> {
-            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String cur = p.getString(PREF_TOUCH, "auto");
-            String next = "auto".equals(cur) ? "on" : "on".equals(cur) ? "off" : "auto";
-            p.edit().putString(PREF_TOUCH, next).apply();
-            updateSettingButtons();
-        });
+        touchBtn = featureButton(0, v -> cycleTouch(1));
         gamepadBtn = featureButton(0, v -> {
             updateGamepadButton();
             List<InputDevice> pads = PadView.realGamepads();
@@ -900,11 +1367,7 @@ public class Launcher extends Activity {
             }
         });
         padCustomizeBtn = featureButton(R.string.btn_customize_pad, v -> openPadEditor());
-        padPopupBtn = featureButton(0, v -> {
-            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            p.edit().putBoolean(PREF_PAD_POPUP, !p.getBoolean(PREF_PAD_POPUP, true)).apply();
-            updateSettingButtons();
-        });
+        padPopupBtn = featureButton(0, v -> togglePref(PREF_PAD_POPUP, true));
         resetPadBtn = featureButton(R.string.btn_reset_pad, v -> {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                     .putString(PREF_TOUCH, "auto")
@@ -915,91 +1378,209 @@ public class Launcher extends Activity {
             updateSettingButtons();
             showStatus(R.string.pad_reset_done);
         });
-        if (BuildConfig.LAZY_JIT) {
-            clearJitBtn = featureButton(0, v -> {
-                File u = userDir(this);
-                deleteRecursive(jitCacheDir(this));
-                deleteRecursive(new File(u, "dxvk_cache"));
-                deleteRecursive(new File(u, "mesa_cache"));
-                deleteRecursive(new File(getCacheDir(), "mesa_cache"));
-                new File(u, "app_process64.dxvk-cache").delete();
-                new File(u, "vk_pipeline.cache").delete();
-                updateJitCacheButton();
-                showStatus(R.string.status_jit_cache_cleared);
-            });
-        }
+        // Always present: the AOT cache exists in every build flavour.
+        clearJitBtn = featureButton(0, v -> {
+            File u = userDir(this);
+            deleteRecursive(aotCacheDir(this));
+            deleteRecursive(jitCacheDir(this));
+            deleteRecursive(new File(u, "dxvk_cache"));
+            deleteRecursive(new File(u, "mesa_cache"));
+            deleteRecursive(new File(getCacheDir(), "mesa_cache"));
+            new File(u, "app_process64.dxvk-cache").delete();
+            new File(u, "vk_pipeline.cache").delete();
+            updateJitCacheButton();
+            showStatus(R.string.status_jit_cache_cleared);
+        });
         copyLogBtn = featureButton(R.string.btn_copy_log, v -> copyRuntimeLog());
         exportLogBtn = featureButton(R.string.btn_export_log, v -> exportRuntimeLog());
 
+        setupRow(presetBtn, "ic_gear", "lbl_preset", R.string.label_preset, MODE_CHEV);
+        setupRow(resBtn, "ic_monitor", "lbl_resolution", R.string.label_resolution, MODE_CHEV);
+        setupRow(fpsBtn, "ic_gauge", "lbl_framerate", R.string.label_framerate, MODE_CHEV);
+        setupRow(drvBtn, "ic_chip", "lbl_vulkan", R.string.label_vulkan, MODE_CHEV);
+        setupRow(hudBtn, "ic_hud", "lbl_hud", R.string.label_hud, MODE_CHEV);
+        setupRow(touchBtn, "ic_touch", "lbl_touch", R.string.label_touch, MODE_CHEV);
+        setupRow(gamepadBtn, "ic_pad2", "lbl_gamepad", R.string.label_gamepad, MODE_RIGHT);
+        setupRow(padCustomizeBtn, "ic_wrench", "lbl_customize", 0, MODE_ARROW);
+        setupRow(padPopupBtn, "ic_popup", "lbl_popup", R.string.label_popup, MODE_TOGGLE);
+        setupRow(resetPadBtn, "ic_reset", "lbl_reset", 0, MODE_ARROW);
+        setupRow(importBtn, "ic_folder", "lbl_folder", 0, MODE_NONE);
+        setupRow(packBtn, "ic_archive", "lbl_pack", 0, MODE_NONE);
+        setupRow(importDrvBtn, "ic_chip", "lbl_importdrv", 0, MODE_NONE);
+        setupRow(removeDrvBtn, "ic_trash", "lbl_removedrv", 0, MODE_NONE);
+        setupRow(clearJitBtn, "ic_trash", "lbl_clearcache", R.string.label_clear_cache, MODE_RIGHT);
+        setupRow(copyLogBtn, "ic_archive", "lbl_copylog", 0, MODE_NONE);
+        setupRow(exportLogBtn, "ic_download", "lbl_exportlog", 0, MODE_NONE);
+
         locationView = new TextView(this);
         locationView.setTextColor(CREAM);
-        locationView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        locationView.setTypeface(Typeface.DEFAULT_BOLD);
-        locationView.setPadding(dp(2), dp(6), dp(2), dp(4));
+        locationView.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(34));
+        locationView.setTypeface(font(true));
+        locationView.setPadding(px(8), px(14), px(8), px(8));
 
         helpView = new TextView(this);
         helpView.setTextColor(CREAM_DIM);
-        helpView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        helpView.setPadding(dp(2), dp(6), dp(2), dp(4));
+        helpView.setTypeface(font(false));
+        helpView.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(32));
+        helpView.setPadding(px(8), px(12), px(8), px(8));
 
-        // Graphics (core-only-v1): preset/resolution/FPS cap only.
+        // Graphics, approved concept: preset / resolution / frame rate /
+        // Vulkan driver / HUD, all Left-Right cyclers. Driver selection
+        // and HUD moved here from Options (same prefs, reachable once);
+        // importing or removing a custom driver stays in Options.
         LinearLayout pageGfx = categoryPage();
-        pageGfx.addView(sectionLabel(R.string.sec_graphics));
-        addFeature(pageGfx, presetBtn);
-        addFeature(pageGfx, resBtn);
-        addFeature(pageGfx, fpsBtn);
+        addFeature(pageGfx, presetBtn, 132, 12);
+        addFeature(pageGfx, resBtn, 132, 12);
+        addFeature(pageGfx, fpsBtn, 132, 12);
+        addFeature(pageGfx, drvBtn, 132, 12);
+        addFeature(pageGfx, hudBtn, 132, 12);
 
         // Controls: existing real gamepad/touch layout customization.
         LinearLayout pageControls = categoryPage();
-        pageControls.addView(sectionLabel(R.string.sec_gamepad));
-        addFeature(pageControls, gamepadBtn);
-        addFeature(pageControls, touchBtn);
-        addFeature(pageControls, padCustomizeBtn);
-        addFeature(pageControls, padPopupBtn);
-        addFeature(pageControls, resetPadBtn);
+        addFeature(pageControls, touchBtn, 96, 10);
+        // Dynamic only: real connected pad name(s) or none, never a fake pad.
+        addFeature(pageControls, gamepadBtn, 96, 10);
+        addFeature(pageControls, padCustomizeBtn, 96, 10);
+        addFeature(pageControls, padPopupBtn, 96, 10);
+        addFeature(pageControls, resetPadBtn, 96, 10);
+        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(px(800), px(192));
+        prevLp.gravity = Gravity.CENTER_HORIZONTAL;
+        prevLp.topMargin = px(2);
+        pageControls.addView(touchPreview(), prevLp);
 
-        // Bottom Options: launcher customization and app management.
+        // Options, approved concept order first (scrollable): folder /
+        // data pack / import driver / clear cache / logs, then the game
+        // location, help and About text below the rows.
         LinearLayout pageOptions = categoryPage();
-        pageOptions.addView(sectionLabel(R.string.sec_game_data));
-        addFeature(pageOptions, importBtn);
-        addFeature(pageOptions, packBtn);
+        addFeature(pageOptions, importBtn, 100, 10);
+        addFeature(pageOptions, packBtn, 100, 10);
+        addFeature(pageOptions, importDrvBtn, 100, 10);
+        addFeature(pageOptions, removeDrvBtn, 100, 10);
+        if (clearJitBtn != null) addFeature(pageOptions, clearJitBtn, 100, 10);
+        addFeature(pageOptions, exportLogBtn, 100, 10);
+        addFeature(pageOptions, copyLogBtn, 100, 10);
+        if (enSprites && ice("lbl_about") != null) {
+            ImageView aboutHdr = new ImageView(this);
+            aboutHdr.setImageBitmap(ice("lbl_about"));
+            aboutHdr.setScaleType(ImageView.ScaleType.FIT_XY);
+            aboutHdr.setContentDescription(getString(R.string.sec_about));
+            LinearLayout.LayoutParams ahLp = new LinearLayout.LayoutParams(
+                    px(ice("lbl_about").getWidth()), px(ice("lbl_about").getHeight()));
+            ahLp.topMargin = px(26); ahLp.leftMargin = px(8); ahLp.bottomMargin = px(6);
+            pageOptions.addView(aboutHdr, ahLp);
+        } else {
+            TextView aboutHdr = new TextView(this);
+            aboutHdr.setText(R.string.sec_about);
+            aboutHdr.setTextColor(ICE);
+            aboutHdr.setTypeface(font(true));
+            aboutHdr.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(46));
+            aboutHdr.setPadding(px(8), px(26), 0, px(6));
+            pageOptions.addView(aboutHdr);
+        }
         pageOptions.addView(locationView);
         pageOptions.addView(helpView);
-        pageOptions.addView(sectionLabel(R.string.sec_launcher));
-        addFeature(pageOptions, hudBtn);
-        addFeature(pageOptions, drvBtn);
-        addFeature(pageOptions, importDrvBtn);
-        addFeature(pageOptions, removeDrvBtn);
-        if (clearJitBtn != null) addFeature(pageOptions, clearJitBtn);
-        pageOptions.addView(sectionLabel(R.string.sec_logs));
-        addFeature(pageOptions, copyLogBtn);
-        addFeature(pageOptions, exportLogBtn);
-        pageOptions.addView(sectionLabel(R.string.sec_about));
         TextView aboutView = new TextView(this);
         aboutView.setText(getString(R.string.about_text, BuildConfig.VERSION_NAME));
         aboutView.setTextColor(CREAM_DIM);
-        aboutView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        aboutView.setPadding(dp(2), dp(2), dp(2), dp(4));
+        aboutView.setTypeface(font(false));
+        aboutView.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(32));
+        aboutView.setPadding(px(8), px(8), px(8), px(18));
         pageOptions.addView(aboutView);
-        addFeature(pageOptions, featureButton(R.string.btn_repo, v -> {
+        repoBtn = featureButton(R.string.btn_repo, v -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW,
                         Uri.parse("https://github.com/Rinto02/rise-of-the-tomb-raider-android-aot")));
             } catch (Exception ignored) { }
-        }));
+        });
+        setupRow(repoBtn, "ic_info", "lbl_repo", R.string.label_repo, MODE_RIGHT);
+        repoBtn.valueText = "github.com/Rinto02";
+        addFeature(pageOptions, repoBtn, 100, 10);
 
-        loadPage = categoryPage();
+        // Left/right on the pad steps these rows; a tap/A is one step
+        // forward, exactly as the old buttons behaved.
+        cyclers.put(presetBtn, this::cyclePreset);
+        cyclers.put(resBtn, this::cycleRes);
+        cyclers.put(fpsBtn, this::cycleFps);
+        cyclers.put(hudBtn, d -> togglePref(PREF_HUD, true));
+        cyclers.put(drvBtn, this::cycleDriver);
+        cyclers.put(touchBtn, this::cycleTouch);
+        cyclers.put(padPopupBtn, d -> togglePref(PREF_PAD_POPUP, true));
 
-        // Content panel beside the menu (hidden until a category is tapped).
+        // Focus order, exactly the rows above. Disabled/hidden rows
+        // (empty cache, no custom driver) are skipped live.
+        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, fpsBtn, drvBtn, hudBtn)));
+        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
+                touchBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
+        List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
+                importBtn, packBtn, importDrvBtn, removeDrvBtn));
+        if (clearJitBtn != null) optionRows.add(clearJitBtn);
+        optionRows.add(exportLogBtn);
+        optionRows.add(copyLogBtn);
+        optionRows.add(repoBtn);
+        pageButtons.add(optionRows);
+
+        // Settings panel: same ice-glass slot as the menu, cyan header +
+        // touch close (the pad uses B). Hidden until a section is opened.
         contentPanel = new LinearLayout(this);
         contentPanel.setOrientation(LinearLayout.VERTICAL);
         contentPanel.setVisibility(View.GONE);
-        contentPanel.setBackground(rounded(Color.argb(208, 10, 14, 18), Color.argb(190, 232, 178, 84), 14));
-        catPages = new View[]{pageGfx, pageControls, pageOptions, loadPage};
+        contentPanel.setBackground(panelDrawable());
+        contentPanel.setPadding(px(46), 0, px(46), px(24));
+        headerHost = new FrameLayout(this);
+        headerImg = new ImageView(this);
+        headerImg.setScaleType(ImageView.ScaleType.FIT_XY);
+        headerHost.addView(headerImg);
+        headerStrip = new ImageView(this);
+        headerStrip.setImageBitmap(ice("opt_strip"));
+        headerStrip.setScaleType(ImageView.ScaleType.FIT_XY);
+        headerStrip.setVisibility(View.GONE);
+        FrameLayout.LayoutParams stripLp = new FrameLayout.LayoutParams(px(958), px(40));
+        stripLp.leftMargin = px(20);
+        stripLp.topMargin = px(102);
+        headerHost.addView(headerStrip, stripLp);
+        panelTitle = new TextView(this);
+        panelTitle.setTextColor(Color.rgb(140, 235, 255));
+        panelTitle.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(52));
+        panelTitle.setTypeface(font(true));
+        panelTitle.setAllCaps(true);
+        panelTitle.setShadowLayer(px(10), 0, 0, Color.argb(170, 50, 190, 255));
+        panelTitle.setVisibility(View.GONE);
+        FrameLayout.LayoutParams ptLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ptLp.leftMargin = px(8);
+        ptLp.topMargin = px(30);
+        headerHost.addView(panelTitle, ptLp);
+        // Touch close only (the pad uses B); small and dim, as the concepts
+        // have no chrome here.
+        Button closeBtn = new Button(this);
+        closeBtn.setText("\u00d7");
+        closeBtn.setTypeface(font(false));
+        closeBtn.setFocusable(false);
+        closeBtn.setTextColor(Color.argb(170, 178, 205, 225));
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(48));
+        closeBtn.setMinWidth(0);
+        closeBtn.setMinimumWidth(0);
+        closeBtn.setMinHeight(0);
+        closeBtn.setMinimumHeight(0);
+        closeBtn.setPadding(0, 0, 0, 0);
+        closeBtn.setStateListAnimator(null);
+        closeBtn.setBackgroundColor(Color.TRANSPARENT);
+        closeBtn.setContentDescription(getString(R.string.btn_close));
+        closeBtn.setOnClickListener(v -> closeCategory());
+        FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(px(76), px(76));
+        closeLp.gravity = Gravity.TOP | Gravity.END;
+        closeLp.topMargin = px(14);
+        headerHost.addView(closeBtn, closeLp);
+        contentPanel.addView(headerHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, px(118)));
+        catPages = new View[]{pageGfx, pageControls, pageOptions};
         FrameLayout pageHost = new FrameLayout(this);
         for (View page : catPages) {
             ScrollView pageScroll = new ScrollView(this);
             pageScroll.setFillViewport(true);
+            pageScroll.setFocusable(false);
+            pageScroll.setVerticalScrollBarEnabled(true);
+            pageScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
             pageScroll.addView(page);
             pageHost.addView(pageScroll, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1008,15 +1589,77 @@ public class Launcher extends Activity {
         for (int i = 0; i < wrappers.length; i++) wrappers[i] = pageHost.getChildAt(i);
         catPages = wrappers;
         contentPanel.addView(pageHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        contentPanel.addView(new IceHints(true), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, px(68)));
+        panelSlot.addView(contentPanel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(dp(430), ViewGroup.LayoutParams.MATCH_PARENT);
-        panelLp.gravity = Gravity.START | Gravity.TOP;
-        panelLp.leftMargin = dp(334);
-        panelLp.topMargin = dp(14);
-        panelLp.bottomMargin = dp(14);
-        root.addView(contentPanel, panelLp);
 
-        updateTopChips();
+        // Progress / status sheet, added LAST so import progress and
+        // results always draw in front of the settings panel (the old
+        // panel sat behind it and hid the bar). showStatus/setBusy also
+        // bring it to front.
+        progressPanel = new LinearLayout(this);
+        progressPanel.setVisibility(View.GONE);
+        progressPanel.setOrientation(LinearLayout.VERTICAL);
+        progressPanel.setPadding(px(46), px(30), px(40), px(32));
+        progressPanel.setBackground(panelDrawable());
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        status = new TextView(this);
+        status.setTextColor(ICE);
+        status.setTypeface(font(false));
+        status.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(36));
+        status.setMaxLines(3);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        statusRow.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cancelBtn = new Button(this);
+        cancelBtn.setText(R.string.btn_cancel);
+        cancelBtn.setAllCaps(true);
+        cancelBtn.setTypeface(font(true));
+        cancelBtn.setFocusable(false);
+        cancelBtn.setStateListAnimator(null);
+        cancelBtn.setVisibility(View.GONE);
+        cancelBtn.setOnClickListener(v -> { if (importer != null) importer.cancel(); });
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, px(84));
+        cancelLp.leftMargin = dp(12);
+        statusRow.addView(cancelBtn, cancelLp);
+        progressPanel.addView(statusRow);
+        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(CYAN));
+        bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.argb(70, 220, 235, 246)));
+        bar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+        barLp.topMargin = dp(10);
+        progressPanel.addView(bar, barLp);
+        FrameLayout.LayoutParams ppLp = new FrameLayout.LayoutParams(
+                Math.min(px(1250), screenW - px(160)), ViewGroup.LayoutParams.WRAP_CONTENT);
+        ppLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        ppLp.bottomMargin = px(36);
+        root.addView(progressPanel, ppLp);
+
+        // Touch and pad share one cursor: touching a row moves it there,
+        // so picking the pad up mid-settings continues from the same row.
+        for (Button row : menuButtons) {
+            row.setOnTouchListener((v, e) -> {
+                if (e.getAction() == MotionEvent.ACTION_DOWN && usable(row)) setFocused(row, false);
+                return false;
+            });
+        }
+        for (List<Button> page : pageButtons) {
+            for (Button row : page) {
+                row.setOnTouchListener((v, e) -> {
+                    if (e.getAction() == MotionEvent.ACTION_DOWN && usable(row)) setFocused(row, true);
+                    return false;
+                });
+            }
+        }
+        focusedButton = play;
+
         updateSettingButtons();
         updateJitCacheButton();
         setContentView(root);
@@ -1033,18 +1676,28 @@ public class Launcher extends Activity {
         if (play != null && importer == null) refresh();
     }
 
+    @Override protected void onPause() {
+        // No held stick repeat or half-pressed A survives into the game.
+        stopStickRepeat();
+        confirmKeyDown = 0;
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
         if (inputManager != null) inputManager.unregisterInputDeviceListener(gamepadListener);
         super.onDestroy();
     }
 
-    /** Transient message in the panel under the title (import progress,
+    /** Transient message in the bottom status sheet (import progress,
      *  log/driver results). Game location is NOT shown there anymore;
      *  it lives in Options (locationView). Auto-hides when idle. */
     private void showStatus(CharSequence msg) {
         if (status == null) return;
         status.setText(msg);
-        if (progressPanel != null) progressPanel.setVisibility(View.VISIBLE);
+        if (progressPanel != null) {
+            progressPanel.setVisibility(View.VISIBLE);
+            progressPanel.bringToFront();
+        }
         ui.removeCallbacks(hideStatus);
         if (importer == null) ui.postDelayed(hideStatus, 4000);
     }
@@ -1054,6 +1707,7 @@ public class Launcher extends Activity {
     };
 
     private void refresh() {
+        migrateLegacySaves();
         File target = bestImportDir(this);
         String targetKind = getString(isSdCard(this, target) ? R.string.status_source_sdcard : R.string.status_source_internal);
         File obb = getObbDir();
@@ -1073,18 +1727,9 @@ public class Launcher extends Activity {
         if (pack != null && importer == null) { unpack(pack, pack::delete); return; }
         play.setEnabled(true);
         play.setAlpha(1f);
-        play.setText(ok ? R.string.menu_new_game : R.string.menu_import_game);
-        List<File> saves = ok ? realSaveFiles() : new ArrayList<>();
-        if (continueBtn != null) {
-            // ROTTR.exe has no proven direct-Continue command-line/load entry
-            // (only -nolauncher/-benchmark style args; save%d.dat + UiMenuStateMainMenu).
-            // Never fake it with normal boot or Enter/A injection.
-            continueBtn.setEnabled(false);
-            continueBtn.setAlpha(0.58f);
-            continueBtn.setText(saves.isEmpty() ? R.string.menu_continue_no_save
-                    : R.string.menu_continue_not_ready);
-        }
-        refreshLoadPage();
+        play.setText(R.string.menu_start);
+        if (menuHint != null) menuHint.setVisibility(ok ? View.GONE : View.VISIBLE);
+        ensureValidFocus();
         if (ok) {
             String src;
             if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);
@@ -1100,12 +1745,15 @@ public class Launcher extends Activity {
     private void setBusy(boolean busy) {
         play.setEnabled(!busy);
         play.setAlpha(busy ? 0.45f : 1f);
-        if (loadBtn != null) loadBtn.setEnabled(!busy);
         importBtn.setEnabled(!busy);
         packBtn.setEnabled(!busy);
-        if (progressPanel != null) progressPanel.setVisibility(busy ? View.VISIBLE : View.GONE);
+        if (progressPanel != null) {
+            progressPanel.setVisibility(busy ? View.VISIBLE : View.GONE);
+            if (busy) progressPanel.bringToFront();
+        }
         cancelBtn.setVisibility(busy ? View.VISIBLE : View.GONE);
         bar.setVisibility(busy ? View.VISIBLE : View.GONE);
+        ensureValidFocus();
     }
 
     private void unpack(File pack, Runnable afterwards) {
@@ -1143,6 +1791,9 @@ public class Launcher extends Activity {
     }
 
     private void startGame() {
+        migrateLegacySaves();
+        stopStickRepeat();
+        confirmKeyDown = 0;
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         Intent i = new Intent(this, RottrActivity.class);
         i.putExtra("game_dir", gameDir(this).getAbsolutePath());
@@ -1186,7 +1837,7 @@ public class Launcher extends Activity {
      *  pinch or +/- to resize the selected one, opacity slider, reset, save. */
     private void openPadEditor() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.argb(255, 8, 18, 12));
+        root.setBackgroundColor(Color.argb(255, 6, 13, 22));
         PadView editor = new PadView(this, "on", 1f);
         editor.setEditMode(true);
         root.addView(editor, new FrameLayout.LayoutParams(
@@ -1195,12 +1846,12 @@ public class Launcher extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(8), dp(2), dp(8), dp(2));
-        bar.setBackgroundColor(Color.argb(220, 10, 24, 16));
+        bar.setBackground(panelDrawable());
         TextView title = new TextView(this);
         title.setText(R.string.pad_editor_title);
         title.setTextColor(CREAM);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTypeface(font(true));
         bar.addView(title);
         android.widget.SeekBar opacity = new android.widget.SeekBar(this);
         opacity.setMax(80); // 20..100%
@@ -1231,6 +1882,12 @@ public class Launcher extends Activity {
         Button done = new Button(this); done.setText(R.string.btn_pad_editor_done);
         done.setMinWidth(0); done.setMinimumWidth(0); done.setPadding(dp(8), 0, dp(8), 0); done.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         bar.addView(done);
+        for (Button e : new Button[]{smaller, bigger, reset, cancel, done}) {
+            e.setTypeface(font(true));
+            e.setTextColor(ICE);
+            e.setBackground(new IceDrawable("row_normal", 42, 26));
+            e.setStateListAnimator(null);
+        }
         // Compact bar centred at the top, clear of the LB/LT and
         // RB/RT shoulders in the corners (full-width bar covered them).
         FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
@@ -1241,10 +1898,12 @@ public class Launcher extends Activity {
         ViewGroup content = findViewById(android.R.id.content);
         content.addView(root, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        cancel.setOnClickListener(v -> content.removeView(root));
+        padEditorRoot = root;
+        stopStickRepeat();
+        cancel.setOnClickListener(v -> closePadEditor());
         done.setOnClickListener(v -> {
             editor.saveCustom();
-            content.removeView(root);
+            closePadEditor();
             showStatus(R.string.pad_editor_saved);
         });
     }

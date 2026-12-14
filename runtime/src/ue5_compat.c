@@ -2043,13 +2043,17 @@ static void u_unlink_(CPU *c)
 {
     if (!A(0)) RET((uint32_t)-1);
     char p[1024]; w64_host_path(AS(0), p, sizeof p);
-    RET((uint32_t)unlink(p));
+    int r = unlink(p);
+    if (!r) w64_save_cache_invalidate_for(p, NULL);
+    RET((uint32_t)r);
 }
 static void u_rename_(CPU *c)
 {
     char p1[1024], p2[1024];
     w64_host_path(AS(0), p1, sizeof p1); w64_host_path(AS(1), p2, sizeof p2);
-    RET((uint32_t)rename(p1, p2));
+    int r = rename(p1, p2);
+    if (!r) w64_save_cache_invalidate_for(p1, p2);
+    RET((uint32_t)r);
 }
 static void fill_stat64(uint8_t *b, const struct stat *st)
 {
@@ -2534,7 +2538,9 @@ static void k32_MoveFileExA_(CPU *c)
 {
     char p1[1024], p2[1024];
     w64_host_path(AS(0), p1, sizeof p1); w64_host_path(AS(1), p2, sizeof p2);
-    RET(rename(p1, p2) == 0 ? 1 : 0);
+    int ok = rename(p1, p2) == 0;
+    if (ok) w64_save_cache_invalidate_for(p1, p2);
+    RET(ok ? 1 : 0);
 }
 static void k32_GetTempFileNameA_(CPU *c)
 {

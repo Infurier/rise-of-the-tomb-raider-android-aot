@@ -35,7 +35,7 @@ static void CreateDirectoryA_(CPU *c)
     if (!p) { w64_set_last_error(87); RET(0); }
     char host[1024];
     w64_host_path(p, host, sizeof host);
-    if (mkdir(host, 0777) == 0) RET(1);
+    if (mkdir(host, 0777) == 0) { w64_save_cache_invalidate_for(host, NULL); RET(1); }
     if (errno == EEXIST) { w64_set_last_error(183); RET(0); }
     w64_set_last_error(3);
     RET(0);
@@ -68,7 +68,7 @@ static void MoveFileA_(CPU *c)
     char hs[1024], hd[1024];
     w64_host_path(src, hs, sizeof hs);
     w64_host_path(dst, hd, sizeof hd);
-    if (rename(hs, hd) == 0) RET(1);
+    if (rename(hs, hd) == 0) { w64_save_cache_invalidate_for(hs, hd); RET(1); }
     w64_set_last_error(errno == ENOENT ? 2 : 5);
     RET(0);
 }

@@ -25,6 +25,7 @@ int32_t hp_native_present(int kind, void *self, uint64_t fn, uint32_t sync, uint
 int32_t hp_d3d11_create_device(void *adapter, uint32_t driver, uint32_t flags, const void *levels, uint32_t nlevels,
                                uint32_t sdk, void **device, void *level, void **context);
 int32_t hp_dxgi_create_factory(uint32_t flags, const void *riid, void **out);
+void hp_swapchain_desc_log(void *sc, const char *when);                /* gfx/hp_d3d11.cpp */
 
 enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16 };
 
@@ -173,20 +174,40 @@ void w64_native_call(CPU *c, uint64_t fn)
         c->rax = (uint64_t)(uint32_t)hr;
         break;
     }
-    case NK_CREATE_SC:          /* (this, device, DXGI_SWAP_CHAIN_DESC*, out) */
-        w64_log("[dxgi] CreateSwapChain %ux%u fmt %u, %u buffers, effect %u, flags %#x, windowed %u, hwnd %#llx",
+    /* fix-v1: these were w64_log, i.e. suppressed after first Present (no
+     * error keyword) -- exactly when a ResizeBuffers or a recreated chain
+     * decides the real render size, so no device log ever proved what
+     * resolution the game actually renders at. Always emitted now (a handful
+     * per session), requested desc AND the chain's own GetDesc after the
+     * call. Log only: no clamp, no desc edit. */
+    case NK_CREATE_SC: {        /* (this, device, DXGI_SWAP_CHAIN_DESC*, out) */
+        void **out = (void **)AP(3);
+        w64_log_error("[dxgi] CreateSwapChain req %ux%u fmt %u, %u buffers, effect %u, flags %#x, windowed %u, hwnd %#llx",
                 rd32(A(2)), rd32(A(2) + 4), rd32(A(2) + 16), rd32(A(2) + 40), rd32(A(2) + 64), rd32(A(2) + 68), rd32(A(2) + 56),
                 (unsigned long long)rd64(A(2) + 48));
-        goto generic;
-    case NK_CREATE_SC_HWND:     /* (this, device, hwnd, DXGI_SWAP_CHAIN_DESC1*, fullscreen desc*, output, out) */
-        w64_log("[dxgi] CreateSwapChainForHwnd %#llx: %ux%u fmt %u, %u buffers, scaling %u, effect %u, flags %#x, fullscreen desc %s windowed %u",
+        c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
+        w64_log_error("[dxgi] CreateSwapChain -> %#x", (uint32_t)c->rax);
+        if ((int32_t)c->rax >= 0 && out && *out) hp_swapchain_desc_log(*out, "CreateSwapChain");
+        break;
+    }
+    case NK_CREATE_SC_HWND: {   /* (this, device, hwnd, DXGI_SWAP_CHAIN_DESC1*, fullscreen desc*, output, out) */
+        void **out = (void **)AP(6);
+        w64_log_error("[dxgi] CreateSwapChainForHwnd %#llx: req %ux%u fmt %u, %u buffers, scaling %u, effect %u, flags %#x, fullscreen desc %s windowed %u",
                 (unsigned long long)A(2), rd32(A(3)), rd32(A(3) + 4), rd32(A(3) + 8), rd32(A(3) + 24), rd32(A(3) + 28),
                 rd32(A(3) + 32), rd32(A(3) + 40), A(4) ? "yes" : "no", A(4) ? rd32(A(4) + 16) : 1);
-        goto generic;
-    case NK_RESIZE_BUFFERS:     /* (this, count, w, h, fmt, flags) */
-        w64_log("[dxgi] ResizeBuffers(%u, %ux%u, fmt %u, flags %#x)", AU(1), AU(2), AU(3), AU(4), AU(5));
-        goto generic;
-    generic:
+        c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
+        w64_log_error("[dxgi] CreateSwapChainForHwnd -> %#x", (uint32_t)c->rax);
+        if ((int32_t)c->rax >= 0 && out && *out) hp_swapchain_desc_log(*out, "CreateSwapChainForHwnd");
+        break;
+    }
+    case NK_RESIZE_BUFFERS: {   /* (this, count, w, h, fmt, flags) */
+        void *self = AP(0);
+        w64_log_error("[dxgi] ResizeBuffers req (%u, %ux%u, fmt %u, flags %#x)", AU(1), AU(2), AU(3), AU(4), AU(5));
+        c->rax = ((ncall_t)(uintptr_t)fn)(A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7), A(8), A(9), A(10), A(11), A(12), A(13));
+        w64_log_error("[dxgi] ResizeBuffers -> %#x", (uint32_t)c->rax);
+        hp_swapchain_desc_log(self, "ResizeBuffers");
+        break;
+    }
     default:
         if (kind >= 30) {
             uint64_t a[14];
@@ -260,9 +281,10 @@ static void D3D11CreateDeviceAndSwapChain_(CPU *c)
          * MakeWindowAssociation 8, GetWindowAssociation 9, CreateSwapChain 10. */
         typedef int32_t (*create_sc_t)(void *, void *, const void *, void **);
         create_sc_t create_sc = (create_sc_t)((void **)*(void **)factory)[10];
-        w64_log("[d3d11] D3D11CreateDeviceAndSwapChain: CreateSwapChain %ux%u fmt %u hwnd %#llx",
+        w64_log_error("[d3d11] D3D11CreateDeviceAndSwapChain: CreateSwapChain req %ux%u fmt %u hwnd %#llx",
                 rd32(A(7)), rd32(A(7) + 4), rd32(A(7) + 16), (unsigned long long)rd64(A(7) + 48));
         hr = create_sc(factory, dev, AP(7), &sc);
+        if (hr >= 0 && sc) hp_swapchain_desc_log(sc, "D3D11CreateDeviceAndSwapChain");
     }
     com_release(factory);
     if (hr < 0 || !sc) {
@@ -300,7 +322,16 @@ void hp_dxvk_log(int level, const char *line)
 #ifdef __ANDROID__
     static int min = -1;
     if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 4; }   /* 2 = info, 3 = warn, 4 = error */
-    if (level >= min) w64_log_error("[dxvk] %s", line);
+    /* fix-v1: the pipeline-cache / async-compiler / frame-latency lines are
+     * Logger::warn in the DXVK patches, so at the default error floor they
+     * only ever reached stderr.log and no runtime log proved whether the
+     * cache loaded or async compile ran. Whitelist exactly those sparse
+     * one-shot prefixes; everything else keeps the floor. */
+    if (level >= min ||
+        !strncmp(line, "hp: loaded VkPipelineCache", 26) ||
+        !strncmp(line, "hp: DXVK async pipeline compiler", 32) ||
+        !strncmp(line, "hp: SetMaximumFrameLatency", 26))
+        w64_log_error("[dxvk] %s", line);
 #else
     (void)level; (void)line;
 #endif

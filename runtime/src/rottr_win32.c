@@ -1294,6 +1294,7 @@ static void SHCreateDirectoryExW_(CPU *c) /* (hwnd, path, secAttr) -> Win32 erro
     for (char *q = t + 1; *q; q++)
         if (*q == '/') { *q = 0; mkdir(t, 0777); *q = '/'; }
     int rc = mkdir(p, 0777), en = errno;
+    if (!rc) w64_save_cache_invalidate_for(p, NULL);
     uint32_t r = rc ? (en == EEXIST ? ERROR_ALREADY_EXISTS : ERROR_PATH_NOT_FOUND) : 0;
     if (dolog || rc) {
         if (dolog) nlog++;

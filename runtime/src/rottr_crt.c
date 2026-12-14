@@ -812,7 +812,9 @@ static void wremove_(CPU *c)
     if (!A(0)) RET((uint32_t)-1);
     char *u = w16_to_utf8(AW(0), -1), p[1024];
     w64_host_path(u, p, sizeof p); free(u);
-    RET((uint32_t)remove(p));
+    int r = remove(p);
+    if (!r) w64_save_cache_invalidate_for(p, NULL);
+    RET((uint32_t)r);
 }
 static void wstat64_(CPU *c)
 {

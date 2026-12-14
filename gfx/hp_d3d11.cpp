@@ -611,6 +611,24 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
         hp_wsi_host_open(w, h);
     }
 #endif
+    {   // fix-v1, once: did a persistent pipeline cache exist before DXVK
+        // opened it, and is async compile env-disabled? The DXVK warn lines
+        // themselves are whitelisted in hp_dxvk_log; this also covers the
+        // absent-cache case, which logs nothing there.
+        static int once;
+        if (!once) {
+            once = 1;
+            const char* dir = getenv("DXVK_STATE_CACHE_PATH");
+            char p[1200]; struct stat st;
+            std::snprintf(p, sizeof p, "%s/vk_pipeline.cache", dir && *dir ? dir : ".");
+            long long bytes = stat(p, &st) == 0 ? (long long)st.st_size : -1;
+            const char* as = getenv("DXVK_ASYNC");
+            w64_log_error("[dxvk] fix-v1 vk_pipeline.cache=%lldB DXVK_ASYNC=%s DXVK_LOG_LEVEL=%s state-cache-path=%s",
+                          bytes, as && *as ? as : "(unset: on for Android)",
+                          getenv("DXVK_LOG_LEVEL") ? getenv("DXVK_LOG_LEVEL") : "(unset)",
+                          dir && *dir ? dir : "(unset)");
+        }
+    }
     flags &= ~uint32_t(D3D11_CREATE_DEVICE_DEBUG);
     HRESULT hr = D3D11CreateDevice(static_cast<IDXGIAdapter*>(adapter), D3D_DRIVER_TYPE(driver), nullptr, flags,
                                    static_cast<const D3D_FEATURE_LEVEL*>(levels), nlevels, sdk,
@@ -624,6 +642,21 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
         w64_log_error("[d3d11] D3D11CreateDevice failed hr=%#x adapter=%p driver=%u flags=%#x levels=%u",
                       unsigned(hr), adapter, driver, flags, nlevels);
     return hr;
+}
+
+// fix-v1: the swap chain's OWN desc after create/resize (typed, real DXGI
+// headers), always emitted. Requested desc alone never proved what DXVK
+// settled on; this is the render size/format/MSAA evidence line. Log only.
+extern "C" void hp_swapchain_desc_log(void* sc, const char* when) {
+    if (!sc) { w64_log_error("[dxgi] %s actual: no swap chain", when); return; }
+    DXGI_SWAP_CHAIN_DESC d{};
+    HRESULT hr = static_cast<IDXGISwapChain*>(sc)->GetDesc(&d);
+    if (FAILED(hr)) { w64_log_error("[dxgi] %s actual: GetDesc -> %#x", when, unsigned(hr)); return; }
+    w64_log_error("[dxgi] %s actual %ux%u fmt %u refresh %u/%u msaa %u/%u usage %#x %u buffers effect %u flags %#x windowed %d",
+                  when, d.BufferDesc.Width, d.BufferDesc.Height, unsigned(d.BufferDesc.Format),
+                  d.BufferDesc.RefreshRate.Numerator, d.BufferDesc.RefreshRate.Denominator,
+                  d.SampleDesc.Count, d.SampleDesc.Quality, unsigned(d.BufferUsage), d.BufferCount,
+                  unsigned(d.SwapEffect), d.Flags, int(d.Windowed));
 }
 
 static std::mutex g_dxgi_factory_mu;

@@ -1024,6 +1024,16 @@ static int key_down_now(int vk) {
     return 1;
 }
 void w64_user32_mouse_pos(int x, int y) { g_mx = x; g_my = y; }
+/* fix-v1: backgrounding must not leave a key/mouse button held forever (the
+ * key-up goes to whatever app is in front, and the 900 ms hold above would
+ * even re-arm it). State only, no synthetic WM_KEYUPs: the game also gets
+ * WM_ACTIVATEAPP(0). */
+void w64_user32_clear_input(void)
+{
+    memset(g_keys, 0, sizeof g_keys);
+    memset(g_key_pressed, 0, sizeof g_key_pressed);
+    memset(g_key_hold_until, 0, sizeof g_key_hold_until);
+}
 int w64_user32_key_down(int vk) { return vk >= 0 && vk < 256 && key_down_now(vk); }
 static void GetKeyState_(CPU *c) { int vk = AI(0) & 0xFF; int down = key_down_now(vk);
     if (down && (vk == 0x0D || vk == 0x1B)) { static unsigned n; if (n++ < 20) w64_log("[input] GetKeyState vk=%#x -> down", vk); }

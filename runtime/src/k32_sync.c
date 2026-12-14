@@ -1341,6 +1341,48 @@ static int w_try_take_p(wobj_t *o, uint64_t me, uint32_t pulse0)
     return w_try_take(o, me);
 }
 
+/* fix-v1 diagnostic only, semantics untouched (still WAIT_FAILED +
+ * ERROR_INVALID_HANDLE, no backoff): how often does the game wait on a NULL
+ * handle -- e.g. the hang-v2 rejected semaphore it stores unchecked -- and
+ * from where? If a worker spins on it, the 10 s [load] line shows the rate
+ * and the caller instead of us guessing. Bounded 16-caller table, lock-free;
+ * caller is this thread's last sync-API return address (exact for the
+ * WaitFor* entry points, which set it before waiting). */
+static _Atomic unsigned long long g_nullwaits, g_invalidwaits, g_nullwait_overflow;
+static struct { _Atomic uint64_t caller; _Atomic unsigned long long n; } g_nullwait_by[16];
+static void note_invalid_wait(uint64_t h)
+{
+    if (h) { atomic_fetch_add_explicit(&g_invalidwaits, 1, memory_order_relaxed); return; }
+    atomic_fetch_add_explicit(&g_nullwaits, 1, memory_order_relaxed);
+    uint64_t key = t_sync_caller ? t_sync_caller : ~0ull;
+    for (int i = 0; i < 16; i++) {
+        uint64_t cur = atomic_load_explicit(&g_nullwait_by[i].caller, memory_order_relaxed);
+        if (!cur)
+            atomic_compare_exchange_strong_explicit(&g_nullwait_by[i].caller, &cur, key,
+                                                    memory_order_relaxed, memory_order_relaxed);
+        /* cur is now the slot owner whether we claimed it or lost the race
+         * (rechecking it is what stops one caller taking two slots) */
+        if (cur == key || !cur) { atomic_fetch_add_explicit(&g_nullwait_by[i].n, 1, memory_order_relaxed); return; }
+    }
+    atomic_fetch_add_explicit(&g_nullwait_overflow, 1, memory_order_relaxed);
+}
+unsigned long long w64_wait_null_stats(unsigned long long *invalid, char *callers, size_t cap)
+{
+    *invalid = atomic_load_explicit(&g_invalidwaits, memory_order_relaxed);
+    size_t o = 0;
+    if (cap) callers[0] = 0;
+    for (int i = 0; i < 16 && o + 32 < cap; i++) {
+        uint64_t k = atomic_load_explicit(&g_nullwait_by[i].caller, memory_order_relaxed);
+        if (!k) continue;
+        o += (size_t)snprintf(callers + o, cap - o, "%s%#llx:%llu", o ? " " : "",
+                              (unsigned long long)(k == ~0ull ? 0 : k),
+                              atomic_load_explicit(&g_nullwait_by[i].n, memory_order_relaxed));
+    }
+    unsigned long long ov = atomic_load_explicit(&g_nullwait_overflow, memory_order_relaxed);
+    if (ov && o + 32 < cap) snprintf(callers + o, cap - o, "%s+other:%llu", o ? " " : "", ov);
+    return atomic_load_explicit(&g_nullwaits, memory_order_relaxed);
+}
+
 static uint32_t w64_wait_objs_inner(int n, const uint64_t *hs, int all, uint32_t ms)
 {
     wobj_t *o[64];
@@ -1349,6 +1391,7 @@ static uint32_t w64_wait_objs_inner(int n, const uint64_t *hs, int all, uint32_t
         o[i] = wobj(hs[i]);
         if (!o[i]) {
             if (hs[i] == (uint64_t)-1 || hs[i] == (uint64_t)-2) { if (ms == INFINITE_) for (;;) sleep(1000); usleep(ms * 1000); return WAIT_TIMEOUT; }
+            note_invalid_wait(hs[i]);
             w64_set_last_error(ERROR_INVALID_HANDLE);
             return WAIT_FAILED;
         }
@@ -1450,7 +1493,7 @@ static uint32_t w64_wait_objs_inner(int n, const uint64_t *hs, int all, uint32_t
  * count/max, waiters, creator and last signaler, so a lost wake (count>0,
  * still waiting) is told apart from a job never submitted/run (count=0). */
 typedef struct { _Atomic int active; uint64_t tid, caller, start_ns; uint32_t ms; int n, all;
-                 uint64_t hs[8]; wobj_t *objs[8]; } wait_diag_t;
+                 uint64_t hs[8]; } wait_diag_t;
 static wait_diag_t g_wait_diag[256];
 static _Atomic int g_wait_diag_next;
 static __thread int t_wait_slot = -1;
@@ -1459,9 +1502,15 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
     if (t_wait_slot < 0) t_wait_slot = atomic_fetch_add_explicit(&g_wait_diag_next, 1, memory_order_relaxed);
     wait_diag_t *d = t_wait_slot < 256 ? &g_wait_diag[t_wait_slot] : NULL;
     if (d && ms != 0) {
+        /* fix-v1: record cheaply. This used to resolve up to 8 handles
+         * (handle type + get each) on every blocking wait, and the inner
+         * wait resolves them all again immediately after. Handles only;
+         * w64_sync_dump resolves them at dump time (a handle closed during
+         * its own wait shows unresolved, which is itself the evidence). */
         d->tid = w64_thread_id(); d->caller = t_sync_caller; d->start_ns = w64_now_ns();
         d->ms = ms; d->n = n; d->all = all;
-        for (int i = 0; i < 8; i++) { d->hs[i] = i < n ? hs[i] : 0; d->objs[i] = i < n ? wobj(hs[i]) : NULL; }
+        int k = n < 8 ? n : 8;
+        for (int i = 0; i < k; i++) d->hs[i] = hs[i];
         atomic_store_explicit(&d->active, 1, memory_order_release);
     }
     uint32_t r = w64_wait_objs_inner(n, hs, all, ms);
@@ -1503,7 +1552,7 @@ void w64_sync_dump(void)
             (unsigned long long)d->tid, (unsigned long long)d->caller, d->n, d->all,
             d->ms == INFINITE_ ? "INFINITE/" : "", d->ms,
             (unsigned long long)((now - d->start_ns) / 1000000000ull));
-        for (int j = 0; j < d->n && j < 8; j++) wobj_diag_line("  obj", d->hs[j], d->objs[j], now);
+        for (int j = 0; j < d->n && j < 8; j++) wobj_diag_line("  obj", d->hs[j], wobj(d->hs[j]), now);
     }
     int shown = 0;
     pthread_mutex_lock(&g_wobjs_mu);

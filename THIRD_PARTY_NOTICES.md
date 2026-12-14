@@ -50,3 +50,8 @@ Building the Android APK fetches and links the following open-source third-party
 ## Screenshots & Test Device
 
 The screenshots in `docs/screenshots/` are the project author's own device captures (2026-12-12) showing the port running on a **Redmi Turbo 4 Pro · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12/256 GB · Android 17**, included as proof of the port working. They depict the game for identification/documentation purposes only; no game assets are distributed in this repository.
+
+## Noto Sans
+- **Project**: Google Noto Fonts — <https://github.com/notofonts>
+- **License**: SIL Open Font License 1.1 (`android/app/src/main/assets/fonts/NotoSans-OFL.txt`)
+- **Usage**: Bundled Medium/SemiBold for dynamic launcher text (device names, paths, status).

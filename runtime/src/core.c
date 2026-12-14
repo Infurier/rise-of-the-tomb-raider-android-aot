@@ -39,6 +39,26 @@ static int g_log_force; /* set by fatal/crash paths so backtraces survive */
 __attribute__((weak)) unsigned long hp_present_count(void);
 static int64_t g_boot_log_start_ns;
 
+/* fix-v1: dispatch() asked hp_present_count() (weak-symbol check + call +
+ * atomic load) on EVERY import, forever. Latch it: once a Present happened
+ * the answer can never change. Pre-Present behaviour is unchanged. */
+static int g_present_started;
+int w64_present_started(void)
+{
+    if (__atomic_load_n(&g_present_started, __ATOMIC_RELAXED)) return 1;
+    if (hp_present_count && hp_present_count() > 0) {
+        __atomic_store_n(&g_present_started, 1, __ATOMIC_RELAXED);
+        return 1;
+    }
+    return 0;
+}
+/* Android lifecycle flag (set by android_main.c): the watchdog must not
+ * dump "freezes" and the GPU sampler must not spin at 1 kHz while the app
+ * is backgrounded and Present is legitimately parked in the WSI gate. */
+static int g_backgrounded;
+int w64_backgrounded(void) { return __atomic_load_n(&g_backgrounded, __ATOMIC_RELAXED); }
+void w64_set_backgrounded(int on) { __atomic_store_n(&g_backgrounded, on ? 1 : 0, __ATOMIC_RELAXED); }
+
 static int log_verbose(void)
 {
     if (g_log_verbose < 0) {
@@ -49,7 +69,7 @@ static int log_verbose(void)
         g_boot_log_start_ns = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
     }
     if (g_log_verbose == 2) {
-        if (hp_present_count && hp_present_count() > 0) { g_log_verbose = 0; return 0; }
+        if (w64_present_started()) { g_log_verbose = 0; return 0; }
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         int64_t now = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
@@ -59,14 +79,27 @@ static int log_verbose(void)
     return g_log_verbose;
 }
 
+/* fix-v1: same 13 keywords, same substring semantics, but ONE pass over the
+ * format literal instead of 13 strstr() scans on every suppressed w64_log
+ * call after first Present (several call sites run per frame). strncmp only
+ * runs where a keyword's first letter actually appears. */
 static int log_is_error(const char *fmt)
 {
-    static const char *const marks[] = {
-        "FATAL", "CRASH", "error", "Error", "ERROR", "fail", "Fail",
-        "cannot", "unable", "abort", "exception", "invalid", "denied",
-    };
-    for (size_t i = 0; i < sizeof marks / sizeof *marks; i++)
-        if (strstr(fmt, marks[i])) return 1;
+    for (const char *p = fmt; *p; p++) {
+        switch (*p) {
+        case 'F': if (!strncmp(p, "FATAL", 5) || !strncmp(p, "Fail", 4)) return 1; break;
+        case 'C': if (!strncmp(p, "CRASH", 5)) return 1; break;
+        case 'E': if (!strncmp(p, "Error", 5) || !strncmp(p, "ERROR", 5)) return 1; break;
+        case 'a': if (!strncmp(p, "abort", 5)) return 1; break;
+        case 'c': if (!strncmp(p, "cannot", 6)) return 1; break;
+        case 'd': if (!strncmp(p, "denied", 6)) return 1; break;
+        case 'e': if (!strncmp(p, "error", 5) || !strncmp(p, "exception", 9)) return 1; break;
+        case 'f': if (!strncmp(p, "fail", 4)) return 1; break;
+        case 'i': if (!strncmp(p, "invalid", 7)) return 1; break;
+        case 'u': if (!strncmp(p, "unable", 6)) return 1; break;
+        default: break;
+        }
+    }
     return 0;
 }
 
@@ -508,7 +541,7 @@ void dispatch(CPU *c, uint64_t target)
          * QueryPerformanceCounter x90k, drowning the actual blocker),
          * so the last [boot-imp] lines + watchdog slot name the exact wait.
          * Stops permanently at first Present (no gameplay cost/heat). */
-        if (!hp_present_count || hp_present_count() == 0) {
+        if (!w64_present_started()) {
             static unsigned *boot_calls;
             if (!boot_calls) {
                 unsigned *p = calloc(W64_SENT_SLOTS, sizeof *p);
@@ -888,15 +921,40 @@ static void *watchdog(void *arg)
     unsigned long last = 0;
     uint64_t since = w64_now_ns(), last_dump = 0;
     int stalled = 0; uint64_t t0 = w64_now_ns(), last_load = 0;
+    unsigned long long last_nullwaits = 0;
     for (;;) {
         sleep(1);
         unsigned long now_p = hp_present_count ? hp_present_count() : 0;
         uint64_t now = w64_now_ns();
+        if (w64_backgrounded()) {
+            /* Present is parked in the WSI gate by design: no [load] lines,
+             * no freeze dumps, and rebase the timers so resume does not
+             * instantly dump a "stall" that was just the user leaving. */
+            last = now_p; since = now; last_dump = 0; stalled = 0; last_load = now;
+            continue;
+        }
         if (now - last_load >= 10ull * 1000000000ull) { /* sparse loading timeline */
             last_load = now;
             unsigned long long rd, mb, dat, ab; w64_io_stats(&rd, &mb, &dat, &ab);
-            w64_log_error("[load] load-v1 t=+%llus presents=%lu reads=%llu read=%lluMB save-lookups=%llu absent=%llu",
-                (unsigned long long)((now - t0) / 1000000000ull), now_p, rd, mb, dat, ab);
+            unsigned long long ex, miss, ciok, cird, svrd, rdms;
+            w64_path_stats(&ex, &miss, &ciok, &cird, &svrd, &rdms);
+            char callers[512]; unsigned long long invalid = 0;
+            unsigned long long nullwaits = w64_wait_null_stats(&invalid, callers, sizeof callers);
+            /* fix-v1 counters, all cumulative atomics: path-exact = ci_resolve
+             * lstat hit, path-miss = exact path missing (case walk entered),
+             * ci-ok = walk result verified to exist and fit, ci-readdirs/save-readdirs = opendir scans,
+             * read-ms = time inside ReadFile read/pread summed over threads
+             * (CRT fread is not counted, same as reads=), nullwaits = waits on
+             * a NULL handle, invalidwaits = waits on other unresolved handles. */
+            w64_log_error("[load] load-v1 t=+%llus presents=%lu reads=%llu read=%lluMB save-lookups=%llu absent=%llu "
+                          "path-exact=%llu path-miss=%llu ci-ok=%llu ci-readdirs=%llu save-readdirs=%llu read-ms=%llu "
+                          "nullwaits=%llu invalidwaits=%llu",
+                (unsigned long long)((now - t0) / 1000000000ull), now_p, rd, mb, dat, ab,
+                ex, miss, ciok, cird, svrd, rdms, nullwaits, invalid);
+            if (nullwaits != last_nullwaits) {
+                last_nullwaits = nullwaits;
+                w64_log_error("[wait] fix-v1 NULL-handle waits=%llu by caller: %s", nullwaits, callers);
+            }
         }
         if (now_p != last) {
             if (stalled) w64_log_error("[freeze] recovered: presents %lu -> %lu", last, now_p);

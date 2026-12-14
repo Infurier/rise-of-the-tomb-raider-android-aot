@@ -149,23 +149,41 @@ jobs:
             -e CCACHE_DIR=/w/.ci-cache/ccache -e GRADLE_USER_HOME=/w/.ci-cache/gradle \
             -e CARGO_HOME=/w/work/cargo \
             rottrrecomp-build:1 sh tools/build.sh --aot-only
-      - name: Verify artifact (AOT marker, package, no game files)
+      - name: Verify artifact (AOT marker, ice launcher, no game files)
         run: |
           ls -lh out/
-          unzip -l out/*.apk | grep -E "libmain.so|libdxvk" | head
-          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m2 "aot.*precompile\|AOT-only"
-          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "logical-function+leaf+jump-table+EH+data-ptr harvest closure"
-          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "auto-Enter OFF (no profile/game pulses"
-          ! strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q "profile dialog YES"
-          unzip -p out/*.apk 'classes*.dex' | strings | grep -m1 "remake-menu-v1"
-          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "core-only-v1"
-          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "FROZEN in game"
-          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -m1 "host std fd kept"
-          ! strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q "ZeroFG x"
-          ! strings android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q "ROTTR_ZEROFG"
-          unzip -p out/*.apk 'classes*.dex' | strings | grep -m1 "core=core-only-v1"
-          unzip -l out/*.apk | grep -E "ic_launcher" | head
-          ! unzip -l out/*.apk | grep -Ei '\.(exe|tiger)$'
+          APK="$(ls out/*.apk | head -n1)"
+          test -n "$APK" && test -s "$APK"
+          unzip -l "$APK" > /tmp/apk-list.txt
+          grep -E "libmain.so|libdxvk" /tmp/apk-list.txt | head
+          strings android/app/src/main/jniLibs/arm64-v8a/libmain.so > /tmp/libmain.strings
+          unzip -p "$APK" 'classes*.dex' | strings > /tmp/dex.strings
+          grep -m2 "aot.*precompile\|AOT-only" /tmp/libmain.strings
+          grep -m1 -F "logical-function+leaf+jump-table+EH+data-ptr harvest closure" /tmp/libmain.strings
+          grep -m1 -F "auto-Enter OFF (no profile/game pulses" /tmp/libmain.strings
+          ! grep -q -F "profile dialog YES" /tmp/libmain.strings
+          grep -m1 -F 'ice-launcher-v2 pad-nav=1 aot-cache-clear=1' /tmp/dex.strings
+          ! grep -q -F "remake-menu-v1" /tmp/dex.strings
+          grep -m1 -F "core-only-v1" /tmp/libmain.strings
+          grep -m1 -F "fix=fix-v1" /tmp/libmain.strings
+          grep -m1 -F '[dxgi] %s actual' /tmp/libmain.strings
+          grep -m1 -F '[wait] fix-v1 NULL-handle' /tmp/libmain.strings
+          grep -m1 -F "FROZEN in game" /tmp/libmain.strings
+          grep -m1 -F "host std fd kept" /tmp/libmain.strings
+          ! grep -q -F "ZeroFG x" /tmp/libmain.strings
+          ! grep -q -F "ROTTR_ZEROFG" /tmp/libmain.strings
+          grep -m1 -F "core=core-only-v1 load=load-v1 hang=hang-v2" /tmp/dex.strings
+          grep -E "ic_launcher" /tmp/apk-list.txt | head
+          grep -q -F "launcher_title" /tmp/apk-list.txt
+          ICE_COUNT="$(grep -c 'assets/ice/.*\.png' /tmp/apk-list.txt)"
+          echo "ice sprites in APK: $ICE_COUNT"
+          test "$ICE_COUNT" -eq 78
+          for f in assets/ice/panel.png assets/ice/row_normal.png assets/ice/row_focused.png assets/ice/lbl_start.png assets/ice/hdr_graphics.png assets/ice/hdr_controls.png assets/ice/hdr_options.png assets/fonts/NotoSans-Medium.ttf assets/fonts/NotoSans-SemiBold.ttf; do
+            grep -q -F "$f" /tmp/apk-list.txt || { echo "::error::missing from APK: $f"; exit 1; }
+          done
+          ! grep -qi "rajdhani" /tmp/apk-list.txt
+          ! grep -Eiq '\.(exe|tiger|dat)$' /tmp/apk-list.txt
+          (cd out && sha256sum *.apk > SHA256SUMS && cat SHA256SUMS)
       # ---- Save caches even if the build failed ----
       - name: Fix cache ownership for save
         if: always()
@@ -203,4 +221,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: rise-of-the-tomb-raider-android-aot-apk
-          path: out/*.apk
+          path: |
+            out/*.apk
+            out/SHA256SUMS

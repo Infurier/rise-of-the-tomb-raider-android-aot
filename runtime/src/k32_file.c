@@ -75,14 +75,45 @@ static int is_save_name(const char *b)
     const char *q = b + 4; while (isdigit((unsigned char)*q)) q++;
     return !strcasecmp(q, ".dat");
 }
-typedef struct { char dir[1024]; char names[512][64]; int n; int64_t stamp_ms; } savelist_t;
+typedef struct { char dir[1024]; char names[512][64]; int n; int64_t stamp_ms; int missing; } savelist_t;
 static savelist_t g_savelists[8];
 static pthread_mutex_t g_savelist_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long long g_savelist_gen;   /* bumped on every invalidation (TLS memo key) */
+static unsigned long long g_path_exact, g_path_miss, g_ci_ok, g_ci_readdirs, g_save_readdirs, g_read_ns;
 void w64_save_cache_invalidate(void)
 {
     pthread_mutex_lock(&g_savelist_mu);
     for (int i = 0; i < 8; i++) g_savelists[i].stamp_ms = 0;
     pthread_mutex_unlock(&g_savelist_mu);
+    __atomic_add_fetch(&g_savelist_gen, 1, __ATOMIC_RELAXED);
+}
+/* fix-v1: every name-changing mutation now invalidates, not just fopen/
+ * CreateFile writes (delete/move/copy/replace/rename/mkdir/Steam left the
+ * 30 s listing stale, so a just-written save could probe absent and a
+ * deleted one present). Path-scoped: a mutation outside W64_SAVEDIR cannot
+ * change a save listing, so it must not force a FUSE readdir either. */
+void w64_save_cache_invalidate_for(const char *a, const char *b)
+{
+    const char *sd = getenv("W64_SAVEDIR");
+    if (!sd || !*sd) return;
+    size_t sl = strlen(sd);
+    const char *ps[2] = { a, b };
+    for (int i = 0; i < 2; i++)
+        if (ps[i] && !strncmp(ps[i], sd, sl) && (ps[i][sl] == '/' || !ps[i][sl])) {
+            w64_save_cache_invalidate();
+            return;
+        }
+}
+void w64_path_stats(unsigned long long *exact, unsigned long long *miss, unsigned long long *ci_ok,
+                    unsigned long long *ci_readdirs, unsigned long long *save_readdirs,
+                    unsigned long long *read_ms)
+{
+    *exact = __atomic_load_n(&g_path_exact, __ATOMIC_RELAXED);
+    *miss = __atomic_load_n(&g_path_miss, __ATOMIC_RELAXED);
+    *ci_ok = __atomic_load_n(&g_ci_ok, __ATOMIC_RELAXED);
+    *ci_readdirs = __atomic_load_n(&g_ci_readdirs, __ATOMIC_RELAXED);
+    *save_readdirs = __atomic_load_n(&g_save_readdirs, __ATOMIC_RELAXED);
+    *read_ms = __atomic_load_n(&g_read_ns, __ATOMIC_RELAXED) / 1000000ull;
 }
 /* 1 = save file present (basename rewritten to real case), 0 = absent,
  * -1 = not a known save under W64_SAVEDIR. */
@@ -99,24 +130,54 @@ static int save_lookup(char *path)
     memcpy(dir, path, dl); dir[dl] = 0;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     int64_t now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    /* fix-v1: the same path is looked up twice back to back (w64_host_path,
+     * then w64_save_absent in open_file/attrs/fopen), each taking the mutex
+     * and scanning the listing. Memoise the last result per thread for 250 ms,
+     * keyed by the invalidation generation so any mutation kills it. The
+     * key is the final (real-case) path, which is what the second call sees. */
+    static __thread char t_memo[1024];
+    static __thread unsigned long long t_memo_gen;
+    static __thread int64_t t_memo_ms;
+    static __thread int t_memo_present = -1;
+    unsigned long long gen = __atomic_load_n(&g_savelist_gen, __ATOMIC_RELAXED);
+    if (t_memo_present >= 0 && t_memo_gen == gen && now - t_memo_ms < 250 && !strcmp(t_memo, path)) {
+        __atomic_add_fetch(&g_dat_probes, 1, __ATOMIC_RELAXED);
+        if (!t_memo_present) __atomic_add_fetch(&g_dat_absent, 1, __ATOMIC_RELAXED);
+        return t_memo_present;
+    }
     pthread_mutex_lock(&g_savelist_mu);
     savelist_t *L = NULL;
     for (int i = 0; i < 8; i++) if (!strcmp(g_savelists[i].dir, dir)) { L = &g_savelists[i]; break; }
     if (!L) for (int i = 0; i < 8; i++) if (!g_savelists[i].dir[0]) { L = &g_savelists[i]; snprintf(L->dir, sizeof L->dir, "%s", dir); break; }
     if (!L) { pthread_mutex_unlock(&g_savelist_mu); return -1; }
-    if (!L->stamp_ms || now - L->stamp_ms > 30000) {
+    /* fix-v1: the stamp used to be set BEFORE opendir, so a directory that
+     * did not exist yet was cached empty for 30 s -- every save probe in
+     * that window answered absent even after the game created the folder.
+     * A missing dir now gets a 500 ms negative TTL only (long enough to stop
+     * a saveN probe storm re-opening it on FUSE, short enough to recover;
+     * mkdir through this runtime invalidates immediately anyway). */
+    int refreshed = 0, refresh_n = 0, refresh_missing = 0;
+    if (!L->stamp_ms || now - L->stamp_ms > (L->missing ? 500 : 30000)) {
         L->n = 0; L->stamp_ms = now;
         DIR *dp = opendir(dir);
+        L->missing = dp == NULL;
         if (dp) { struct dirent *e;
+            __atomic_add_fetch(&g_save_readdirs, 1, __ATOMIC_RELAXED);
             while ((e = readdir(dp)) && L->n < 512) snprintf(L->names[L->n++], 64, "%s", e->d_name);
             closedir(dp);
         }
-        w64_log_error("[load] save listing cached %s: %d entries", dir, L->n);
+        refreshed = 1; refresh_n = L->n; refresh_missing = L->missing;
     }
     int present = 0;
     for (int i = 0; i < L->n; i++)
         if (!strcasecmp(L->names[i], b)) { snprintf(b, 64, "%s", L->names[i]); present = 1; break; }
     pthread_mutex_unlock(&g_savelist_mu);
+    /* logging flushes + logcat: never under the listing mutex */
+    if (refreshed)
+        w64_log_error("[load] save listing cached %s: %d entries%s", dir, refresh_n,
+                      refresh_missing ? " (dir missing, 500ms TTL)" : "");
+    snprintf(t_memo, sizeof t_memo, "%s", path);
+    t_memo_gen = gen; t_memo_ms = now; t_memo_present = present;
     __atomic_add_fetch(&g_dat_probes, 1, __ATOMIC_RELAXED);
     if (!present) __atomic_add_fetch(&g_dat_absent, 1, __ATOMIC_RELAXED);
     return present;
@@ -130,7 +191,8 @@ FILE *w64_fopen_host(const char *host, const char *mode)
 {
     if (mode[0] == 'r' && !strchr(mode, '+') && w64_save_absent(host)) { errno = ENOENT; return NULL; }
     FILE *f = fopen(host, mode);
-    if (f && mode[0] != 'r') w64_save_cache_invalidate();
+    /* "r+" writes too; it used to skip invalidation */
+    if (f && (mode[0] != 'r' || strchr(mode, '+'))) w64_save_cache_invalidate_for(host, NULL);
     return f;
 }
 void w64_dat_stats(unsigned long long *d, unsigned long long *a)
@@ -140,7 +202,9 @@ void w64_dat_stats(unsigned long long *d, unsigned long long *a)
 static void ci_resolve(char *p)
 {
     struct stat st;
-    if (!*p || lstat(p, &st) == 0) return;
+    if (!*p) return;
+    if (lstat(p, &st) == 0) { __atomic_add_fetch(&g_path_exact, 1, __ATOMIC_RELAXED); return; }
+    __atomic_add_fetch(&g_path_miss, 1, __ATOMIC_RELAXED);
     char out[2048];
     size_t on = 0;
     const char *s = p;
@@ -158,6 +222,7 @@ static void ci_resolve(char *p)
             DIR *d = opendir(on ? out : ".");
             int found = 0;
             if (d) {
+                __atomic_add_fetch(&g_ci_readdirs, 1, __ATOMIC_RELAXED);
                 struct dirent *de;
                 while ((de = readdir(d)))
                     if (!strcasecmp(de->d_name, comp)) { snprintf(comp, sizeof comp, "%s", de->d_name); found = 1; break; }
@@ -169,6 +234,11 @@ static void ci_resolve(char *p)
         if (!e) break;
         s = e + 1;
     }
+    /* A completed walk is not proof of a usable path (the output can
+     * still be over-long for the caller's buffer, or have vanished);
+     * ci-ok counts only paths verified to exist and fit. */
+    if (strlen(out) >= 1024 || lstat(out, &st) != 0) return;
+    __atomic_add_fetch(&g_ci_ok, 1, __ATOMIC_RELAXED);
     snprintf(p, 1024, "%s", out);
 }
 
@@ -392,7 +462,8 @@ static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint
     int fd = open(path, of | O_CLOEXEC, 0666);
     if (fd < 0 && (of & O_ACCMODE) == O_RDWR && errno == EACCES) fd = open(path, (of & ~O_ACCMODE) | O_RDONLY | O_CLOEXEC, 0666);
     if (fd < 0) { w64_set_last_error(errno_to_win(errno)); return INVALID_HANDLE; }
-    if (wr) w64_save_cache_invalidate();
+    /* O_CREAT with read-only access still creates the name */
+    if (wr || ((of & O_CREAT) && !exists)) w64_save_cache_invalidate_for(path, NULL);
     fobj_t *o = calloc(1, sizeof *o); o->fd = fd; snprintf(o->path, sizeof o->path, "%s", path);
     w64_set_last_error(exists && (disp == 2 || disp == 4) ? ERROR_ALREADY_EXISTS : 0);
     if (w64_trace) w64_log("[file] open %s -> fd %d", path, fd);
@@ -451,12 +522,14 @@ static void ReadFile_(CPU *c)
     if (!o) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
     uint64_t ov = A(4);
     ssize_t n;
+    uint64_t rt0 = w64_now_ns();   /* fix-v1 [load] read-ms: is loading IO-bound or not */
     if (ov) {
         off_t off = (off_t)(rd32(ov + 16) | ((uint64_t)rd32(ov + 20) << 32));
         n = pread(o->fd, AP(1), AU(2), off);
     } else {
         n = read(o->fd, AP(1), AU(2));
     }
+    __atomic_add_fetch(&g_read_ns, w64_now_ns() - rt0, __ATOMIC_RELAXED);
     ov_complete(A(0), ov, n);
     w64_note_io("read", o->path, (long long)n);
     { static int io_logged;   /* capped: short/EOF reads around boot scan */
@@ -620,7 +693,8 @@ static void SetFileInformationByHandle_(CPU *c)
     uint32_t cls = AU(1);
     uint8_t *b = AP(2);
     if (cls == 4 || cls == 21) {         /* FileDispositionInfo(Ex): delete */
-        if (b[0] & 1) { if (o->is_dir) rmdir(o->path); else unlink(o->path); }
+        if (b[0] & 1) { if (o->is_dir) rmdir(o->path); else unlink(o->path);
+                        w64_save_cache_invalidate_for(o->path, NULL); }
         RET(1);
     }
     if (cls == 3 || cls == 22) {         /* FileRenameInfo(Ex) */
@@ -630,6 +704,7 @@ static void SetFileInformationByHandle_(CPU *c)
         w64_host_path(u, np, sizeof np);
         free(u);
         if (rename(o->path, np)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+        w64_save_cache_invalidate_for(o->path, np);
         snprintf(o->path, sizeof o->path, "%s", np);
         RET(1);
     }
@@ -734,6 +809,7 @@ static void CreateDirectoryW_(CPU *c)
     if (stat(p, &st) == 0) { w64_set_last_error(ERROR_ALREADY_EXISTS); RET(0); }
     mkdirs_for(p);
     if (mkdir(p, 0777)) { w64_set_last_error(errno == EEXIST ? ERROR_ALREADY_EXISTS : errno_to_win(errno)); RET(0); }
+    w64_save_cache_invalidate_for(p, NULL);
     RET(1);
 }
 static void RemoveDirectoryW_(CPU *c)
@@ -741,6 +817,7 @@ static void RemoveDirectoryW_(CPU *c)
     char p[1024];
     host_path_w(AW(0), p, sizeof p);
     if (rmdir(p)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+    w64_save_cache_invalidate_for(p, NULL);
     RET(1);
 }
 static void DeleteFileW_(CPU *c)
@@ -748,6 +825,7 @@ static void DeleteFileW_(CPU *c)
     char p[1024];
     host_path_w(AW(0), p, sizeof p);
     if (unlink(p)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+    w64_save_cache_invalidate_for(p, NULL);
     RET(1);
 }
 static void DeleteFileA_(CPU *c)
@@ -755,6 +833,7 @@ static void DeleteFileA_(CPU *c)
     char p[1024];
     w64_host_path(AS(0), p, sizeof p);
     if (unlink(p)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+    w64_save_cache_invalidate_for(p, NULL);
     RET(1);
 }
 static void MoveFileExW_(CPU *c)
@@ -764,6 +843,7 @@ static void MoveFileExW_(CPU *c)
     host_path_w(AW(1), b, sizeof b);
     if (!(AU(2) & 1) && access(b, F_OK) == 0) { w64_set_last_error(ERROR_ALREADY_EXISTS); RET(0); }
     if (rename(a, b)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+    w64_save_cache_invalidate_for(a, b);
     RET(1);
 }
 static void CopyFileExW_(CPU *c)
@@ -779,6 +859,7 @@ static void CopyFileExW_(CPU *c)
     char buf[65536]; ssize_t n;
     while ((n = read(in, buf, sizeof buf)) > 0) if (write(out, buf, (size_t)n) != n) break;
     close(in); close(out);
+    w64_save_cache_invalidate_for(a, b);
     RET(1);
 }
 
@@ -1086,11 +1167,13 @@ static void NtSetInformationFile_(CPU *c)
         else w64_host_path(u, dst, sizeof dst);
         for (char *q = dst; *q; q++) if (*q == '\\') *q = '/';
         int rc = cls == 10 ? rename(o->path, dst) : link(o->path, dst);
+        if (rc == 0) w64_save_cache_invalidate_for(o->path, dst);
         if (rc == 0 && cls == 10) snprintf(o->path, sizeof o->path, "%s", dst);
         free(u);
         RET(nt_iosb(iosb, rc ? (errno == EEXIST ? 0xC0000035u : 0xC0000001u) : 0, 0)); }
     case 13:                                    /* FileDispositionInformation */
-        if (len >= 1 && b[0]) { if (o->is_dir) rmdir(o->path); else unlink(o->path); }
+        if (len >= 1 && b[0]) { if (o->is_dir) rmdir(o->path); else unlink(o->path);
+                                w64_save_cache_invalidate_for(o->path, NULL); }
         RET(nt_iosb(iosb, 0, 0));
     case 14: {                                  /* FilePositionInformation */
         if (len < 8) RET(nt_iosb(iosb, 0xC0000004u, 0));
@@ -1508,6 +1591,7 @@ static void CopyFileW_(CPU *c)
     char buf[65536]; ssize_t n;
     while ((n = read(in, buf, sizeof buf)) > 0) if (write(out, buf, (size_t)n) != n) break;
     close(in); close(out);
+    w64_save_cache_invalidate_for(a, b);
     RET(1);
 }
 /* ReplaceFileW(replaced, replacement, backup, flags, ...): rename replacement over replaced */
@@ -1517,7 +1601,8 @@ static void ReplaceFileW_(CPU *c)
     host_path_w(AW(0), a, sizeof a);
     host_path_w(AW(1), b, sizeof b);
     if (A(2)) { char k[1024]; host_path_w(AW(2), k, sizeof k); rename(a, k); }
-    if (rename(b, a)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
+    if (rename(b, a)) { int en = errno; w64_save_cache_invalidate_for(a, b); w64_set_last_error(errno_to_win(en)); RET(0); }
+    w64_save_cache_invalidate_for(a, b);
     RET(1);
 }
 static void SetFileAttributesW_(CPU *c) { RET(1); }

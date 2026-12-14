@@ -39,6 +39,7 @@ void w64_user32_raw_mouse(int dx, int dy, uint16_t buttons, int16_t wheel);
 void w64_user32_key(int vk, int down);
 void w64_user32_click(int x, int y);
 void w64_user32_hold_frames(int n);
+void w64_user32_clear_input(void);
 unsigned long hp_present_count(void);
 void w64_xinput_set(int idx, int connected, uint16_t buttons, uint8_t lt, uint8_t rt,
                     int16_t lx, int16_t ly, int16_t rx, int16_t ry);
@@ -48,8 +49,46 @@ CPU *w64_cpu(void);
 const char *w64_current_hostfn(void);
 int w64_user32_mode(int i, int *w, int *h);
 
+/* fix-v1 session + crash marker. <userdir>/crash.txt (the Launcher export
+ * already picks up crash*) is overwritten with an explicit no-crash marker
+ * at every launch, so a stale crash from an earlier build can never read as
+ * this session's. Path and prefix are preformatted at startup; the handler
+ * itself only open/write/close (async-signal-safe) before the existing
+ * best-effort dladdr/log/backtrace, which are not. */
+static char g_session[64] = "(unset)";
+static char g_crash_path[1200];
+static char g_crash_prefix[256];
+static size_t g_crash_prefix_len;
+static void session_init(void)
+{
+    snprintf(g_session, sizeof g_session, "%lld-%d", (long long)time(NULL), (int)getpid());
+    snprintf(g_crash_path, sizeof g_crash_path, "%s/crash.txt", w64_userdir);
+    int n = snprintf(g_crash_prefix, sizeof g_crash_prefix,
+                     "crash session=%s fix=fix-v1 signal=", g_session);
+    g_crash_prefix_len = n > 0 ? (size_t)n : 0;
+    FILE *f = fopen(g_crash_path, "w");
+    if (f) { fprintf(f, "no crash session=%s fix=fix-v1\n", g_session); fclose(f); }
+}
+static void crash_marker_write(int sig)
+{
+    if (!g_crash_path[0]) return;
+    int fd = open(g_crash_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return;
+    if (write(fd, g_crash_prefix, g_crash_prefix_len) < 0) {}
+    char num[12], rev[12]; int n = 0, r = 0, s = sig > 0 ? sig : 0;
+    if (!s) rev[r++] = '0';
+    while (s > 0 && r < 10) { rev[r++] = (char)('0' + s % 10); s /= 10; }
+    while (r > 0) num[n++] = rev[--r];
+    num[n++] = '\n';
+    if (write(fd, num, (size_t)n) < 0) {}
+    static const char tail[] = "(detail: runtime.log [CRASH] line for this session)\n";
+    if (write(fd, tail, sizeof tail - 1) < 0) {}
+    close(fd);
+}
+
 static void on_fault(int sig, siginfo_t *si, void *uc)
 {
+    crash_marker_write(sig);   /* async-safe part first, whatever happens below */
     void *hpc = NULL;
     unsigned long long lr = 0, sp = 0;
 #if defined(__aarch64__)
@@ -129,11 +168,18 @@ static void attach_surface(void)
 }
 
 #define WM_ACTIVATEAPP 0x001C
+static void clear_held_input(void);   /* defined with the pad state below */
 
 static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
 {
     (void)userdata;
     if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+        /* fix-v1: watchdog dumps/[load] and the 1 kHz GPU sampler pause, and
+         * no key/button/stick stays held. Guest threads are NOT suspended:
+         * Present already parks in the WSI gate, and freezing guest threads
+         * mid-lock is a hang risk for no proven gain. */
+        w64_set_backgrounded(1);
+        clear_held_input();
         if (g_astream) {
             SDL_PauseAudioStreamDevice(g_astream);
             SDL_ClearAudioStream(g_astream);
@@ -144,6 +190,7 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
         if (hp_dxvk_save_pipeline_cache) hp_dxvk_save_pipeline_cache();
         w64_log("[android] paused (surface detached)");
     } else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+        w64_set_backgrounded(0);
         attach_surface();
         hp_wsi_pause(0, 0);
         if (g_astream) SDL_ResumeAudioStreamDevice(g_astream);
@@ -274,7 +321,6 @@ static void hw_pad_key(uint16_t bit, int down)
 {
     static const struct { uint16_t bit; int vk; } map[] = {
         {0x1000,0x0D},{0x0010,0x0D},{0x2000,0x1B},                 /* A Menu=Enter B=Esc */
-        {0x0001,0x26},{0x0002,0x28},{0x0004,0x25},{0x0008,0x27},   /* D-Pad arrows */
         {0x4000,0x52},{0x8000,0x09},{0x0100,0x51},{0x0200,0x45},   /* X=R Y=Tab LB=Q RB=E */
         {0x0040,0x10},{0x0080,0x43},{0x0020,0x4D},                 /* LS=Shift RS=C View=M */
     };
@@ -293,6 +339,17 @@ static void hw_pad_key(uint16_t bit, int down)
             w64_user32_key(map[i].vk, vk_down);
         }
     }
+}
+
+static void clear_held_input(void)
+{
+    pthread_mutex_lock(&g_pad_mu);
+    memset(&g_vpad, 0, sizeof g_vpad);
+    memset(g_hw_pads, 0, sizeof g_hw_pads);
+    pthread_mutex_unlock(&g_pad_mu);
+    g_hw_btn_mask = 0;
+    w64_user32_clear_input();
+    pad_publish();   /* XInput pad 0 neutral */
 }
 
 static int find_pad_slot(SDL_JoystickID id)
@@ -469,6 +526,14 @@ static void *gpu_sampler_thread(void *arg)
     int live[96];
     int n_live = 0, until_scan = 0;
     for (;;) {
+        if (w64_backgrounded()) {
+            /* fix-v1: 1000 samples/s for a HUD nobody can see. Samples are
+             * not counted while backgrounded, so the first HUD read after
+             * resume measures foreground only (it needs >=50 new samples). */
+            struct timespec bg = { 0, 250000000 };
+            nanosleep(&bg, NULL);
+            continue;
+        }
         if (until_scan-- <= 0) {
             n_live = 0;
             for (size_t id = 1; id < entries && n_live < 96; id++) {
@@ -743,6 +808,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     snprintf(w64_gamedir, sizeof w64_gamedir, "%s", argc > 1 ? argv[1] : "/sdcard/Android/data/com.rottr.android/files/game");
     snprintf(w64_userdir, sizeof w64_userdir, "%s", argc > 2 ? argv[2] : "/sdcard/Android/data/com.rottr.android/files/user");
     mkdir(w64_userdir, 0777);
+    session_init();   /* crash.txt = no-crash for THIS session, before anything can fault */
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
     /* Boot stage (no first Present yet): DXVK info log on, so a stuck
@@ -770,7 +836,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
          * log: two launches, only the second one's marker survived). */
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
-    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 hang-v2 (invalid semaphore rejected like Windows, full harvest)\n");
+    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 hang-v2 fix=fix-v1 session=%s (invalid semaphore rejected like Windows, full harvest)\n", g_session);
     fflush(stderr);
     /* Boot verbose until first Present (core.c); freeze watchdog stays armed after. */
     {
@@ -856,6 +922,13 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     { extern void w64_seed_profile(void); w64_seed_profile(); }
 
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
+    /* fix-v1: one always-emitted session line (the w64_log diag lines below
+     * vanish under W64_LOG=0), so every exported log names its build batch,
+     * session, render size, cap, CPU count and driver. */
+    w64_log_error("[diag] fix=fix-v1 session=%s render=%dx%d preset=%s cap=%d cpus=%ld gpu=%s driver=%s",
+                  g_session, g_sw, g_sh, preset, fps_cap, sysconf(_SC_NPROCESSORS_ONLN),
+                  rottrGetDetectedGpu() ? rottrGetDetectedGpu() : "?",
+                  rottrGetVulkanDriverSummary() ? rottrGetVulkanDriverSummary() : "?");
     w64_log("[diag] GPU: %s", rottrGetDetectedGpu());
     w64_log("[diag] %s", rottrGetVulkanDriverSummary());
     w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | AOT cache: rottrjit-v6", g_sw, g_sh, preset, fps_cap);
@@ -866,8 +939,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         snprintf(diagp, sizeof diagp, "%s/last_diag.txt", w64_userdir);
         FILE *df = fopen(diagp, "w");
         if (df) {
-            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | AOT cache: rottrjit-v6\n",
-                    rottrGetDetectedGpu(), rottrGetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap);
+            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | AOT cache: rottrjit-v6 | fix=fix-v1 session=%s\n",
+                    rottrGetDetectedGpu(), rottrGetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap, g_session);
             fclose(df);
         }
     }
@@ -898,6 +971,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             if (!hp_wsi_has_window()) {
                 attach_surface();
                 if (hp_wsi_has_window()) {
+                    w64_set_backgrounded(0);   /* resume without DID_ENTER_FOREGROUND */
                     hp_wsi_pause(0, 0);
                     w64_user32_post_input(WM_ACTIVATEAPP, 1, 0);
                 }

@@ -82,7 +82,9 @@ static void MoveFileW_(CPU *c)
     char pa[1024], pb[1024];
     w64_host_path(a, pa, sizeof pa); w64_host_path(b, pb, sizeof pb);
     free(a); free(b);
-    RET(rename(pa, pb) == 0);
+    int ok = rename(pa, pb) == 0;
+    if (ok) w64_save_cache_invalidate_for(pa, pb);
+    RET(ok);
 }
 /* PE resource lookup from g_mods[0] */
 static void FindResourceW_(CPU *c) { RET(0); }

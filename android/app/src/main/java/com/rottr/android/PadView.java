@@ -19,9 +19,13 @@ import android.view.View;
  * The game prompts A/B at its dialogs ("A YES / B NO"), so A/B here are
  * the confirm/cancel buttons. Internally every button drives XInput
  * pad 0 + Windows.Gaming.Input (the game sees its original Xbox
- * controller) AND the matching keyboard key (A=Enter, B=Esc at dialogs;
- * A=Space jump, B=C crouch in gameplay), because the game also asks for
- * keyboard input and only reads keys via raw input. No keyboard grid.
+ * controller) AND, for most buttons, a matching keyboard key (A=Enter
+ * and B=Esc at dialogs; A=Enter again and B=C crouch in gameplay --
+ * jump is the XInput A bit itself, no Space is sent), because the
+ * game also asks for keyboard input and only reads keys via raw
+ * input. The D-pad is the exception: XInput bits only, never arrow
+ * keys, and the sticks are axes only, never D-pad bits -- stick,
+ * D-pad and buttons stay fully separate inputs. No keyboard grid.
  * Drag anywhere else = camera look; a real hardware gamepad still works
  * alongside (merged in native code) and hides this overlay.
  */
@@ -92,7 +96,7 @@ public class PadView extends View {
     private float rStickCx, rStickCy, rStickR, rx, ry;
     private long rsT0;
     private boolean rsMoved;
-    private int held, stickBits;
+    private int held;
     private final boolean[] vkDown = new boolean[256];
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable contextPoll = new Runnable() {
@@ -101,7 +105,13 @@ public class PadView extends View {
                 try {
                     int ctx = RottrActivity.nativeInputContext();
                     boolean want = (ctx & 3) != 0; // cursor shown or profile prompt
-                    if (want != contextMode) { contextMode = want; invalidate(); }
+                    if (want != contextMode) {
+                        contextMode = want;
+                        // Re-map any currently held buttons under the new
+                        // context right away; invalidate() alone left the
+                        // old context's keys down until the next touch.
+                        if (editMode) invalidate(); else recompute();
+                    }
                 } catch (Throwable ignored) { }
             }
             handler.postDelayed(this, 400);
@@ -195,10 +205,26 @@ public class PadView extends View {
         handler.postDelayed(contextPoll, 600);
     }
 
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        handler.removeCallbacks(contextPoll); // never two polls
+        handler.postDelayed(contextPoll, 600);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        // Stop the 400 ms poll for good: it otherwise kept this view
+        // (and, in the launcher editor, the whole activity) alive.
+        handler.removeCallbacks(contextPoll);
+        super.onDetachedFromWindow();
+    }
+
     private void place(int i, float cx, float cy, float r) {
         btns[i].defR = r;
+        // Size always applies: gating it on a custom position made the
+        // editor's +/- and pinch do nothing on a button never dragged.
+        r = r * btns[i].customSize;
         if (btns[i].customFx >= 0 && lastW > 0) {
-            cx = btns[i].customFx * lastW; cy = btns[i].customFy * lastH; r = r * btns[i].customSize;
+            cx = btns[i].customFx * lastW; cy = btns[i].customFy * lastH;
         }
         btns[i].r.set(cx - r, cy - r, cx + r, cy + r);
     }
@@ -455,8 +481,12 @@ public class PadView extends View {
         float lDist = dx * dx + dy * dy;
         float rdx = x - rStickCx, rdy = y - rStickCy;
         float rDist = rdx * rdx + rdy * rdy;
-        boolean lHit = lDist < stickR * stickR * 2.1f;
-        boolean rHit = rDist < rStickR * rStickR * 2.1f;
+        // 1.1R hit radius (1.21 squared), not the old 1.45R: that reached
+        // past the D-pad-down / A centres (1.30R / 1.28R away at default
+        // layout), so near-misses beside those buttons grabbed the stick.
+        // Buttons are still tested first above and always win their area.
+        boolean lHit = lDist < stickR * stickR * 1.21f;
+        boolean rHit = rDist < rStickR * rStickR * 1.21f;
         if (lHit && rHit) return lDist <= rDist ? -1 : -4;
         if (rHit) return -4;
         if (lHit) return -1;
@@ -574,39 +604,36 @@ public class PadView extends View {
                 lookX = x; lookY = y;
             }
         }
-        // In menus/prompts the joystick also drives arrows/D-pad.
-        int sb = 0;
-        if (contextMode) {
-            if (ly > 0.55f) sb |= DPAD_UP;
-            if (ly < -0.55f) sb |= DPAD_DOWN;
-            if (lx < -0.55f) sb |= DPAD_LEFT;
-            if (lx > 0.55f) sb |= DPAD_RIGHT;
-        }
-        if (sb != stickBits) { stickBits = sb; changed = true; }
+        // Sticks are axes only, in menus too: the old contextMode
+        // stick->D-pad bits made one stick push arrive as axis + XInput
+        // D-pad + arrow key, lit the D-pad on screen, and could stick
+        // down (ACTION_UP never cleared them). The D-pad buttons are
+        // the D-pad; menu stick navigation is the game's own axis read.
         if (changed) recompute();
     }
 
-    private void release() { owner.clear(); lx = ly = rx = ry = 0; stickBits = 0; recompute(); }
+    private void release() { owner.clear(); lx = ly = rx = ry = 0; recompute(); }
 
-    /* Every button also sends its keyboard key. At dialogs/menus
-     * (contextMode: cursor shown or profile prompt) A sends ONLY Enter
-     * and B ONLY Esc - the extra Space/C gameplay keys sent alongside
-     * before could cancel/toggle the YES/NO choice. In gameplay A=Space
-     * (jump), B=C (crouch), X=E, Y=Tab, LB=Shift, RB=F, LT/RMB aim,
-     * RT/LMB bow, L3=Shift sprint, R3=Q instinct, View=M map,
-     * Menu=Esc, D-pad=arrows (+H heal on Up in gameplay). */
+    /* Most buttons also send a keyboard key; the D-pad deliberately
+     * does not (XInput bits only -- the old arrow keys, plus H on Up,
+     * double-sent every D-pad press). At dialogs/menus (contextMode:
+     * cursor shown or profile prompt) A sends ONLY Enter and B ONLY
+     * Esc - extra gameplay keys sent alongside before could
+     * cancel/toggle the YES/NO choice. In gameplay A=Enter (confirm;
+     * jump is the XInput A bit -- no Space, that would be a second
+     * jump input), B=C (crouch), X=E, Y=Tab, LB=Shift, RB=F, LT/RMB
+     * aim, RT/LMB bow, L3=Shift sprint, R3=Q instinct, View=M map,
+     * Menu=Esc. */
     private static final int[][] KEY_MAP_DIALOG = {
         {A, 0x0D}, {B, 0x1B}, {START, 0x0D}, {BACK, 0x1B},
-        {DPAD_UP, 0x26}, {DPAD_DOWN, 0x28}, {DPAD_LEFT, 0x25}, {DPAD_RIGHT, 0x27},
     };
     private static final int[][] KEY_MAP_GAME = {
         {A, 0x0D}, {B, 0x43}, {START, 0x1B}, {BACK, 0x4D},
-        {DPAD_UP, 0x26}, {DPAD_DOWN, 0x28}, {DPAD_LEFT, 0x25}, {DPAD_RIGHT, 0x27},
         {X, 0x45}, {Y, 0x09}, {LB, 0x10}, {RB, 0x46}, {LS, 0x10}, {RS, 0x51},
         {LT, 0x02}, {RT, 0x01},
     };
     private void recompute() {
-        held = stickBits;
+        held = 0; // touch owners only: sticks contribute axes, never bits
         boolean[] want = new boolean[256];
         for (int i = 0; i < owner.size(); i++) {
             Integer oh = owner.valueAt(i);
@@ -615,12 +642,10 @@ public class PadView extends View {
             if (btns[oh].vk != 0) want[btns[oh].vk] = true;
         }
         for (int[] m : (contextMode ? KEY_MAP_DIALOG : KEY_MAP_GAME)) if ((held & m[0]) != 0) want[m[1]] = true;
-        // A is confirm everywhere: also send Enter outside dialog context
-        // (privacy/menu prompts show no cursor, so contextMode was false
-        // and A sent only Space, which the prompt ignored - device log
-        // 2026-12-12). Enter is harmless in gameplay; Space stays jump.
-        // HEAL (dpad-up in gameplay) also presses H.
-        if (!contextMode && (held & DPAD_UP) != 0) want[0x48] = true;
+        // A is Enter in BOTH maps on purpose: privacy/menu prompts show
+        // no cursor, so contextMode is false there and a gameplay-only
+        // key was ignored (device log 2026-12-12). Enter is harmless in
+        // gameplay, and jump comes from the XInput A bit itself.
         for (int vk = 0; vk < 256; vk++) {
             if (want[vk] != vkDown[vk]) {
                 vkDown[vk] = want[vk];

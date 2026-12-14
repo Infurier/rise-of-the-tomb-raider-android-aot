@@ -33,6 +33,8 @@
 #include "src/wsi/wsi_monitor.h"
 #include "src/dxvk/dxvk_platform_exts.h"
 
+extern "C" void w64_log_error(const char* fmt, ...);
+
 namespace {
 std::mutex g_mu;
 uint32_t g_screen_w = 1280, g_screen_h = 720;
@@ -235,12 +237,18 @@ void getWindowSize(HWND window, uint32_t* w, uint32_t* h) {
     if (h) *h = ok ? (g_buf_h ? g_buf_h : g_screen_h) : 0;
 }
 void resizeWindow(HWND window, DxvkWindowState*, uint32_t w, uint32_t h) {
-    std::lock_guard<std::mutex> l(g_mu);
+    int applied = 0;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
 #ifdef __ANDROID__
-    if (g_window && window && ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, 0) == 0) { g_buf_w = w; g_buf_h = h; }
+        if (g_window && window && ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, 0) == 0) { g_buf_w = w; g_buf_h = h; applied = 1; }
 #else
-    (void)window; (void)w; (void)h;
+        (void)window;
 #endif
+    }
+    // fix-v1: actual ANativeWindow buffer geometry DXVK asked for (sparse,
+    // always emitted; outside g_mu because logging flushes). Log only.
+    w64_log_error("[wsi] resizeWindow %ux%u applied=%d", w, h, applied);
 }
 bool isWindow(HWND window) { std::lock_guard<std::mutex> l(g_mu); return have_target() && window != nullptr; }
 HMONITOR getWindowMonitor(HWND window) { return isWindow(window) ? monitor() : nullptr; }

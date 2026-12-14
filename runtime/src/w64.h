@@ -120,6 +120,9 @@ void w64_log_set_force(int on);
 void w64_fatal(CPU *c, const char *fmt, ...) __attribute__((format(printf, 2, 3), noreturn));
 void w64_backtrace(CPU *c);
 void w64_note_io(const char *op, const char *path, long long n); /* freeze watchdog: last file IO */
+int  w64_present_started(void);  /* latched: 1 once the first Present happened (core.c) */
+int  w64_backgrounded(void);     /* Android lifecycle: 1 while backgrounded (core.c) */
+void w64_set_backgrounded(int on);
 
 /* ---- strings ---- */
 size_t w16len(const uint16_t *s);
@@ -133,6 +136,12 @@ extern char w64_userdir[1024];       /* host directory for saves/config (C:\ map
 void w64_host_path(const char *win, char *out, size_t cap);   /* Windows path -> host path */
 int w64_save_absent(const char *host); /* cached FUSE save listing: 1 = known save name, absent */
 void w64_save_cache_invalidate(void);
+void w64_save_cache_invalidate_for(const char *a, const char *b); /* only if a/b under W64_SAVEDIR */
+/* fix-v1 sparse diagnostics (k32_file.c / k32_sync.c), read by the 10 s [load] line */
+void w64_path_stats(unsigned long long *exact, unsigned long long *miss, unsigned long long *ci_ok,
+                    unsigned long long *ci_readdirs, unsigned long long *save_readdirs,
+                    unsigned long long *read_ms);
+unsigned long long w64_wait_null_stats(unsigned long long *invalid, char *callers, size_t cap);
 FILE *w64_fopen_host(const char *host, const char *mode); /* fopen with save-probe cache */
 void w64_io_stats(unsigned long long *reads, unsigned long long *read_mb, unsigned long long *dat, unsigned long long *dat_absent);
 

@@ -150,7 +150,9 @@ public class RottrActivity extends SDLActivity {
         String g = getIntent() != null ? getIntent().getStringExtra("game_dir") : null;
         String u = getIntent() != null ? getIntent().getStringExtra("user_dir") : null;
         String userPath = u != null ? u : Launcher.userDir(this).getAbsolutePath();
-        seedBundledAotCache(this, new File(userPath, "jit_cache"));
+        // fix-v1: native w64_jit_setup reads <userdir>/aot_cache; seeding
+        // jit_cache meant a bundled AOT cache was never found.
+        seedBundledAotCache(this, new File(userPath, "aot_cache"));
         return new String[] {
             g != null ? g : Launcher.gameDir(this).getAbsolutePath(),
             userPath

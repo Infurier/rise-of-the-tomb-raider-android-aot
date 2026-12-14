@@ -71,6 +71,7 @@ static int copy_file(const char *src, const char *dst)
     fclose(in);
     if (fclose(out) != 0) ok = 0;
     if (!ok) unlink(dst);
+    w64_save_cache_invalidate_for(dst, NULL);
     return ok;
 }
 void w64_seed_profile(void)
@@ -107,8 +108,10 @@ void w64_seed_profile(void)
         snprintf(marker, sizeof marker, "%s/.profile_fresh_v1", w64_userdir[0] ? w64_userdir : ".");
         if (access(marker, F_OK) != 0) {
             for (int i = 0; i < 7; i++)
-                if (access(targets[i], F_OK) == 0 && unlink(targets[i]) == 0)
+                if (access(targets[i], F_OK) == 0 && unlink(targets[i]) == 0) {
+                    w64_save_cache_invalidate_for(targets[i], NULL);
                     w64_log("[profile] removed seeded profile.dat %s", targets[i]);
+                }
             FILE *m = fopen(marker, "wb"); if (m) fclose(m);
         }
         if (getenv("W64_SEED_PROFILE") == NULL) {
@@ -567,6 +570,7 @@ static void method(CPU *c)
                 if (fp) {
                     if (sz > 0) fwrite(buf, 1, (size_t)sz, fp);
                     fclose(fp);
+                    w64_save_cache_invalidate_for(sp, NULL);
                     r = 1;
                     w64_log("[steam] RemoteStorage FileWrite(%s, %d B) -> ok", fn, sz);
                 }
@@ -599,6 +603,7 @@ static void method(CPU *c)
                     fclose(fp);
                     if (wn == sz && rename(tmp, sp) == 0) er = 1; /* k_EResultOK */
                     else unlink(tmp);
+                    w64_save_cache_invalidate_for(sp, tmp);
                 }
             }
             r = apicall_add(1, er, 0, sz, NULL);
@@ -652,7 +657,8 @@ static void method(CPU *c)
             r = 1;
         } else if (k == 6) { /* FileDelete */
             const char *fn = A(1) ? AS(1) : NULL;
-            if (fn) { steam_save_path(fn, sp, sizeof sp); r = (unlink(sp) == 0) ? 1 : 0; }
+            if (fn) { steam_save_path(fn, sp, sizeof sp); r = (unlink(sp) == 0) ? 1 : 0;
+                      if (r) w64_save_cache_invalidate_for(sp, NULL); }
         } else if (k == 13 || k == 14) { /* FileExists / FilePersisted */
             const char *fn = A(1) ? AS(1) : NULL;
             struct stat st;

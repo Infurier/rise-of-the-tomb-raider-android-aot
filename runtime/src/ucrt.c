@@ -314,6 +314,7 @@ static void ucrt_wmkdir_(CPU *c)
     char *u = w16_to_utf8(AW(0), -1), p[1024];
     w64_host_path(u, p, sizeof p); free(u);
     int r = mkdir(p, 0777);
+    if (!r) w64_save_cache_invalidate_for(p, NULL);
     RET((uint32_t)(r == 0 || errno == EEXIST ? 0 : -1));
 }
 static void ucrt_wstat64i32_(CPU *c)
