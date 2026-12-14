@@ -32,6 +32,7 @@ void hp_dxvk_sem_release(void* h);
 void hp_dxvk_event_set(void* h);
 void hp_dxvk_handle_close(void* h);
 uint64_t w64_qpc(void);
+void w64_native_ranges_init(void);  // runtime/src/native_call.c COM bridge ranges
 int w64_user32_mode(int i, int* w, int* h);
 // Addresses only: dladdr on these finds each DXVK library exactly
 // as the linker loaded it (APK path included), no soname hunting.
@@ -208,6 +209,10 @@ void* open_lib(DxvkLib& lib) {
 extern "C" void rottr_dxvk_modern_init(void) {
   if (g_init_done) return;
   g_init_done = 1;
+  // dxvk-modern-v2: register libmain + both DXVK libraries with
+  // the guest COM bridge before anything can hand the guest a
+  // DXVK interface pointer (CI #36 crashed on the first one).
+  w64_native_ranges_init();
   setenv("DXVK_WSI_DRIVER", "Android", 0);
   int ok = 0;
   for (DxvkLib& lib : g_libs) {
@@ -234,7 +239,7 @@ extern "C" void rottr_dxvk_modern_init(void) {
     }
   }
   w64_log_error(
-      "[dxvk] dxvk-modern-v1 DXVK 3.2.1 libs-wired=%d/2 "
+      "[dxvk] dxvk-modern-v2 DXVK 3.2.1 libs-wired=%d/2 "
       "cutscene=missing gpu-profiler=dropped cache=dxvk321",
       ok);
 }

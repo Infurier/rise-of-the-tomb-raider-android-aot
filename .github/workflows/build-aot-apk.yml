@@ -187,6 +187,14 @@ jobs:
           # dxvk-modern-v1: real DXVK 3.2.1 shared libraries, honest
           # missing-feature markers, and NO relabelled 1.9 strings.
           grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1' /tmp/libmain.strings
+          # dxvk-modern-v2: COM bridge registers libmain + both DXVK
+          # shared libraries (CI #36 died on IDXGIFactory::EnumAdapters
+          # because only libmain was recognised).
+          grep -m1 -F 'dxvk-modern-v2 com-libs=%d/2 ranges=%d' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v2 com range %s code' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v2 FAILED com range registration' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v2 DXVK 3.2.1 libs-wired=%d/2' /tmp/libmain.strings
+          cc -std=c11 -Wall -Wextra -Werror tests/test_native_ranges.c -o /tmp/test_native_ranges && /tmp/test_native_ranges
           grep -m1 -F 'cutscene=missing' /tmp/libmain.strings
           grep -m1 -F 'gpu-profiler=dropped' /tmp/libmain.strings
           grep -m1 -F 'cache=dxvk321' /tmp/dex.strings

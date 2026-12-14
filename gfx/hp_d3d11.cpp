@@ -29,6 +29,7 @@ void* hp_wsi_window_handle(void);
 void hp_wsi_present_begin(void);
 void hp_wsi_present_end(void);
 void w64_sem_release(uint64_t h);
+int w64_native_image(uint64_t va);   // runtime/src/native_call.c: libmain + DXVK libraries
 extern unsigned long long g_perf_hle, g_perf_com_fast, g_perf_com_generic;
 }
 
@@ -61,8 +62,14 @@ template <class T> int probe(void* self, uint64_t fn, const Slot* slots, int n) 
     IUnknown* u = static_cast<IUnknown*>(self);
     void** vt0 = *reinterpret_cast<void***>(self);
     int cand = 0;       // only ask the object (QueryInterface) when fn sits in one of the slots
+    // dxvk-modern-v2: a small DXVK vtable (factory) is probed for
+    // context-sized slot indexes; never read a slot outside the
+    // registered host images, where a shared library's segment
+    // may simply end.
     for (int i = 0; i < n; i++)
-        if (slots[i].idx >= 0 && reinterpret_cast<uint64_t>(vt0[slots[i].idx]) == fn) cand = 1;
+        if (slots[i].idx >= 0 &&
+            w64_native_image(reinterpret_cast<uint64_t>(vt0 + slots[i].idx)) &&
+            reinterpret_cast<uint64_t>(vt0[slots[i].idx]) == fn) cand = 1;
     if (!cand) return 0;
     void* p = nullptr;
     if (FAILED(u->QueryInterface(__uuidof(T), &p)) || !p) return 0;
@@ -71,7 +78,9 @@ template <class T> int probe(void* self, uint64_t fn, const Slot* slots, int n) 
     if (!same) return 0;
     void** vt = *reinterpret_cast<void***>(self);
     for (int i = 0; i < n; i++)
-        if (slots[i].idx >= 0 && reinterpret_cast<uint64_t>(vt[slots[i].idx]) == fn) return slots[i].kind;
+        if (slots[i].idx >= 0 &&
+            w64_native_image(reinterpret_cast<uint64_t>(vt + slots[i].idx)) &&
+            reinterpret_cast<uint64_t>(vt[slots[i].idx]) == fn) return slots[i].kind;
     return 0;
 }
 

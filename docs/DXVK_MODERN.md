@@ -127,3 +127,28 @@ graphics, so even a perfect renderer cannot reach emulator
 plausibly change: shader quality/compile, descriptor and recording
 cost, dynamic rendering on TBDR, present pacing. It can also be
 slower, or not boot on the System driver at all.
+
+## dxvk-modern-v2: COM bridge ranges (CI #36 device crash)
+
+First device test crashed twice at the same place: DXVK found the
+System Adreno 825, `CreateDXGIFactory` succeeded, and the first
+guest COM call (`IDXGIFactory::EnumAdapters(0, out)`, vtable
+slot 7) died as "dispatch to unknown guest address".
+`runtime/src/native_call.c` registered only the ELF image
+containing itself -- correct when DXVK 1.9 was statically linked
+into libmain, wrong for shared `libdxvk_dxgi.so` /
+`libdxvk_d3d11.so`. The vtable check missed too, so method
+classification (float args, DXGI desc WCHAR conversion, Present,
+fast context methods) would never have run.
+
+v2 registers libmain plus every loaded DXVK library (DT_NEEDED
+anchor symbols, plus any `libdxvk_*.so` by name) from
+`dl_iterate_phdr` PT_LOAD spans, eagerly at DXVK wiring time,
+logged once as `dxvk-modern-v2 com range ...` /
+`com-libs=2/2`. `libdxvk_d3d10core.so` is not loaded by anything
+and no D3D10 entry point is exposed to the guest, so 2/2 is the
+accurate count; the name match picks it up if that ever changes.
+Vtable slot probes are bounded to the registered images. This is
+the general bridge, no per-method special case -- but it is still
+not device proof: device/swapchain creation is the next thing
+that can fail.

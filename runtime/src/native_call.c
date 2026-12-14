@@ -29,12 +29,47 @@ void hp_swapchain_desc_log(void *sc, const char *when);                /* gfx/hp
 
 enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16 };
 
-/* ---- the native image: code range (call targets) and whole range (vtables) ---- */
-static uint64_t g_code_lo, g_code_hi, g_img_lo, g_img_hi;
+/* ---- the native images: code ranges (call targets), whole ranges (vtables) ----
+ * dxvk-modern-v2 (CI #36 device crash): this used to register ONLY
+ * the image containing range_init. That was correct while DXVK 1.9
+ * was statically linked into libmain; DXVK 3.2.1 lives in
+ * libdxvk_dxgi.so + libdxvk_d3d11.so (DT_NEEDED from libmain, so
+ * both are loaded before any libmain code runs), and the first
+ * guest COM call -- IDXGIFactory::EnumAdapters(0, out), vtable
+ * slot 7, right after CreateDXGIFactory succeeded -- died as
+ * "dispatch to unknown guest address". The vtable check in
+ * kind_of() missed the same way, so classification (float args,
+ * DXGI desc WCHAR conversion, Present, fast context methods)
+ * would never have run either.
+ *
+ * Now every image that can own a guest-visible COM object is
+ * registered: libmain itself (host COM shims, and the whole of
+ * DXVK in the static host build), each DXVK library found by its
+ * DT_NEEDED anchor symbol, and any other loaded libdxvk_*.so by
+ * name (belt and braces if an anchor ever resolves to a PLT stub,
+ * and it picks up libdxvk_d3d10core.so if something ever loads
+ * it -- today nothing does: no DT_NEEDED references it and no
+ * D3D10 entry point is exposed to the guest, D3D10 interfaces
+ * live inside libdxvk_d3d11.so). Ranges come from dl_iterate_phdr
+ * PT_LOAD spans, so ASLR, stripped symbols and 16-KiB pages do
+ * not matter. Guest PE VAs and the HLE sentinel range are
+ * reserved far from host mappings, so a host code address can
+ * never be mistaken for guest code. */
+#include "native_ranges.h"
+/* Addresses only, never called through these declarations: the
+ * anchors libmain is DT_NEEDED-linked against (gfx/hp_d3d11.cpp
+ * has the real prototypes). */
+extern void D3D11CreateDevice(void);
+extern void CreateDXGIFactory1(void);
+
+static w64_native_range_t g_ranges[W64_NATIVE_RANGES_MAX];
+static int g_nranges;
+static int g_ranges_ready;          /* atomic: fast path reads it lock-free */
+static pthread_once_t g_ranges_once = PTHREAD_ONCE_INIT;
+
 static int phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
 {
-    (void)size;
-    uint64_t me = (uint64_t)(uintptr_t)data;
+    (void)size; (void)data;
     uint64_t lo = ~0ull, hi = 0, clo = ~0ull, chi = 0;
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr) *p = &info->dlpi_phdr[i];
@@ -44,21 +79,61 @@ static int phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
         if (b > hi) hi = b;
         if (p->p_flags & PF_X) { if (a < clo) clo = a; if (b > chi) chi = b; }
     }
-    if (me >= clo && me < chi) { g_img_lo = lo; g_img_hi = hi; g_code_lo = clo; g_code_hi = chi; return 1; }
+    if (!chi) return 0;
+    const char *path = info->dlpi_name ? info->dlpi_name : "";
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    uint64_t me = (uint64_t)(uintptr_t)&phdr_cb;
+    uint64_t d3d11 = (uint64_t)(uintptr_t)&D3D11CreateDevice;
+    uint64_t dxgi = (uint64_t)(uintptr_t)&CreateDXGIFactory1;
+    const char *name = NULL;
+    int is_dxvk = 0;
+    if (me >= clo && me < chi) name = "libmain";
+    else if (d3d11 >= clo && d3d11 < chi) { name = "libdxvk_d3d11.so"; is_dxvk = 1; }
+    else if (dxgi >= clo && dxgi < chi) { name = "libdxvk_dxgi.so"; is_dxvk = 1; }
+    else if (strstr(base, "libdxvk_")) { name = base; is_dxvk = 1; }
+    if (name)
+        g_nranges = w64_ranges_add(g_ranges, g_nranges, W64_NATIVE_RANGES_MAX,
+                                   clo, chi, lo, hi, name, is_dxvk);
     return 0;
 }
-static void range_init(void)
+static void range_init_once(void)
 {
-    dl_iterate_phdr(phdr_cb, (void *)(uintptr_t)&range_init);
-    if (!g_code_hi) w64_fatal(NULL, "native_call: own image not found");
+    dl_iterate_phdr(phdr_cb, NULL);
+    int own = 0, dxvk = 0;
+    for (int i = 0; i < g_nranges; i++) { if (g_ranges[i].is_dxvk) dxvk++; else own++; }
+    if (!own) w64_fatal(NULL, "native_call: own image not found");
+    /* Sparse, once: the device log proves exactly which libraries
+     * the COM bridge recognises before the guest calls into them. */
+    for (int i = 0; i < g_nranges; i++)
+        w64_log_error("[dxvk] dxvk-modern-v2 com range %s code %#llx-%#llx image %#llx-%#llx",
+                      g_ranges[i].name,
+                      (unsigned long long)g_ranges[i].code_lo, (unsigned long long)g_ranges[i].code_hi,
+                      (unsigned long long)g_ranges[i].img_lo, (unsigned long long)g_ranges[i].img_hi);
+    w64_log_error("[dxvk] dxvk-modern-v2 com-libs=%d/2 ranges=%d cutscene=missing gpu-profiler=dropped cache=dxvk321",
+                  dxvk, g_nranges);
+#ifdef __ANDROID__
+    if (dxvk < 2)
+        w64_log_error("[dxvk] dxvk-modern-v2 FAILED com range registration: %d/2 DXVK libraries found; "
+                      "guest COM calls into the missing library will not be recognised", dxvk);
+#endif
+    __atomic_store_n(&g_ranges_ready, 1, __ATOMIC_RELEASE);
 }
+static void range_init(void) { pthread_once(&g_ranges_once, range_init_once); }
+/* gfx/dxvk_modern/hp_platform.cpp: register eagerly at DXVK wiring
+ * time, so the ranges are in the log before the guest starts. */
+void w64_native_ranges_init(void) { range_init(); }
 int w64_native_code(uint64_t va)
 {
-    if (!g_code_hi) range_init();
-    /* lifted guest code never shares addresses with the host image */
-    return va >= g_code_lo && va < g_code_hi;
+    if (!__atomic_load_n(&g_ranges_ready, __ATOMIC_ACQUIRE)) range_init();
+    /* lifted guest code never shares addresses with a host image */
+    return w64_ranges_code(g_ranges, g_nranges, va);
 }
-int w64_native_image(uint64_t va) { if (!g_code_hi) range_init(); return va >= g_img_lo && va < g_img_hi; }
+int w64_native_image(uint64_t va)
+{
+    if (!__atomic_load_n(&g_ranges_ready, __ATOMIC_ACQUIRE)) range_init();
+    return w64_ranges_image(g_ranges, g_nranges, va);
+}
 
 /* ---- method address -> kind, filled on first call ---- */
 #define KBITS 14
@@ -117,7 +192,12 @@ typedef uint64_t (*ncall_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, ui
  * avoiding 768-byte SeCpu<->CPU + XMM copy on thousands of per-frame D3D11 calls. */
 int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
 {
-    if (__builtin_expect(!g_code_hi || fn < g_code_lo || fn >= g_code_hi, 0))
+    /* dxvk-modern-v2: hot COM methods live in libdxvk_d3d11.so, not
+     * libmain; the range list is a handful of entries, ready flag
+     * first so an uninitialised bridge falls to the generic path
+     * (which initialises it) instead of racing dl_iterate_phdr. */
+    if (__builtin_expect(!__atomic_load_n(&g_ranges_ready, __ATOMIC_ACQUIRE) ||
+                         !w64_ranges_code(g_ranges, g_nranges, fn), 0))
         return 0;
     uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 13)) & 511u;
     int kind = 0;
