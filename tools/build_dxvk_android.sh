@@ -344,6 +344,46 @@ patch("src/dxvk/dxvk_adapter.cpp",
       "    return device;\n"
       "  }")
 
+# ---- Qualcomm float controls (dxvk-modern-v4) -----------------------
+# CI #38 device evidence: menu text visible, menu background and
+# gameplay black, thousands of presents and full scene COM traffic,
+# with the first pipeline failure only after Syria load. The proven
+# 1.9 port already documented this driver family: Qualcomm
+# proprietary fragment shaders with SignedZeroInfNanPreserve read
+# gl_FragCoord as (0,0), collapsing fullscreen SV_Position post
+# passes to one texel (gfx/dxvk/prepare.py). 3.2.1 removed
+# d3d11.floatControls and copies the vk12 signed-zero properties
+# with no Qualcomm exception; dxvk_shader_ir.cpp also gates
+# floatControls2 on SupportsSzInfNanPreserve32. Clearing only the
+# three signed-zero flags on Qualcomm proprietary therefore removes
+# both the legacy execution mode and the floatControls2 path, while
+# leaving Turnip, rounding and denorm modes untouched. DXVK's shader
+# cache key includes the full shader options, so old entries are not
+# reused. One diagnostic line records the raw properties and final
+# flags; the four depth-only -13 pipelines are a separate item.
+patch("src/dxvk/dxvk_device.cpp",
+      "    if (m_features.khrShaderFloatControls2.shaderFloatControls2)\n"
+      "      m_shaderOptions.spirv.set(DxvkShaderSpirvFlag::SupportsFloatControls2);\n",
+      "    if (m_features.khrShaderFloatControls2.shaderFloatControls2)\n"
+      "      m_shaderOptions.spirv.set(DxvkShaderSpirvFlag::SupportsFloatControls2);\n\n"
+      "    {\n"
+      "      bool rottrQualcomm = m_adapter->matchesDriver(VK_DRIVER_ID_QUALCOMM_PROPRIETARY);\n"
+      "      if (rottrQualcomm)\n"
+      "        m_shaderOptions.spirv.clr(DxvkShaderSpirvFlag::SupportsSzInfNanPreserve16,\n"
+      "                                  DxvkShaderSpirvFlag::SupportsSzInfNanPreserve32,\n"
+      "                                  DxvkShaderSpirvFlag::SupportsSzInfNanPreserve64);\n"
+      '      Logger::warn(str::format("dxvk-modern-v4 float-controls=sz-off-qualcomm driverID=", uint32_t(m_properties.vk12.driverID),\n'
+      '        " qualcomm=", rottrQualcomm ? 1 : 0,\n'
+      '        " sz16=", m_properties.vk12.shaderSignedZeroInfNanPreserveFloat16,\n'
+      '        " sz32=", m_properties.vk12.shaderSignedZeroInfNanPreserveFloat32,\n'
+      '        " sz64=", m_properties.vk12.shaderSignedZeroInfNanPreserveFloat64,\n'
+      '        " rte32=", m_properties.vk12.shaderRoundingModeRTEFloat32,\n'
+      '        " denormFlush32=", m_properties.vk12.shaderDenormFlushToZeroFloat32,\n'
+      '        " denormIndependence=", uint32_t(m_properties.vk12.denormBehaviorIndependence),\n'
+      '        " fc2=", m_features.khrShaderFloatControls2.shaderFloatControls2,\n'
+      '        " spirv=", m_shaderOptions.spirv.raw(), " cutscene=missing"));\n'
+      "    }\n")
+
 print("DXVK 3.2.1 Android patches applied")
 PY
 

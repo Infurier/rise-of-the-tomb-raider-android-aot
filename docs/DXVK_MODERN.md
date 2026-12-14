@@ -188,3 +188,29 @@ caches and drivers are untouched, cutscene stretch is still
 missing. Remaining risk is real: shared-device behaviour,
 swap-chain creation, first Present, resume and Turnip are all
 still unproven on device.
+
+## dxvk-modern-v4: Qualcomm signed-zero float controls (CI #38 black scene)
+
+CI #38 booted and presented on the System Adreno 825: menu text
+visible, menu background and gameplay black, 5,096 presents, full
+scene COM traffic, no crash. The four `-13` pipeline failures are
+depth-only in effect (VS-only D16; three D24S8+B10G11R11 with color
+write mask 0), cached null and never retried, and the first occurs
+only after Syria load at present 4654 — they cannot explain the
+already-black menu and are not claimed fixed here.
+
+The dropped 1.9 workaround above is the evidence-supported suspect:
+Qualcomm proprietary SignedZeroInfNanPreserve fragment shaders read
+`gl_FragCoord` as `(0,0)`, collapsing fullscreen `SV_Position` post
+passes. Pinned 3.2.1 copies the vk12 signed-zero properties with no
+Qualcomm exception (`dxvk_device.cpp` `determineShaderOptions`), and
+`dxvk_shader_ir.cpp` gates floatControls2 on the 32-bit signed-zero
+flag. v4 clears only Sz16/32/64 on Qualcomm proprietary, leaving
+Turnip, rounding and denorm modes untouched, and logs one
+`dxvk-modern-v4 float-controls=sz-off-qualcomm` line with driver ID,
+raw properties and final SPIR-V flags. DXVK's shader cache key
+includes the full shader options, so old entries are not reused.
+This is a decisive device test, not proof: if still black, rounding/
+denorm modes, the DXVK 3.x descriptor/SPIR-V path on this driver, and
+the depth-only pipeline failures remain separate suspects. Cutscene
+stretch is still missing; graphics are untouched.
