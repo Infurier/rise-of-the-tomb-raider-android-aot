@@ -173,7 +173,7 @@ public class RottrActivity extends SDLActivity {
     static native int nativeRumbleAmplitude();
     static native void nativeRumbleInit(int present, int amplitude, int sdk);
 
-    /* ---- rumble-v1: gamepad motors -> phone vibrator ------------------
+    /* ---- rumble-v2: gamepad motors -> phone vibrator ------------------
      * Native keeps only atomic motor state (xinput.c, XInput + WGI); this
      * activity owns the Vibrator. A 25 ms main-looper poll (one JNI call,
      * atomic loads -- nothing against 61-79 ms game frames, and the
@@ -189,6 +189,12 @@ public class RottrActivity extends SDLActivity {
      *  - zero motors cancel on the next poll (<=25 ms); pause, focus loss
      *    and destroy cancel synchronously, and nothing vibrates while
      *    backgrounded or unfocused even if the game left motors nonzero.
+     * v2: the native level is linear (first device effect left=6682 ->
+     * 26/255, barely felt on a phone LRA), so RumbleCurve applies a
+     * nonzero floor + gamma 0.6 on the phone side only (26 -> 101,
+     * 128 -> 185, 255 -> 255, 0 -> 0). Native already logs the raw
+     * motors on its first nonzero call; the first nonzero poll here logs
+     * the native amplitude it observed beside the mapped phone amplitude.
      * No amplitude control: same on/off behaviour at DEFAULT_AMPLITUDE.
      * No vibrator or any failure: logged once, rumble off, never a crash. */
     private static final long RUMBLE_POLL_MS = 25;
@@ -200,6 +206,7 @@ public class RottrActivity extends SDLActivity {
     private boolean rumbleResumed;
     private boolean rumbleFocused = true;
     private boolean rumbleErrorLogged;
+    private boolean rumbleFirstLogged;
     private int rumbleCurrent;          // amplitude now playing, 0 = off
     private long rumbleIssuedMs;
     private final Handler rumbleHandler = new Handler(Looper.getMainLooper());
@@ -222,15 +229,16 @@ public class RottrActivity extends SDLActivity {
             rumbleAmplitude = vibrator != null && vibrator.hasAmplitudeControl();
         } catch (Throwable t) {
             vibrator = null;
-            Log.w("ROTTRRecomp", "[rumble] rumble-v1 vibrator lookup failed: " + t);
+            Log.w("ROTTRRecomp", "[rumble] rumble-v2 vibrator lookup failed: " + t);
         }
-        Log.i("ROTTRRecomp", "[rumble] rumble-v1 vibrator=" + (vibrator != null ? 1 : 0)
-                + " amplitude-control=" + (rumbleAmplitude ? 1 : 0));
+        Log.i("ROTTRRecomp", "[rumble] rumble-v2 vibrator=" + (vibrator != null ? 1 : 0)
+                + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
+                + " curve=floor48+gamma0.6");
         try {
             nativeRumbleInit(vibrator != null ? 1 : 0, rumbleAmplitude ? 1 : 0,
                     Build.VERSION.SDK_INT);
         } catch (Throwable t) {
-            Log.w("ROTTRRecomp", "[rumble] rumble-v1 native init failed: " + t);
+            Log.w("ROTTRRecomp", "[rumble] rumble-v2 native init failed: " + t);
         }
     }
 
@@ -252,7 +260,7 @@ public class RottrActivity extends SDLActivity {
         } catch (Throwable t) {
             if (!rumbleErrorLogged) {
                 rumbleErrorLogged = true;
-                Log.w("ROTTRRecomp", "[rumble] rumble-v1 native poll failed, rumble off: " + t);
+                Log.w("ROTTRRecomp", "[rumble] rumble-v2 native poll failed, rumble off: " + t);
             }
             stopRumble();
             vibrator = null;
@@ -260,7 +268,17 @@ public class RottrActivity extends SDLActivity {
         }
         if (amp < 0) amp = 0;
         if (amp > 255) amp = 255;
-        if (!rumbleAmplitude && amp > 0) amp = 255;   // on/off only: no re-issue churn
+        int nativeAmp = amp;
+        // rumble-v2 curve only where amplitude is real; on/off actuators
+        // keep one level so a ramp cannot churn re-issues.
+        if (amp > 0) amp = rumbleAmplitude ? RumbleCurve.phoneAmplitude(amp) : 255;
+        if (nativeAmp > 0 && !rumbleFirstLogged) {
+            rumbleFirstLogged = true;
+            Log.i("ROTTRRecomp", "[rumble] rumble-v2 first nonzero native-amplitude="
+                    + nativeAmp + " phone-amplitude=" + amp
+                    + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
+                    + " (raw motors in runtime.log first nonzero line)");
+        }
         if (amp == 0) {
             if (rumbleCurrent != 0) stopRumble();
             return;
@@ -277,17 +295,34 @@ public class RottrActivity extends SDLActivity {
         } catch (Throwable t) {
             if (!rumbleErrorLogged) {
                 rumbleErrorLogged = true;
-                Log.w("ROTTRRecomp", "[rumble] rumble-v1 vibrate failed, rumble off: " + t);
+                Log.w("ROTTRRecomp", "[rumble] rumble-v2 vibrate failed, rumble off: " + t);
             }
             stopRumble();
             vibrator = null;
         }
     }
 
+    /* driver-cache-v1: cache namespace for an explicitly selected
+     * non-System driver, or null for the legacy Auto/System location.
+     * A custom import lives in filesDir/drivers/drv_<import time>/, so
+     * its directory name is already a stable, unique per-import id:
+     * re-importing a driver gets a fresh cache instead of trusting a
+     * blob an earlier build of it wrote. */
+    private static String driverCacheKey(String mode, String customDir) {
+        if ("turnip".equals(mode)) return "bundled-turnip";
+        if (!"custom".equals(mode)) return null;
+        String base = customDir != null ? new File(customDir).getName() : "";
+        base = base.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (base.isEmpty() || ".".equals(base) || "..".equals(base)) {
+            base = Integer.toHexString(String.valueOf(customDir).hashCode());
+        }
+        return "custom-" + base;
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (mSurface == null) return;
-        initRumble();   // rumble-v1; polling starts in onResume
+        initRumble();   // rumble-v2; polling starts in onResume
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
         padPopup = (in != null && in.hasExtra("pad_popup")) ? in.getBooleanExtra("pad_popup", true)
@@ -434,28 +469,70 @@ public class RottrActivity extends SDLActivity {
         File vkTmp = new File(getCacheDir(), "adrenotools");
         vkTmp.mkdirs();
         nativeSetenv("ROTTR_VK_TEMP_DIR", vkTmp.getAbsolutePath());
-        File mesaCache = new File(getCacheDir(), "mesa_cache");
-        mesaCache.mkdirs();
-        nativeSetenv("ROTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
         String vkMode = (in != null && in.hasExtra("vk_driver")) ? in.getStringExtra("vk_driver") : null;
+        String selectedMode;
+        String customDir = null;
         if ("custom".equals(vkMode)) {
+            selectedMode = "custom";
+            customDir = in.getStringExtra("vk_dir");
             nativeSetenv("ROTTR_VK_DRIVER", "custom");
-            nativeSetenv("ROTTR_VK_DRIVER_DIR", in.getStringExtra("vk_dir"));
+            nativeSetenv("ROTTR_VK_DRIVER_DIR", customDir);
             nativeSetenv("ROTTR_VK_DRIVER_LIB", in.getStringExtra("vk_lib"));
             nativeSetenv("ROTTR_VK_DRIVER_NAME", in.getStringExtra("vk_name"));
         } else if (vkMode != null) {
+            selectedMode = vkMode;
             nativeSetenv("ROTTR_VK_DRIVER", vkMode);
         } else {
             VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, prefs);
             if (cd != null) {
+                selectedMode = "custom";
+                customDir = cd.dirPath;
                 nativeSetenv("ROTTR_VK_DRIVER", "custom");
                 nativeSetenv("ROTTR_VK_DRIVER_DIR", cd.dirPath);
                 nativeSetenv("ROTTR_VK_DRIVER_LIB", cd.libName);
                 nativeSetenv("ROTTR_VK_DRIVER_NAME", cd.name);
             } else {
-                nativeSetenv("ROTTR_VK_DRIVER", prefs.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
+                selectedMode = prefs.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+                nativeSetenv("ROTTR_VK_DRIVER", selectedMode);
             }
         }
+        /* driver-cache-v1: one vk_pipeline.cache + DXVK state cache in the
+         * user dir was shared by every driver, and the pipeline-cache save
+         * renames over that single file -- so trying a custom driver handed
+         * it the System driver's opaque blob and then destroyed the System
+         * cache it would return to (17 MB on the 2026-12-15 device log).
+         * Vulkan says a driver must ignore an incompatible cache header, so
+         * this is not claimed as the Turnip glitch cause; it is the proven
+         * cache-loss/foreign-blob bug, and separating it also makes the
+         * next custom-driver test clean evidence either way.
+         * Explicit Turnip/custom get user/dxvk_cache/<key>/ plus their own
+         * mesa_cache/<key>/ (both already covered by Clear Cache); DXVK log
+         * and config stay in the user dir. Auto/System deliberately keep
+         * the legacy paths, so the proven-clean System cache is not thrown
+         * away or recompiled. DXVK_STATE_CACHE_PATH is set explicitly on
+         * every launch, legacy user dir included (native only defaults it
+         * when unset): onDestroy kills the :game process, but even a
+         * somehow-reused process can then never retain a previous custom
+         * driver's cache path into an Auto/System launch. Residual:
+         * selection is known here, the loaded driver only natively, so a
+         * custom driver that fails its native probe and falls back to
+         * System writes into its own namespace, never into the legacy
+         * System cache. */
+        String cacheKey = driverCacheKey(selectedMode, customDir);
+        File mesaCache = cacheKey == null ? new File(getCacheDir(), "mesa_cache")
+                : new File(new File(getCacheDir(), "mesa_cache"), cacheKey);
+        mesaCache.mkdirs();
+        nativeSetenv("ROTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
+        String userExtra = in != null ? in.getStringExtra("user_dir") : null;
+        File user = userExtra != null ? new File(userExtra) : Launcher.userDir(this);
+        File dxvkCache = cacheKey == null ? user
+                : new File(new File(user, "dxvk_cache"), cacheKey);
+        dxvkCache.mkdirs();
+        nativeSetenv("DXVK_STATE_CACHE_PATH", dxvkCache.getAbsolutePath());
+        Log.i("ROTTRRecomp", "[driver] driver-cache-v1 mode=" + selectedMode
+                + " key=" + (cacheKey != null ? cacheKey : "legacy-auto-system")
+                + " dxvk=" + dxvkCache.getAbsolutePath()
+                + " mesa=" + mesaCache.getAbsolutePath());
 
         /* Internal render resolution scaling (preserving exact device aspect ratio) */
         String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "720");
@@ -485,7 +562,7 @@ public class RottrActivity extends SDLActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        // rumble-v1: poll only while resumed; tick() also gates on focus.
+        // rumble-v2: poll only while resumed; tick() also gates on focus.
         rumbleResumed = true;
         rumbleHandler.removeCallbacks(rumblePoll);
         rumbleHandler.post(rumblePoll);
@@ -495,7 +572,7 @@ public class RottrActivity extends SDLActivity {
         // native-touch-v2: backgrounding must never leave a stick,
         // trigger or button held in the game.
         if (padView != null) padView.clearInput("activity pause");
-        // rumble-v1: no vibration in the background, whatever the motors say.
+        // rumble-v2: no vibration in the background, whatever the motors say.
         rumbleResumed = false;
         rumbleHandler.removeCallbacks(rumblePoll);
         stopRumble();
@@ -505,13 +582,13 @@ public class RottrActivity extends SDLActivity {
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus && padView != null) padView.clearInput("window focus loss");
-        rumbleFocused = hasFocus;          // rumble-v1
+        rumbleFocused = hasFocus;          // rumble-v2
         if (!hasFocus) stopRumble();
     }
 
     @Override protected void onDestroy() {
         bootHandler.removeCallbacks(bootPoll);
-        rumbleResumed = false;             // rumble-v1
+        rumbleResumed = false;             // rumble-v2
         rumbleHandler.removeCallbacks(rumblePoll);
         stopRumble();
         padHandler.removeCallbacks(hidePadPopup);

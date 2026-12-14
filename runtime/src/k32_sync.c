@@ -725,16 +725,23 @@ static void srw_unlock_s(srw_t *s)
 }
 static void AcquireSRWLockExclusive_(CPU *c) { srw_lock_x(srw_of(A(0))); RETV(); }
 static void AcquireSRWLockShared_(CPU *c) { srw_lock_s(srw_of(A(0))); RETV(); }
-static void ReleaseSRWLockExclusive_(CPU *c) { srw_unlock_x(srw_of(A(0))); RETV(); }
-static void ReleaseSRWLockShared_(CPU *c) { srw_unlock_s(srw_of(A(0))); RETV(); }
-static void TryAcquireSRWLockExclusive_(CPU *c)
+/* cpu-perf-v3: same bodies, exported for core.c's zero-copy fast HLE
+ * (TryAcquireSRWLockExclusive ~170-260k and its Release ~140-170k per
+ * 10 s window in the CI #31 log; both non-blocking, one atomic op on the
+ * uncontended path). Blocking Acquire* stays generic: not in the hot
+ * list, and a fast blocking wait would sit outside the dispatch()
+ * slot/park bookkeeping for no proven gain. */
+void w64_srw_release_x_guest(uint64_t p) { srw_unlock_x(srw_of(p)); }
+int w64_srw_try_x_guest(uint64_t p)
 {
-    srw_t *s = srw_of(A(0));
+    srw_t *s = srw_of(p);
     uint32_t z = 0;
-    int ok = atomic_compare_exchange_strong_explicit(
+    return atomic_compare_exchange_strong_explicit(
         &s->state, &z, SRW_WRITER, memory_order_acquire, memory_order_relaxed);
-    RET(ok);
 }
+static void ReleaseSRWLockExclusive_(CPU *c) { w64_srw_release_x_guest(A(0)); RETV(); }
+static void ReleaseSRWLockShared_(CPU *c) { srw_unlock_s(srw_of(A(0))); RETV(); }
+static void TryAcquireSRWLockExclusive_(CPU *c) { RET(w64_srw_try_x_guest(A(0))); }
 static void TryAcquireSRWLockShared_(CPU *c)
 {
     srw_t *s = srw_of(A(0));

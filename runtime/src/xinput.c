@@ -120,11 +120,11 @@ void w64_rumble_set(int source, uint16_t left, uint16_t right)
     static int seen_call[2], seen_nonzero[2];
     const char *name = source == W64_RUMBLE_WGI ? "wgi" : "xinput";
     if (!__atomic_exchange_n(&seen_call[source], 1, __ATOMIC_RELAXED))
-        w64_log_error("[rumble] rumble-v1 first %s rumble call left=%u right=%u",
+        w64_log_error("[rumble] rumble-v2 first %s rumble call left=%u right=%u",
                       name, left, right);
     if ((left || right) &&
         !__atomic_exchange_n(&seen_nonzero[source], 1, __ATOMIC_RELAXED))
-        w64_log_error("[rumble] rumble-v1 first nonzero %s left=%u right=%u amplitude=%d",
+        w64_log_error("[rumble] rumble-v2 first nonzero %s left=%u right=%u amplitude=%d",
                       name, left, right, w64_rumble_amplitude(left, right));
 }
 
@@ -245,7 +245,7 @@ static void XInputEnable_(CPU *c)
     if (was != on) {
         static unsigned n;
         if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 8)
-            w64_log_error("[rumble] rumble-v1 XInputEnable(%d)%s", on,
+            w64_log_error("[rumble] rumble-v2 XInputEnable(%d)%s", on,
                           on ? "" : ": xinput motors stopped");
     }
     RETV();

@@ -83,7 +83,7 @@ extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out);
 
 extern void dispatch(CPU *c, uint64_t target);
 extern int w64_native_call_fast_r(uint64_t *r, uint64_t fn);
-extern int w64_hle_call_fast_r(uint64_t *r, uint64_t target);   /* core.c, cpu-perf-v2 */
+extern int w64_hle_call_fast_r(uint64_t *r, uint8_t (*xmm)[16], uint64_t target);  /* core.c, cpu-perf-v3 */
 
 /* ---- register sync between w64 CPU and Cranelift SeCpu ---- */
 static inline void sync_w64_to_se(SeCpu *sc, const CPU *c)
@@ -166,12 +166,17 @@ static int32_t se_xgetbv_cb(void *ctx, uint32_t xcr, uint64_t *out)
 static int32_t se_dispatch_bridge(SeCpu *sc, uint64_t target)
 {
     uint64_t ret_addr = rd64(sc->r[4]);
-    if (__builtin_expect(w64_native_call_fast_r(sc->r, target), 1)) {
-        sc->rip = ret_addr;
-        return SE_OK;
-    }
-    /* cpu-perf-v2: time + critical-section HLE without the CPU/XMM sync. */
-    if (w64_hle_call_fast_r(sc->r, target)) {
+    /* cpu-perf-v3: sentinels first, the same precedence dispatch() itself
+     * uses -- HLE is 55-90k calls/frame against 12-27k COM in the CI #31
+     * log, and every HLE call used to pay a w64_native_call_fast_r call
+     * just to fail its range check. A sentinel that is not fast goes
+     * straight to generic dispatch, never to the native path. */
+    if (__builtin_expect(W64_IS_SENTINEL(target), 1)) {
+        if (w64_hle_call_fast_r(sc->r, sc->xmm, target)) {
+            sc->rip = ret_addr;
+            return SE_OK;
+        }
+    } else if (__builtin_expect(w64_native_call_fast_r(sc->r, target), 1)) {
         sc->rip = ret_addr;
         return SE_OK;
     }

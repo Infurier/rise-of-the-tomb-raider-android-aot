@@ -1840,6 +1840,19 @@ replace("src/dxvk/dxvk_context.cpp",
 # frames only; no steady-state cost. gap = span - gfx - cs is the GPU time
 # between timestamped passes (starvation/barriers), which was 14-17 ms of
 # the heavy snapshots and must not be read as shader time.
+# VERDICT (CI #31 log, 65 snapshots, 862 logged attachments): GENERAL is
+# REJECTED. Every colour attachment is /2 COLOR_ATTACHMENT_OPTIMAL
+# (c122 B10G11R11_UFLOAT, c97 RGBA16F, c92 RGBA16_SNORM, c9 R8, c64
+# A2B10G10R10, c100 R32F), depth is d129 D24S8 in /3 or /1000117000
+# DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL, the 8192x4096 shadow map
+# d124 D16/3; not one /1 GENERAL, and att.layout is the layout used while
+# rendering (pickLayout), so no attachment forfeits compression that way.
+# The profiler stays ONE more build anyway: gap grew to 13-28 ms of the
+# heavy snapshots (span 57-95, gfx 32-67, cs 7-12), i.e. untimestamped
+# starvation/barriers/transfers is now the open question, and CI #32's
+# CPU work can only be judged on the GPU side against these same
+# snapshots. One waitForIdle hitch per 300 presents; drop HP_GPU_PROF
+# after that comparison.
 replace("src/dxvk/dxvk_context.cpp",
         "        m_profEntries.push_back({ 'G', qs, 2048, fbSize.width, fbSize.height, nc, 0, lc, ld, std::string() });\n",
         "        std::string hpFmts;\n"
@@ -1872,19 +1885,31 @@ replace("src/dxvk/dxvk_renderpass.cpp",
         "      Logger::info(\"hp: TBDR read-only depth VK_ATTACHMENT_STORE_OP_NONE enabled\");\n"
         "    Logger::warn(\"gfx-perf-v2 tbdr-opt rp-opt2 robust-off async+pipeline-cache (DXVK 1.9.2b, no graphics cuts)\");\n")
 
-# ---- cutscene-stretch-v1: pillarbox crop in the present blit ------------------
+# ---- cutscene-stretch-v2: pillarbox crop in the present blit ------------------
 # Device screenshots (2026-12-15): menu and gameplay fill the 960x448
 # swapchain, the cinematic is centred with black side bars (123 px each side
 # of a 2048x945 screenshot = 57-58 px of 960, exactly symmetric, picture
 # 1.89:1 -- not 16:9, so no assumed aspect is safe). The bars are in the
 # finished back buffer, so the clean runtime fix is in DXVK's own present
 # blit, which already takes a source rect: sample 12 full-width scanlines
-# of the back buffer every 4th present (12*960*4 = 46 KB, copied in the
+# of the back buffer every 2nd present (12*960*4 = 46 KB, copied in the
 # present command list, read back only after its fence signals -- never a
-# wait, never a full-frame readback), apply the strict symmetric-bar +
-# real-content criteria and hysteresis in hp_cutscene.h (unit-tested), and
-# crop the blit source only while bars are proven. Gameplay, menus, loading
-# and dark scenes do not pass the criteria; HP_CUTSCENE_STRETCH=0 opts out.
+# wait, never a full-frame readback, and a still-pending fence skips the
+# sample, so it self-throttles when the GPU is behind; v1's every-4th plus
+# 3 strict samples with resets was the seconds-long onset the user saw).
+# hp_cutscene.h (unit-tested) latches: strict symmetric-bar + real-content
+# proof to start, held through dark shots/fades/black frames, released
+# only on 4 consecutive lit-to-both-edges samples. Gameplay, menus,
+# loading and dark scenes never start it; HP_CUTSCENE_STRETCH=0 opts out.
+# Blur check (CI #31, user felt graphics lower): nothing here or in
+# gfx-perf-v2 can blur gameplay. Not cropping passes the stock empty
+# VkRect2D, so the blitter takes the identical path, shader and sampler
+# as CI #30 (prepare.py patches no blitter code at all); stencil
+# DONT_CARE only fires where there is no stencil aspect (the D16 shadow
+# map; scene depth is D24S8); -O3 has no -ffast-math and records the same
+# Vulkan work. Log confirms 960x448, 8192x4096 shadow, same registry.
+# The one real resample is the crop itself: 844x448 stretched to 960 wide
+# by the stock linear sampler, i.e. the requested stretch, cutscene only.
 # Android touch/HUD overlays are not in this image and do not move; the
 # game's own cursor, if shown in a cropped cinematic, would be stretched
 # with the picture while tap mapping stays in swapchain coordinates.
@@ -1932,13 +1957,15 @@ replace("src/d3d11/d3d11_swapchain.cpp",
       static_cast<const uint8_t*>(m_hpCutBuf->mapPtr(0)), 12,
       int(m_hpCutW), int(m_hpCutW * 4));
     if (m_hpCut.feed(d))
-      Logger::warn(str::format("cutscene-stretch-v1 ", m_hpCut.activeBar ? "ON" : "OFF",
+      Logger::warn(str::format("cutscene-stretch-v2 ", m_hpCut.activeBar ? "ON" : "OFF",
         " bar=", m_hpCut.activeBar, "px of ", m_hpCutW, "x", m_hpCutH,
-        " (sample left=", d.left, " right=", d.right, " content=", d.contentPct, "%)"));
+        " reason=", m_hpCut.reason,
+        " (sample left=", d.left, " right=", d.right, " content=", d.contentPct,
+        "% lit=", d.litPct, "% edgeRows=", d.edgeRowsL, "/", d.edgeRowsR, ")"));
   }
 
   void D3D11SwapChain::HpCutSample() {
-    if (!HpCutEnabled() || m_hpCutPending || (m_hpCutPresents++ % 4) != 0)
+    if (!HpCutEnabled() || m_hpCutPending || (m_hpCutPresents++ % 2) != 0)
       return;
     const auto& info = m_swapImage->info();
     if (m_hpCutBuf == nullptr || m_hpCutW != info.extent.width || m_hpCutH != info.extent.height) {
@@ -1956,8 +1983,8 @@ replace("src/d3d11/d3d11_swapchain.cpp",
       m_hpCutFence = new sync::Fence();
       if (!m_hpCutLogged) {
         m_hpCutLogged = true;
-        Logger::warn(str::format("cutscene-stretch-v1 armed ", m_hpCutW, "x", m_hpCutH,
-          " (12 scanlines every 4 presents, crop only on proven symmetric bars)"));
+        Logger::warn(str::format("cutscene-stretch-v2 armed ", m_hpCutW, "x", m_hpCutH,
+          " (12 scanlines every 2 presents, latch on proven bars, off only on sustained bars-gone)"));
       }
     }
     for (uint32_t r = 0; r < 12; r++) {

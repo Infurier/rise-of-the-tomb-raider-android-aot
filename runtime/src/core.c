@@ -322,22 +322,9 @@ w64_fn w64_find(const char *dll, const char *name)
     return NULL;
 }
 
-/* cpu-perf-v2 zero-copy fast HLE ids, classified ONCE by name when a slot
- * is created (never a strcmp per call). Only handlers that touch no guest
- * state beyond rcx/rax/rsp and never call back into guest code qualify. */
-enum { HF_NONE = 0, HF_QPC, HF_QPF, HF_TICK, HF_TICK64, HF_CS_ENTER, HF_CS_LEAVE, HF_CS_TRY };
-static uint8_t hle_fast_id(const char *name)
-{
-    if (!name) return HF_NONE;
-    if (!strcmp(name, "QueryPerformanceCounter")) return HF_QPC;
-    if (!strcmp(name, "QueryPerformanceFrequency")) return HF_QPF;
-    if (!strcmp(name, "GetTickCount")) return HF_TICK;
-    if (!strcmp(name, "GetTickCount64")) return HF_TICK64;
-    if (!strcmp(name, "EnterCriticalSection")) return HF_CS_ENTER;
-    if (!strcmp(name, "LeaveCriticalSection")) return HF_CS_LEAVE;
-    if (!strcmp(name, "TryEnterCriticalSection")) return HF_CS_TRY;
-    return HF_NONE;
-}
+/* cpu-perf-v2/v3 zero-copy fast HLE ids + CRT/math bodies, classified
+ * ONCE by name when a slot is created (never a strcmp per call). */
+#include "hle_fast_v3.h"
 typedef struct { w64_fn fn; const char *dll, *name; uint8_t fast; } slot_t;
 static slot_t g_slots[W64_SENT_SLOTS];
 static uint32_t g_nslots;
@@ -550,6 +537,18 @@ unsigned long long g_perf_hle;
  * [hle-top] every 10 s. Per call: two TLS adds and a compare. */
 static uint32_t g_hle_samples[W64_SENT_SLOTS];
 static __thread uint32_t t_hle_pending, t_hle_seq;
+/* cpu-perf-v3: exact (batched, like the total) fast-path call count, so
+ * [hle-top] proves on device how much of the window skipped the generic
+ * sync instead of inferring it from the sampled names. */
+static unsigned long long g_hle_fast_total;
+static __thread uint32_t t_hle_fast_pending;
+static inline void hle_fast_count(void)
+{
+    if (++t_hle_fast_pending >= 1024) {
+        t_hle_fast_pending = 0;
+        __atomic_fetch_add(&g_hle_fast_total, 1024, __ATOMIC_RELAXED);
+    }
+}
 static inline void hle_count(uint64_t i)
 {
     if (++t_hle_pending >= 1024) {
@@ -561,27 +560,36 @@ static inline void hle_count(uint64_t i)
         __atomic_fetch_add(&g_hle_samples[i], 1, __ATOMIC_RELAXED);
 }
 
-/* cpu-perf-v2 zero-copy fast HLE, the HLE twin of w64_native_call_fast_r:
- * time queries and critical sections run directly on SeCpu.r[16], skipping
- * the 384-byte SeCpu->CPU sync, dispatch() bookkeeping and the 384-byte
- * sync back (XMM included) that every import used to pay. Same handler
- * bodies (w64_qpc / w64_cs_*_guest). Falls back to generic dispatch
- * before first Present (boot-imp trace intact), under W64_TRACE, and
- * whenever a cooperative SuspendThread is pending on this thread, so a
- * QPC/CS spin can never starve the park protocol. r: 0=rax 1=rcx 4=rsp. */
+/* cpu-perf-v2/v3 zero-copy fast HLE, the HLE twin of
+ * w64_native_call_fast_r: time, critical sections, SRW try/release and
+ * the hot CRT/math imports (hle_fast_v3.h) run directly on SeCpu.r[16] +
+ * SeCpu.xmm, skipping the 384-byte SeCpu->CPU sync, dispatch()
+ * bookkeeping and the 384-byte sync back (XMM included) that every
+ * import used to pay. Same handler bodies throughout. Falls back to
+ * generic dispatch before first Present (boot-imp trace intact), under
+ * W64_TRACE, and whenever a cooperative SuspendThread is pending on
+ * this thread, so a QPC/CS spin can never starve the park protocol and
+ * the park always sees a freshly synced CPU. A fault inside a fast
+ * memcpy is still crash-diagnosed correctly: on_fault re-syncs from the
+ * active SeCpu (w64_jit_sync_fault), and t_cur_slot below names the
+ * import. r: 0=rax 1=rcx 2=rdx 4=rsp 8=r8. */
 uint64_t w64_qpc(void);                       /* k32_sync.c */
 void w64_cs_enter_guest(uint64_t cs);
 void w64_cs_leave_guest(uint64_t cs);
 int w64_cs_tryenter_guest(uint64_t cs);
-int w64_hle_call_fast_r(uint64_t *r, uint64_t target)
+int w64_srw_try_x_guest(uint64_t p);
+void w64_srw_release_x_guest(uint64_t p);
+int w64_hle_call_fast_r(uint64_t *r, uint8_t (*xmm)[16], uint64_t target)
 {
     uint64_t k = target - HLE_BASE;
     if (__builtin_expect(k >= (uint64_t)W64_SENT_SLOTS * HLE_STRIDE, 0)) return 0;
     uint64_t i = k / HLE_STRIDE;
     uint8_t f = g_slots[i].fast;
-    if (__builtin_expect(f == HF_NONE, 1)) return 0;
+    if (__builtin_expect(f == HF_NONE, 0)) return 0;
     if (w64_trace || !w64_present_started() || (t_reg && t_reg->suspend)) return 0;
-    hle_count(i);
+    hle_count(i);                     /* [hle-top] still sees fast calls */
+    hle_fast_count();
+    t_cur_slot = i;
     switch (f) {
     case HF_QPC:     if (r[1]) wr64(r[1], w64_qpc()); r[0] = 1; break;
     case HF_QPF:     if (r[1]) wr64(r[1], 10000000ull); r[0] = 1; break;
@@ -590,7 +598,9 @@ int w64_hle_call_fast_r(uint64_t *r, uint64_t target)
     case HF_CS_ENTER: w64_cs_enter_guest(r[1]); break;   /* RETV: rax kept */
     case HF_CS_LEAVE: w64_cs_leave_guest(r[1]); break;
     case HF_CS_TRY:  r[0] = (uint64_t)w64_cs_tryenter_guest(r[1]); break;
-    default: return 0;
+    case HF_SRW_TRY_X:     r[0] = (uint64_t)w64_srw_try_x_guest(r[1]); break;
+    case HF_SRW_RELEASE_X: w64_srw_release_x_guest(r[1]); break;  /* RETV */
+    default: return hle_fast_crt(f, r, xmm);   /* pops rsp itself */
     }
     r[4] += 8;
     return 1;
@@ -1002,14 +1012,18 @@ static void hle_top_report(int log_it)
                 top[k] = i; topn[k] = n; break;
             }
     }
+    static unsigned long long fast_last;
+    unsigned long long fast_now = __atomic_load_n(&g_hle_fast_total, __ATOMIC_RELAXED);
+    unsigned long long fast = fast_now - fast_last;
+    fast_last = fast_now;
     if (!total || !log_it) return;   /* boot window drained, not logged */
     char buf[1024]; size_t o = 0;
     for (int k = 0; k < 12 && topn[k] && o < sizeof buf - 96; k++)
         o += (size_t)snprintf(buf + o, sizeof buf - o, " %s~%lluk",
                               g_slots[top[k]].name ? g_slots[top[k]].name : "?",
                               (unsigned long long)topn[k] * 32 / 1000);
-    w64_log_error("[hle-top] cpu-perf-v2 est calls/window (1/32 sampled, total ~%lluk):%s",
-                  total * 32 / 1000, buf);
+    w64_log_error("[hle-top] cpu-perf-v3 est calls/window (1/32 sampled, total ~%lluk, fast %lluk exact):%s",
+                  total * 32 / 1000, fast / 1000, buf);
 }
 
 /* Boot + freeze watchdog. The old one exited at first Present, so the
@@ -1156,7 +1170,7 @@ int w64_run_entry(void)
                                      boot or in game (see watchdog above). */
       if (secs > 0) { pthread_t th; int e = pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs);
                       w64_log_error("[watch] boot+freeze watchdog armed (dump at %ds without Present) (pthread_create=%d)", secs, e); } }
-    w64_log_error("[cpu] cpu-perf-v2 fast-hle=time+critsec hle-sample=1/32 batched-counters=1 (graphics untouched)");
+    w64_log_error("[cpu] cpu-perf-v3 fast-hle=time+critsec+srw-try/release+memcpy/memset/memcmp/strchr+sinf/cosf/tanf/floorf/ceilf/sqrtf/expf/logf/powf/atan2f/fmodf/fabs hle-sample=1/32 batched-counters=1 (graphics untouched, TSO mode unchanged)");
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);
     if (w64_module_attach(&g_mods[0])) w64_fatal(c, "module initialisation failed");
