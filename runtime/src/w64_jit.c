@@ -83,6 +83,7 @@ extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out);
 
 extern void dispatch(CPU *c, uint64_t target);
 extern int w64_native_call_fast_r(uint64_t *r, uint64_t fn);
+extern int w64_hle_call_fast_r(uint64_t *r, uint64_t target);   /* core.c, cpu-perf-v2 */
 
 /* ---- register sync between w64 CPU and Cranelift SeCpu ---- */
 static inline void sync_w64_to_se(SeCpu *sc, const CPU *c)
@@ -166,6 +167,11 @@ static int32_t se_dispatch_bridge(SeCpu *sc, uint64_t target)
 {
     uint64_t ret_addr = rd64(sc->r[4]);
     if (__builtin_expect(w64_native_call_fast_r(sc->r, target), 1)) {
+        sc->rip = ret_addr;
+        return SE_OK;
+    }
+    /* cpu-perf-v2: time + critical-section HLE without the CPU/XMM sync. */
+    if (w64_hle_call_fast_r(sc->r, target)) {
         sc->rip = ret_addr;
         return SE_OK;
     }

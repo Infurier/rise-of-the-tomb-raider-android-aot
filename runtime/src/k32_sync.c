@@ -545,34 +545,37 @@ static inline void cs_leave(cs_lock_t *m)
 static void InitializeCriticalSection_(CPU *c) { memset(AP(0), 0, 40); cs_lock_of(A(0)); RETV(); }
 static void InitializeCriticalSectionAndSpinCount_(CPU *c) { memset(AP(0), 0, 40); cs_lock_of(A(0)); RET(1); }
 static void InitializeCriticalSectionEx_(CPU *c) { memset(AP(0), 0, 40); cs_lock_of(A(0)); RET(1); }
-static void EnterCriticalSection_(CPU *c)
+/* cpu-perf-v2: same bodies, exported so core.c's zero-copy fast HLE path
+ * (SeCpu registers directly, no 768-byte CPU/XMM sync) shares one
+ * implementation with the generic dispatch handlers below. */
+void w64_cs_enter_guest(uint64_t cs)
 {
-    uint64_t cs = A(0), me = w64_thread_id();
+    uint64_t me = w64_thread_id();
     cs_lock_t *m = cs_lock_of(cs);
     cs_enter(m, me);
     wr32(cs + 0xC, m->rec);
     wr64(cs + 0x10, me);
-    RETV();
 }
-static void TryEnterCriticalSection_(CPU *c)
+int w64_cs_tryenter_guest(uint64_t cs)
 {
-    uint64_t cs = A(0), me = w64_thread_id();
+    uint64_t me = w64_thread_id();
     cs_lock_t *m = cs_lock_of(cs);
-    if (!cs_tryenter(m, me)) RET(0);
+    if (!cs_tryenter(m, me)) return 0;
     wr32(cs + 0xC, m->rec);
     wr64(cs + 0x10, me);
-    RET(1);
+    return 1;
 }
-static void LeaveCriticalSection_(CPU *c)
+void w64_cs_leave_guest(uint64_t cs)
 {
-    uint64_t cs = A(0);
     cs_lock_t *m = cs_lock_of(cs);
     uint32_t r = m->rec;
     wr32(cs + 0xC, r > 0 ? r - 1 : 0);
     if (r <= 1) wr64(cs + 0x10, 0);
     cs_leave(m);
-    RETV();
 }
+static void EnterCriticalSection_(CPU *c) { w64_cs_enter_guest(A(0)); RETV(); }
+static void TryEnterCriticalSection_(CPU *c) { RET(w64_cs_tryenter_guest(A(0))); }
+static void LeaveCriticalSection_(CPU *c) { w64_cs_leave_guest(A(0)); RETV(); }
 static void DeleteCriticalSection_(CPU *c)
 {
     cs_lock_t *m = (cs_lock_t *)(uintptr_t)rd64(A(0));

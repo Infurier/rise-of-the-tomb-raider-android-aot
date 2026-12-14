@@ -113,6 +113,9 @@ impl JitEngine {
         self.aot_locked.store(true, Ordering::Release);
         eprintln!("[aot] precompile done ok={} fail={} total={total} locked=1",
             ok.load(Ordering::Relaxed), fail.load(Ordering::Relaxed));
+        let (caps, tso, lrcpc, ldapr) = lower::cpu_perf_v2_stats();
+        eprintln!("[cpu] cpu-perf-v2 caps=c{caps} tso=t{tso} lrcpc={} ldar->ldapr={ldapr} (in-memory only, disk cache unchanged; 0 with lrcpc=1 means the rewrite did not match Cranelift output)",
+            lrcpc as u32);
     }
 
     fn compile_target(&self, target: u64) -> Option<(SeNtFn64, bool)> {

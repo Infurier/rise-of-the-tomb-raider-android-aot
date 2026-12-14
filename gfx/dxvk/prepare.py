@@ -1831,6 +1831,174 @@ replace("src/dxvk/dxvk_context.cpp",
         "    if (m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n"
         "      if (m_profFrame) m_profReadback++;\n")
 
+# ---- gfx-perf-v2: profiler attachment formats/layouts + GPU gap, stencil ops ----
+# The 2026-12-15 log shows the expensive passes but not what they render into:
+# DXVK 1.9 keeps every UAV-capable image in VK_IMAGE_LAYOUT_GENERAL for life
+# (d3d11_texture.cpp OptimizeLayout + DxvkImage::pickLayout), which on a
+# tiling driver can forfeit attachment compression, and only the attachment
+# formats/layouts of the top passes can prove or reject that here. Snapshot
+# frames only; no steady-state cost. gap = span - gfx - cs is the GPU time
+# between timestamped passes (starvation/barriers), which was 14-17 ms of
+# the heavy snapshots and must not be read as shader time.
+replace("src/dxvk/dxvk_context.cpp",
+        "        m_profEntries.push_back({ 'G', qs, 2048, fbSize.width, fbSize.height, nc, 0, lc, ld, std::string() });\n",
+        "        std::string hpFmts;\n"
+        "        for (uint32_t ci = 0; ci < MaxNumRenderTargets; ci++) {\n"
+        "          const DxvkAttachment& att = framebuffer->getColorTarget(ci);\n"
+        "          if (att.view != nullptr)\n"
+        "            hpFmts += \" c\" + std::to_string(int(att.view->info().format)) + \"/\" + std::to_string(int(att.layout));\n"
+        "        }\n"
+        "        if (framebuffer->getDepthTarget().view != nullptr)\n"
+        "          hpFmts += \" d\" + std::to_string(int(framebuffer->getDepthTarget().view->info().format)) + \"/\" + std::to_string(int(framebuffer->getDepthTarget().layout));\n"
+        "        m_profEntries.push_back({ 'G', qs, 2048, fbSize.width, fbSize.height, nc, 0, lc, ld, hpFmts });\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "      if (m_state.gp.shaders.fs != nullptr) e.shader = m_state.gp.shaders.fs->debugName();\n",
+        "      if (m_state.gp.shaders.fs != nullptr) e.shader += \" \" + m_state.gp.shaders.fs->debugName();\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "          \"ms cs=\", int(sumCs * 100) / 100.0, \"ms entries=\", rows.size()));\n",
+        "          \"ms cs=\", int(sumCs * 100) / 100.0, \"ms gap=\", int((spanMs - sumGfx - sumCs) * 100) / 100.0, \"ms entries=\", rows.size()));\n")
+# A depth format without a stencil aspect has no stencil to load or store;
+# say DONT_CARE instead of LOAD/STORE so no driver keeps a stencil tile
+# alive for it. Image-identical by definition (there is no stencil).
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "      desc.stencilLoadOp  = ops.depthOps.loadOpS;\n"
+        "      desc.stencilStoreOp = roS ? VK_ATTACHMENT_STORE_OP_NONE_QCOM : VK_ATTACHMENT_STORE_OP_STORE;\n",
+        "      bool hasStencil = (imageFormatInfo(m_format.depth.format)->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;\n"
+        "      desc.stencilLoadOp  = hasStencil ? ops.depthOps.loadOpS : VK_ATTACHMENT_LOAD_OP_DONT_CARE;\n"
+        "      desc.stencilStoreOp = !hasStencil ? VK_ATTACHMENT_STORE_OP_DONT_CARE\n"
+        "                          : roS ? VK_ATTACHMENT_STORE_OP_NONE_QCOM : VK_ATTACHMENT_STORE_OP_STORE;\n")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "      Logger::info(\"hp: TBDR read-only depth VK_ATTACHMENT_STORE_OP_NONE enabled\");\n",
+        "      Logger::info(\"hp: TBDR read-only depth VK_ATTACHMENT_STORE_OP_NONE enabled\");\n"
+        "    Logger::warn(\"gfx-perf-v2 tbdr-opt rp-opt2 robust-off async+pipeline-cache (DXVK 1.9.2b, no graphics cuts)\");\n")
+
+# ---- cutscene-stretch-v1: pillarbox crop in the present blit ------------------
+# Device screenshots (2026-12-15): menu and gameplay fill the 960x448
+# swapchain, the cinematic is centred with black side bars (123 px each side
+# of a 2048x945 screenshot = 57-58 px of 960, exactly symmetric, picture
+# 1.89:1 -- not 16:9, so no assumed aspect is safe). The bars are in the
+# finished back buffer, so the clean runtime fix is in DXVK's own present
+# blit, which already takes a source rect: sample 12 full-width scanlines
+# of the back buffer every 4th present (12*960*4 = 46 KB, copied in the
+# present command list, read back only after its fence signals -- never a
+# wait, never a full-frame readback), apply the strict symmetric-bar +
+# real-content criteria and hysteresis in hp_cutscene.h (unit-tested), and
+# crop the blit source only while bars are proven. Gameplay, menus, loading
+# and dark scenes do not pass the criteria; HP_CUTSCENE_STRETCH=0 opts out.
+# Android touch/HUD overlays are not in this image and do not move; the
+# game's own cursor, if shown in a cropped cinematic, would be stretched
+# with the picture while tap mapping stays in swapchain coordinates.
+shutil.copy2(here / "hp_cutscene.h", args.output / "src/d3d11/hp_cutscene.h")
+replace("src/d3d11/d3d11_swapchain.h",
+        '#include "../util/sync/sync_signal.h"\n',
+        '#include "../util/sync/sync_signal.h"\n\n#include "hp_cutscene.h"\n')
+replace("src/d3d11/d3d11_swapchain.h",
+        "    bool                    m_dirty = true;\n",
+        "    Rc<DxvkBuffer>          m_hpCutBuf;\n"
+        "    Rc<sync::Fence>         m_hpCutFence;\n"
+        "    uint64_t                m_hpCutSeq = 0, m_hpCutPending = 0, m_hpCutPresents = 0;\n"
+        "    uint32_t                m_hpCutW = 0, m_hpCutH = 0;\n"
+        "    hp_cut::State           m_hpCut;\n"
+        "    bool                    m_hpCutLogged = false;\n\n"
+        "    bool                    m_dirty = true;\n")
+replace("src/d3d11/d3d11_swapchain.h",
+        "    HRESULT PresentImage(UINT SyncInterval);\n",
+        "    HRESULT PresentImage(UINT SyncInterval);\n\n"
+        "    bool HpCutEnabled();\n"
+        "    void HpCutPoll();\n"
+        "    void HpCutSample();\n"
+        "    VkRect2D HpCutSrcRect();\n")
+replace("src/d3d11/d3d11_swapchain.cpp",
+        "  HRESULT D3D11SwapChain::PresentImage(UINT SyncInterval) {\n",
+        r"""  bool D3D11SwapChain::HpCutEnabled() {
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("HP_CUTSCENE_STRETCH"); on = (e && *e && std::atoi(e) == 0) ? 0 : 1; }
+    if (!on || m_swapImage == nullptr)
+      return false;
+    const auto& info = m_swapImage->info();
+    // Wide swapchains only, single-sampled 4-byte colour: anything else
+    // keeps the stock full-frame blit untouched.
+    return info.sampleCount == VK_SAMPLE_COUNT_1_BIT
+        && m_swapImage->formatInfo()->elementSize == 4
+        && info.extent.width >= 320 && info.extent.height >= 160
+        && info.extent.width * 100 >= info.extent.height * 195;
+  }
+
+  void D3D11SwapChain::HpCutPoll() {
+    if (!m_hpCutPending || m_hpCutFence == nullptr || m_hpCutFence->value() < m_hpCutPending)
+      return;
+    m_hpCutPending = 0;
+    hp_cut::Detection d = hp_cut::detect(
+      static_cast<const uint8_t*>(m_hpCutBuf->mapPtr(0)), 12,
+      int(m_hpCutW), int(m_hpCutW * 4));
+    if (m_hpCut.feed(d))
+      Logger::warn(str::format("cutscene-stretch-v1 ", m_hpCut.activeBar ? "ON" : "OFF",
+        " bar=", m_hpCut.activeBar, "px of ", m_hpCutW, "x", m_hpCutH,
+        " (sample left=", d.left, " right=", d.right, " content=", d.contentPct, "%)"));
+  }
+
+  void D3D11SwapChain::HpCutSample() {
+    if (!HpCutEnabled() || m_hpCutPending || (m_hpCutPresents++ % 4) != 0)
+      return;
+    const auto& info = m_swapImage->info();
+    if (m_hpCutBuf == nullptr || m_hpCutW != info.extent.width || m_hpCutH != info.extent.height) {
+      m_hpCutW = info.extent.width;
+      m_hpCutH = info.extent.height;
+      m_hpCut.reset();
+      DxvkBufferCreateInfo bufInfo;
+      bufInfo.size   = VkDeviceSize(12) * m_hpCutW * 4;
+      bufInfo.usage  = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+      bufInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
+      bufInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+      m_hpCutBuf = m_device->createBuffer(bufInfo,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+      m_hpCutFence = new sync::Fence();
+      if (!m_hpCutLogged) {
+        m_hpCutLogged = true;
+        Logger::warn(str::format("cutscene-stretch-v1 armed ", m_hpCutW, "x", m_hpCutH,
+          " (12 scanlines every 4 presents, crop only on proven symmetric bars)"));
+      }
+    }
+    for (uint32_t r = 0; r < 12; r++) {
+      VkImageSubresourceLayers layers = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+      m_context->copyImageToBuffer(m_hpCutBuf, VkDeviceSize(r) * m_hpCutW * 4,
+        VkDeviceSize(m_hpCutW * 4), VkDeviceSize(m_hpCutW * 4), m_swapImage, layers,
+        VkOffset3D { 0, int32_t(((r * 2 + 1) * m_hpCutH) / 24), 0 },
+        VkExtent3D { m_hpCutW, 1, 1 });
+    }
+    m_hpCutPending = ++m_hpCutSeq;
+    m_context->signal(m_hpCutFence, m_hpCutPending);
+  }
+
+  VkRect2D D3D11SwapChain::HpCutSrcRect() {
+    VkRect2D rect = VkRect2D();
+    if (m_hpCut.activeBar > 0 && HpCutEnabled()
+     && m_hpCutW == m_swapImage->info().extent.width
+     && m_hpCutH == m_swapImage->info().extent.height) {
+      rect.offset = { m_hpCut.activeBar, 0 };
+      rect.extent = { m_hpCutW - uint32_t(2 * m_hpCut.activeBar), m_hpCutH };
+    }
+    return rect;
+  }
+
+
+  HRESULT D3D11SwapChain::PresentImage(UINT SyncInterval) {
+""")
+replace("src/d3d11/d3d11_swapchain.cpp",
+        "    // Bump our frame id.\n    ++m_frameId;\n",
+        "    HpCutPoll();\n\n    // Bump our frame id.\n    ++m_frameId;\n")
+replace("src/d3d11/d3d11_swapchain.cpp",
+        "      m_blitter->presentImage(m_context.ptr(),\n"
+        "        m_imageViews.at(imageIndex), VkRect2D(),\n"
+        "        m_swapImageView, VkRect2D());\n",
+        "      if (i == 0)\n"
+        "        HpCutSample();\n\n"
+        "      m_blitter->presentImage(m_context.ptr(),\n"
+        "        m_imageViews.at(imageIndex), VkRect2D(),\n"
+        "        m_swapImageView, HpCutSrcRect());\n")
+
+
 (args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-rottr-android"\n')
 (args.output / "PINNED_REVISION").write_text(PIN + "\n")
 (args.output / "PREPARE_SHA256").write_text(hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest() + "\n")

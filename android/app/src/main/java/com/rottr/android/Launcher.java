@@ -451,6 +451,7 @@ public class Launcher extends Activity {
         sb.append("Menu: ice-launcher-v2 pad-nav=1 aot-cache-clear=1 launcher-font=teko-600 loaded=")
           .append(fontLauncher != null ? "1" : "0-fallback-sprites").append('\n');
         sb.append("Touch: native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim prompt-badges=1 skip=missing-unproven\n");
+        sb.append("TouchEditor: ").append(PadView.touchEditorDiagnostic(p)).append('\n');
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("Saves: saves=private-v1 ").append(saveDir(this).getAbsolutePath()).append('\n');
         String mig = readSmallFile(new File(getFilesDir(), ".saves_private_v1_report"));
@@ -1541,8 +1542,9 @@ public class Launcher extends Activity {
         padCustomizeBtn = featureButton(R.string.btn_customize_pad, v -> openPadEditor());
         padPopupBtn = featureButton(0, v -> togglePref(PREF_PAD_POPUP, true));
         resetPadBtn = featureButton(R.string.btn_reset_pad, v -> {
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                    .remove(PREF_TOUCH)
+            SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+            PadView.clearSavedPositions(e); // touch-editor-v1 dragged positions too
+            e.remove(PREF_TOUCH)
                     .remove(PadView.PREF_PAD_CUSTOM)
                     .remove(PadView.PREF_NATIVE_SCALE)
                     .remove(PadView.PREF_PAD_OPACITY)
@@ -2009,9 +2011,13 @@ public class Launcher extends Activity {
     }
 
 
-    /** native-touch-v2 customization: the dynamic states share one
-     *  geometry, so +/- resize all touch controls together, the slider
-     *  sets opacity, plus reset/save. No fake per-button dragging. */
+    /** touch-editor-v1: real per-button positioning. GAME / AIM /
+     *  WEAPON / NAV tabs show the controls that state shows in the
+     *  game and every one drags with a finger (shared controls have
+     *  one position); +/- still resize all touch controls together
+     *  and the slider sets opacity. Reset only resets the working
+     *  copy, Save is the only writer, and Cancel / Back / B close
+     *  without touching the saved layout. */
     private void openPadEditor() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.argb(255, 6, 13, 22));
@@ -2024,12 +2030,30 @@ public class Launcher extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(8), dp(2), dp(8), dp(2));
         bar.setBackground(panelDrawable());
-        TextView title = new TextView(this);
-        title.setText(R.string.pad_editor_title);
-        title.setTextColor(CREAM);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        title.setTypeface(font(true));
-        bar.addView(title);
+        // State tabs, in PadView EDIT_* order. The old "+/- size"
+        // title moved into the editor canvas hint, so the single
+        // compact bar still clears the top control row.
+        Button[] tabs = new Button[4];
+        String[] tabNames = {"GAME", "AIM", "WEAPON", "NAV"};
+        for (int i = 0; i < tabs.length; i++) {
+            final int tab = i;
+            Button b = new Button(this);
+            b.setText(tabNames[i]);
+            b.setMinWidth(0); b.setMinimumWidth(0);
+            b.setPadding(dp(7), 0, dp(7), 0);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            b.setTypeface(font(true));
+            b.setTextColor(i == PadView.EDIT_GAME ? CYAN : ICE_DIM);
+            b.setBackground(new IceDrawable("row_normal", 42, 26));
+            b.setStateListAnimator(null);
+            b.setOnClickListener(v -> {
+                editor.setEditTab(tab);
+                for (int j = 0; j < tabs.length; j++)
+                    tabs[j].setTextColor(j == tab ? CYAN : ICE_DIM);
+            });
+            tabs[i] = b;
+            bar.addView(b);
+        }
         android.widget.SeekBar opacity = new android.widget.SeekBar(this);
         opacity.setMax(80); // 20..100%
         opacity.setProgress(Math.round(editor.getOpacity() * 100) - 20);

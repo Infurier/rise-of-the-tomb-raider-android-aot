@@ -66,6 +66,17 @@ static struct { uint64_t key; int kind; } g_kinds[1 << KBITS];
 static pthread_mutex_t g_kmu = PTHREAD_MUTEX_INITIALIZER;
 static __thread struct { uint64_t fn; int kind; } t_kcache[512]; /* 64 collided among ~74 hot COM methods */
 unsigned long long g_perf_com_fast, g_perf_com_generic;
+/* cpu-perf-v2: batch the COM counter per thread instead of a contended
+ * atomic RMW on one cacheline per D3D11 call; NK_REG8 was not counted at
+ * all in CI #30, so com-fast/f will read higher for the same work. */
+static __thread uint32_t t_com_pending;
+static inline void com_fast_count(void)
+{
+    if (++t_com_pending >= 512) {
+        t_com_pending = 0;
+        __atomic_fetch_add(&g_perf_com_fast, 512, __ATOMIC_RELAXED);
+    }
+}
 static int kind_of(CPU *c, uint64_t fn)
 {
     uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 13)) & 511u;
@@ -121,12 +132,13 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
         }
     }
     if (__builtin_expect(kind == NK_REG4, 1)) {
-        __atomic_fetch_add(&g_perf_com_fast, 1, __ATOMIC_RELAXED);
+        com_fast_count();
         r[0] = ((ncall4_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9]);
         r[4] += 8;
         return 1;
     }
     if (__builtin_expect(kind == NK_REG8, 0)) {
+        com_fast_count();
         uint64_t sp = r[4];
         r[0] = ((ncall8_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9],
                                          rd64(sp + 0x28), rd64(sp + 0x30), rd64(sp + 0x38), rd64(sp + 0x40));

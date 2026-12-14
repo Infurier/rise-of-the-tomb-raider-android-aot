@@ -32,5 +32,8 @@ endif()
 target_include_directories(hp_dxvk PUBLIC "${DXVK_SOURCE}" "${DXVK_SOURCE}/include" "${S}/util"
   "${DXVK_SOURCE}/include/native" "${DXVK_SOURCE}/include/native/windows"
   "${DXVK_SOURCE}/include/native/directx" "${DXVK_SOURCE}/generated")
-target_compile_options(hp_dxvk PRIVATE -O2 -w -fvisibility=hidden)
+# gfx-perf-v2: -O3 for the DXVK recording/CS hot paths. No -ffast-math and no
+# -march (the APK must stay installable on older arm64), so the generated
+# Vulkan work and the image are unchanged; only CPU recording gets faster.
+target_compile_options(hp_dxvk PRIVATE -O3 -w -fvisibility=hidden)
 set_property(TARGET hp_dxvk PROPERTY POSITION_INDEPENDENT_CODE ON)

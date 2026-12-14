@@ -8,6 +8,7 @@
  * w64_xinput_snapshot(). ROTTR dynamically loads xinput1_3/1_4/9_1_0.
  */
 #include "w64.h"
+#include "rumble_v1.h"
 #include <pthread.h>
 
 typedef struct {
@@ -93,6 +94,54 @@ int w64_xinput_snapshot(int idx, w64_pad_state_t *out)
     return out->connected;
 }
 
+/* ---- rumble-v1: pad-0 motors -> phone vibrator --------------------------
+ * Guest threads never touch Java here. Each rumble source (XInput
+ * XInputSetState, Windows.Gaming.Input Gamepad.Vibration in win_more.c)
+ * stores its two motor speeds in one atomic u32; the Android activity
+ * polls w64_rumble_current_amplitude() every 25 ms on the main looper
+ * and owns the Vibrator, rate limiting and lifecycle (RottrActivity).
+ * Per-source state, combined by component-wise max, so one API sending
+ * zeros every frame cannot cancel the other's effect. Pad 0 is the only
+ * connected pad (touch + hardware merged), so there is exactly one
+ * rumble target and it is the phone. Motors persist until set to zero,
+ * exactly like a real pad; no invented expiry watchdog. */
+static uint32_t g_rumble_motors[2];      /* atomic: left << 16 | right */
+static int g_xinput_enabled = 1;         /* atomic; XInputEnable, default on */
+
+void w64_rumble_set(int source, uint16_t left, uint16_t right)
+{
+    if (source != W64_RUMBLE_XINPUT && source != W64_RUMBLE_WGI) return;
+    __atomic_store_n(&g_rumble_motors[source],
+                     ((uint32_t)left << 16) | right, __ATOMIC_RELAXED);
+    /* Loud once per source, never per call (a game may call per frame):
+     * the first call proves which API the game drives at all, the first
+     * nonzero proves a real effect reached us. w64_log_error so the
+     * markers survive the errors-only log window. */
+    static int seen_call[2], seen_nonzero[2];
+    const char *name = source == W64_RUMBLE_WGI ? "wgi" : "xinput";
+    if (!__atomic_exchange_n(&seen_call[source], 1, __ATOMIC_RELAXED))
+        w64_log_error("[rumble] rumble-v1 first %s rumble call left=%u right=%u",
+                      name, left, right);
+    if ((left || right) &&
+        !__atomic_exchange_n(&seen_nonzero[source], 1, __ATOMIC_RELAXED))
+        w64_log_error("[rumble] rumble-v1 first nonzero %s left=%u right=%u amplitude=%d",
+                      name, left, right, w64_rumble_amplitude(left, right));
+}
+
+int w64_rumble_current_amplitude(void)
+{
+    uint16_t left = 0, right = 0;
+    for (int i = 0; i < 2; i++) {
+        /* XInputEnable(FALSE): XInput motors registered but not sent. */
+        if (i == W64_RUMBLE_XINPUT &&
+            !__atomic_load_n(&g_xinput_enabled, __ATOMIC_RELAXED)) continue;
+        uint32_t m = __atomic_load_n(&g_rumble_motors[i], __ATOMIC_RELAXED);
+        if ((uint16_t)(m >> 16) > left) left = (uint16_t)(m >> 16);
+        if ((uint16_t)m > right) right = (uint16_t)m;
+    }
+    return w64_rumble_amplitude(left, right);
+}
+
 #define ERROR_DEVICE_NOT_CONNECTED 1167u
 #define ERROR_EMPTY_ 4306u
 
@@ -123,17 +172,34 @@ static void XInputGetState_(CPU *c)
     wr16(s + 8, (uint16_t)p.lx); wr16(s + 10, (uint16_t)p.ly); wr16(s + 12, (uint16_t)p.rx); wr16(s + 14, (uint16_t)p.ry);
     RET(0);
 }
-static void XInputSetState_(CPU *c) { uint32_t i = AU(0); RET(i <= 3 && g_pads[i].connected ? 0 : ERROR_DEVICE_NOT_CONNECTED); }
+/* XInputSetState(idx, XINPUT_VIBRATION* {u16 wLeftMotorSpeed,
+ * u16 wRightMotorSpeed}): rumble-v1. Was a success stub that never read
+ * the motors, which is why the phone never vibrated. While
+ * XInputEnable(FALSE) is in force the request is still registered but
+ * w64_rumble_current_amplitude() does not send it, per Microsoft's
+ * XInputEnable documentation. */
+static void XInputSetState_(CPU *c)
+{
+    uint32_t i = AU(0);
+    if (i > 3 || !g_pads[i].connected) RET(ERROR_DEVICE_NOT_CONNECTED);
+    if (!A(1)) RET(160u /* ERROR_BAD_ARGUMENTS */);
+    w64_rumble_set(W64_RUMBLE_XINPUT, rd16(A(1)), rd16(A(1) + 2));
+    RET(0);
+}
 /* XINPUT_CAPABILITIES: Type 0, SubType 1, Flags 2, Gamepad 4 (12 bytes), Vibration 16 (4) */
 static void fill_caps(uint64_t s)
 {
     memset((void *)(uintptr_t)s, 0, 20);
     wr8(s, 1 /* XINPUT_DEVTYPE_GAMEPAD */); wr8(s + 1, 1 /* XINPUT_DEVSUBTYPE_GAMEPAD */);
-    /* Flags: wired (no XINPUT_CAPS_WIRELESS), voice supported like a real pad. */
-    wr16(s + 2, 0x0004 /* XINPUT_CAPS_VOICE_SUPPORTED */);
+    /* Flags: wired (no XINPUT_CAPS_WIRELESS), voice like a real pad, and
+     * rumble-v1 XINPUT_CAPS_FFB_SUPPORTED -- it was missing, so a game
+     * that checks the flag before vibrating would never call
+     * XInputSetState at all, however good the Vibration speeds below. */
+    wr16(s + 2, 0x0001 /* XINPUT_CAPS_FFB_SUPPORTED */ |
+                0x0004 /* XINPUT_CAPS_VOICE_SUPPORTED */);
     wr16(s + 4, 0xF3FF); wr8(s + 6, 255); wr8(s + 7, 255);
     wr16(s + 8, 0xFFC0); wr16(s + 10, 0xFFC0); wr16(s + 12, 0xFFC0); wr16(s + 14, 0xFFC0);
-    wr16(s + 16, 0xFFFF); wr16(s + 18, 0xFFFF);
+    wr16(s + 16, 0xFFFF); wr16(s + 18, 0xFFFF);   /* Vibration: full left/right motor speed */
 }
 static void XInputGetCapabilities_(CPU *c)
 {
@@ -163,7 +229,27 @@ static void XInputGetCapabilitiesEx_(CPU *c)
     }
     RET(0);
 }
-static void XInputEnable_(CPU *c) { RETV(); }
+/* XInputEnable(BOOL): Microsoft documents FALSE as neutral XInputGetState
+ * data plus vibration stopped, with XInputSetState calls registered but
+ * not sent until TRUE passes the last request. The rumble half is
+ * implemented exactly that way (the gate is in
+ * w64_rumble_current_amplitude). The neutral-input half is deliberately
+ * not: this was a no-op stub while touch input was device-verified, the
+ * activity already clears held input on pause/focus loss, and newly
+ * neutralising the only pad on an unobserved call pattern is an input
+ * regression risk this rumble change does not need. */
+static void XInputEnable_(CPU *c)
+{
+    int on = AU(0) != 0;
+    int was = __atomic_exchange_n(&g_xinput_enabled, on, __ATOMIC_RELAXED);
+    if (was != on) {
+        static unsigned n;
+        if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 8)
+            w64_log_error("[rumble] rumble-v1 XInputEnable(%d)%s", on,
+                          on ? "" : ": xinput motors stopped");
+    }
+    RETV();
+}
 /* XInputGetKeystroke(idx, reserved, XINPUT_KEYSTROKE* {u16 VirtualKey, wchar Unicode, u16 Flags,
  * u8 UserIndex, u8 HidCode}): report queued button presses as VK_PAD_* so games that poll
  * keystrokes instead of GetState still see A/B/X/Y. */

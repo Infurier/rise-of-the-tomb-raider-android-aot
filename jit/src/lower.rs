@@ -21,6 +21,7 @@ use iced_x86::{
     OpKind, Register, RflagsBits,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 const ALL_ARITH_FLAGS: u32 =
@@ -616,8 +617,107 @@ pub struct CompiledCode {
     pub relocs: Vec<(u32, u16)>,
 }
 
+/// cpu-perf-v2: FEAT_LRCPC (RCpc acquire) present? Linux arm64
+/// `HWCAP_LRCPC = 1 << 15` in AT_HWCAP. `SE64_LRCPC=0` is a debug opt-out.
+pub fn host_has_lrcpc() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        if std::env::var("SE64_LRCPC").map(|v| v == "0").unwrap_or(false) {
+            return false;
+        }
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            (libc::getauxval(libc::AT_HWCAP) & (1 << 15)) != 0
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            false
+        }
+    })
+}
+
+static LDAPR_PATCHED: AtomicU64 = AtomicU64::new(0);
+
+/// `(caps, tso_mode, lrcpc, ldar_rewritten)` for the cpu-perf-v2 log marker.
+pub fn cpu_perf_v2_stats() -> (u32, u32, bool, u64) {
+    (
+        host_arm64_caps(),
+        arm_tso_mode(),
+        host_has_lrcpc(),
+        LDAPR_PATCHED.load(Ordering::Relaxed),
+    )
+}
+
+/// Rewrite A64 `LDAR/LDARB/LDARH` to the same-size `LDAPR/LDAPRB/LDAPRH`
+/// (FEAT_LRCPC), preserving size/Rn/Rt; returns how many words changed.
+///
+/// Why this is correctness-neutral for x86 TSO, not a relaxation of it:
+/// Cranelift `atomic_load` is sequentially consistent, so it emits LDAR,
+/// whose acquire also orders a preceding store-release before the load.
+/// x86 TSO is exactly the model that does NOT order store->load to a
+/// different address, and ARM defines Load-AcquirePC as LDAR minus that
+/// one ordering ("no ordering requirement ... created by having a
+/// Store-Release followed by a Load-AcquirePC", DDI0602 LDAPR). So
+/// LDAPR + the STLR stores already emitted is the standard x86-TSO
+/// mapping FEX uses when FEAT_LRCPC is present; LDAR instead forces the
+/// core to drain/serialise around every guest load that follows a store.
+/// LOCK/XCHG/CMPXCHG lower to LSE/exclusive RMWs and FENCE to DMB, none
+/// of which match this pattern, so locked semantics are untouched.
+///
+/// Encodings (ARM DDI0602, LDAR/LDAPR/LDAPRB; size = bits 31:30,
+/// Rn = 9:5, Rt = 4:0):
+///   LDAR  : size 001000 11 0 (11111) 1 (11111) Rn Rt
+///   LDAPR : size 111000 10 1 (11111) 11 0000   Rn Rt   (no-offset)
+/// The match fixes all 20 bits 29:10, including both should-be-one
+/// Rs/Rt2 fields. The 8-byte Abs8 reloc slots are excluded explicitly.
+/// Remaining non-instruction words in our Cranelift output can only be
+/// inline constants: this backend emits no `vconst`, no `br_table` and
+/// no jump tables, f32/f64 constants are 0.0/1.0, and shuffle masks are
+/// bytes <= 31, none of which can equal the fixed 20-bit pattern; a
+/// hypothetical structured well-known constant matching it is the one
+/// residual risk, which is why the count is logged and SE64_LRCPC=0
+/// exists. Disk cache bytes stay LDAR (this runs only on the in-memory
+/// copy in `patch_relocs`), so no cache-version bump or recompile.
+pub fn rewrite_ldar_to_ldapr(bytes: &mut [u8], relocs: &[(u32, u16)]) -> u64 {
+    const MASK: u32 = 0x3FFF_FC00; // bits 29:10
+    const LDAR: u32 = 0x08DF_FC00;
+    const LDAPR: u32 = 0x38BF_C000;
+    // Sorted reloc offsets + one cursor: this scans every cached word at
+    // load, so it must stay linear even in large many-reloc functions.
+    let mut slots: Vec<usize> = relocs.iter().map(|&(r, _)| r as usize).collect();
+    slots.sort_unstable();
+    let mut si = 0usize;
+    let mut n = 0u64;
+    let mut off = 0usize;
+    while off + 4 <= bytes.len() {
+        while si < slots.len() && slots[si] + 8 <= off {
+            si += 1;
+        }
+        // Never touch a helper Abs8 slot.
+        if si < slots.len() && off >= slots[si] && off < slots[si] + 8 {
+            off += 4;
+            continue;
+        }
+        let w = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+        if w & MASK == LDAR {
+            let v = (w & 0xC000_03FF) | LDAPR;
+            bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+            n += 1;
+        }
+        off += 4;
+    }
+    n
+}
+
 /// Patch all 8-byte helper slots in `bytes` with current-process helper addresses.
 pub fn patch_relocs(bytes: &mut [u8], relocs: &[(u32, u16)]) -> Result<(), String> {
+    #[cfg(target_arch = "aarch64")]
+    if host_has_lrcpc() {
+        let n = rewrite_ldar_to_ldapr(bytes, relocs);
+        if n != 0 {
+            LDAPR_PATCHED.fetch_add(n, Ordering::Relaxed);
+        }
+    }
     for &(off, id) in relocs {
         let Some(addr) = helper_address(id) else {
             return Err(format!("unknown helper id {id}"));
@@ -3935,6 +4035,47 @@ mod tests {
     use crate::arena::WxArena;
     use iced_x86::{Decoder, DecoderOptions};
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn ldar_to_ldapr_rewrite() {
+        // Words built from the ARM DDI0602 bit fields in
+        // rewrite_ldar_to_ldapr's doc comment, not from a local assembler:
+        // size<<30 | fixed | Rn<<5 | Rt.
+        let ldar = |size: u32, rn: u32, rt: u32| (size << 30) | 0x08DF_FC00 | (rn << 5) | rt;
+        let ldapr = |size: u32, rn: u32, rt: u32| (size << 30) | 0x38BF_C000 | (rn << 5) | rt;
+        let stlr = 0xC89F_FC00u32 | (3 << 5) | 4; // store-release: must not change
+        let words = [
+            ldar(0, 1, 2),  // LDARB
+            ldar(1, 5, 6),  // LDARH
+            ldar(2, 9, 10), // LDAR Wt
+            ldar(3, 31, 0), // LDAR Xt, [SP]
+            stlr,
+            ldar(3, 7, 8), // inside a reloc slot below: must not change
+            ldar(3, 7, 9), // second half of that 8-byte slot
+            0x0102_0304,   // shuffle-mask-shaped constant
+        ];
+        let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(rewrite_ldar_to_ldapr(&mut bytes, &[(20, 0)]), 4);
+        let out: Vec<u32> = bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(
+            out,
+            vec![
+                ldapr(0, 1, 2),
+                ldapr(1, 5, 6),
+                ldapr(2, 9, 10),
+                ldapr(3, 31, 0),
+                stlr,
+                ldar(3, 7, 8),
+                ldar(3, 7, 9),
+                0x0102_0304,
+            ]
+        );
+        // Idempotent: LDAPR words never re-match.
+        assert_eq!(rewrite_ldar_to_ldapr(&mut bytes, &[(20, 0)]), 0);
+    }
 
     fn decode_snippet(code: &[u8]) -> DecodedFunction {
         let entry = 0x1_0000_0000u64;

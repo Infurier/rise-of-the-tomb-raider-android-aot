@@ -691,11 +691,27 @@ static void wgi_get_Vibration_(CPU *c)
     memcpy(AP(1), o ? o->vibration : (double[]){0,0,0,0}, 32);
     RET(0);
 }
+/* rumble-v1: GamepadVibration double 0..1 -> XInput motor speed.
+ * !(x > 0) also catches NaN, so a bad effect can never stick on. */
+static uint16_t wgi_motor(double a, double b)
+{
+    if (!(a > 0)) a = 0;
+    if (!(b > 0)) b = 0;
+    double d = a > b ? a : b;
+    if (!d) return 0;
+    return (uint16_t)(d >= 1 ? 65535 : d * 65535.0 + 0.5);
+}
 static void wgi_put_Vibration_(CPU *c)        /* struct by reference (32 bytes) */
 {
     wgi_obj_t *o = wgi_self(c);
     if (o && A(1)) {
         memcpy(o->vibration, AP(1), 32);
+        /* rumble-v1: was stored and dropped. The one WGI gamepad is pad 0
+         * (same snapshot as XInput), so its motors drive the phone too;
+         * impulse triggers fold into their side's motor by max. */
+        w64_rumble_set(W64_RUMBLE_WGI,
+                       wgi_motor(o->vibration[0], o->vibration[2]),
+                       wgi_motor(o->vibration[1], o->vibration[3]));
         static unsigned n;
         if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 10)
             w64_log("[wgi] put_Vibration L=%.2f R=%.2f LT=%.2f RT=%.2f",

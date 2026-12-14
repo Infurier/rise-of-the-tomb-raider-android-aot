@@ -631,6 +631,25 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeMouseButton(JN
     w64_user32_mouse_button((int)btn, down ? 1 : 0);
 }
 
+/* rumble-v1: the activity polls this every 25 ms on the main looper --
+ * atomic loads and the amplitude mapping, nothing else -- so guest
+ * threads never attach to the JVM or block on the Vibrator service. */
+JNIEXPORT jint JNICALL Java_com_rottr_android_RottrActivity_nativeRumbleAmplitude(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return w64_rumble_current_amplitude();
+}
+
+/* rumble-v1 init marker into runtime.log (the log the user returns), not
+ * just logcat: proves the build, the vibrator and amplitude support. */
+JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeRumbleInit(JNIEnv *env, jclass cls,
+                                                                             jint present, jint amplitude, jint sdk)
+{
+    (void)env; (void)cls;
+    w64_log_error("[rumble] rumble-v1 vibrator=%d amplitude-control=%d sdk=%d poll=25ms sources=xinput+wgi",
+                  (int)present, (int)amplitude, (int)sdk);
+}
+
 JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeKey(JNIEnv *env, jclass cls, jint vk, jboolean down)
 {
     (void)env; (void)cls;

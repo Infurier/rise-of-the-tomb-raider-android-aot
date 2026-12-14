@@ -179,6 +179,13 @@ jobs:
           grep -m1 -F 'saves=private-v1' /tmp/dex.strings
           grep -m1 -F '[perf] perf-v1' /tmp/libmain.strings
           grep -m1 -F '[gfxreg] snapshot' /tmp/libmain.strings
+          grep -m1 -F 'touch-editor-v1 custom=' /tmp/dex.strings
+          grep -m1 -F 'rumble-v1 vibrator=' /tmp/libmain.strings
+          grep -m1 -F '[cpu] cpu-perf-v2 fast-hle=time+critsec' /tmp/libmain.strings
+          grep -m1 -F 'cpu-perf-v2 caps=c' /tmp/libmain.strings
+          grep -m1 -F '[hle-top] cpu-perf-v2' /tmp/libmain.strings
+          grep -m1 -F 'gfx-perf-v2 tbdr-opt' /tmp/libmain.strings
+          grep -m1 -F 'cutscene-stretch-v1 armed' /tmp/libmain.strings
           grep -m1 -F "host std fd kept" /tmp/libmain.strings
           ! grep -q -F "ZeroFG x" /tmp/libmain.strings
           ! grep -q -F "ROTTR_ZEROFG" /tmp/libmain.strings

@@ -195,6 +195,14 @@ typedef struct {
     int16_t lx, ly, rx, ry;              /* up = positive Y */
 } w64_pad_state_t;
 int w64_xinput_snapshot(int idx, w64_pad_state_t *out);   /* 1 = connected */
+/* rumble-v1 (xinput.c): per-source motor state for pad 0, so an XInput
+ * zero cannot clobber a Windows.Gaming.Input effect or vice versa. The
+ * platform layer polls w64_rumble_current_amplitude() (0..255); guest
+ * threads only ever store two u16s atomically. */
+#define W64_RUMBLE_XINPUT 0
+#define W64_RUMBLE_WGI    1
+void w64_rumble_set(int source, uint16_t left, uint16_t right);
+int  w64_rumble_current_amplitude(void);
 
 /* the TEB of the calling thread */
 extern __thread uint8_t *w64_teb;

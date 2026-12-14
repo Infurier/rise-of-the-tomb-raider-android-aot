@@ -1,6 +1,7 @@
 package com.rottr.android;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -64,6 +65,15 @@ import android.view.View;
  * pointer up clears exactly its control, cancel / pause / focus
  * loss clears everything. No free-drag mouse look in gameplay (the
  * camera stick owns the camera); NAV keeps tap-to-click only.
+ *
+ * touch-editor-v1: the launcher editor has GAME / AIM / WEAPON /
+ * NAV tabs and drags every control those states can show (both
+ * sticks, every button, the weapon chip, each weapon cell and the
+ * PLAY pill). A control shared by states has ONE id and one saved
+ * position, so moving MAP in NAV also moves it in gameplay. Saved
+ * centres are normalized to the view size and clamped fully
+ * on-screen on every layout, so no saved or default control can be
+ * lost off an edge.
  */
 public class PadView extends View {
     static final int DPAD_UP = 0x1, DPAD_DOWN = 0x2, DPAD_LEFT = 0x4, DPAD_RIGHT = 0x8;
@@ -76,6 +86,19 @@ public class PadView extends View {
     static final String PREF_PAD_CUSTOM = "pad_custom";
     static final String PREF_PAD_OPACITY = "pad_opacity"; // 20..100 %
     static final String PREF_NATIVE_SCALE = "native_touch_v1_scale"; // 80..120 %
+    // touch-editor-v1: one float pair per moved control,
+    // native_touch_v2_pos_<id>_x / _y, centre as a fraction of the
+    // view width/height (0..1). Absent id = fixed default position.
+    private static final String PREF_POS_PREFIX = "native_touch_v2_pos_";
+    private static final String[] POSITION_IDS = {
+        "move", "camera", "jump", "dodge", "interact", "aim", "melee",
+        "instinct", "sprint", "fire", "reload", "special", "zoom",
+        "nav", "heal", "map", "pause", "up", "down", "left", "right",
+        "confirm", "back", "chip", "weapon0", "weapon1", "weapon2",
+        "weapon3", "play",
+    };
+    // Editor tabs, in launcher button order.
+    static final int EDIT_GAME = 0, EDIT_AIM = 1, EDIT_WEAPON = 2, EDIT_NAV = 3;
 
     private static final int STATE_NAV = 0, STATE_GAME = 1;
     // Owner codes: >=0 = control index, these are the rest.
@@ -128,6 +151,14 @@ public class PadView extends View {
             text = new Paint(Paint.ANTI_ALIAS_FLAG),
             line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean editMode, firstTouchLogged;
+    private int editTab = EDIT_GAME;
+    // Moved centres only, normalized {x, y}; empty = all defaults.
+    // In the editor this is the unsaved working copy: Cancel/Back
+    // simply throws the whole view away, Save is the only writer.
+    private final java.util.HashMap<String, float[]> customPos = new java.util.HashMap<>();
+    private String selectedId, dragId;
+    private int dragPointer = -1;
+    private float dragDx, dragDy; // control centre minus finger, so a grab never jumps
     private int state = STATE_NAV;
     private boolean weaponOpen;
     private int lastWeapon = -1; // unknown until the user picks one
@@ -214,8 +245,12 @@ public class PadView extends View {
         super.onAttachedToWindow();
         setVisibility(VISIBLE);
         setEnabled(true);
-        if (!editMode) {
-            log("attached visible=1 enabled=1 state=nav always-on=1");
+        if (editMode) {
+            log("touch-editor-v1 editor=1 custom=" + (customPos.isEmpty() ? 0 : 1)
+                    + " count=" + customPos.size() + " tabs=game,aim,weapon,nav");
+        } else {
+            log("attached visible=1 enabled=1 state=nav always-on=1 touch-editor-v1 custom="
+                    + (customPos.isEmpty() ? 0 : 1) + " count=" + customPos.size());
             recompute(); // publish the neutral pad: native touch active from the start
         }
     }
@@ -231,39 +266,118 @@ public class PadView extends View {
         if (!hasFocus && !editMode) clearInput("focus loss");
     }
 
-    // ---- editor (honest and simple): the dynamic states share one
-    // geometry, so the editor adjusts global size + opacity and can
-    // reset; it does not pretend to drag individual state controls.
+    // ---- touch-editor-v1: real per-button dragging. GAME / AIM /
+    // WEAPON / NAV tabs show exactly what that state shows in the
+    // game; shared controls keep one id, so there is no per-state
+    // copy to drift. Global size + opacity stay, Reset returns the
+    // working copy to the fixed defaults, and only Save writes.
     public void setEditMode(boolean e) {
         editMode = e;
-        if (e) { state = STATE_GAME; weaponOpen = false; owner.clear(); }
+        if (e) {
+            state = STATE_GAME; weaponOpen = false; owner.clear();
+            editTab = EDIT_GAME; selectedId = null; dragId = null; dragPointer = -1;
+        }
+        invalidate();
+    }
+    public void setEditTab(int tab) {
+        editTab = Math.max(EDIT_GAME, Math.min(EDIT_NAV, tab));
+        selectedId = null; dragId = null; dragPointer = -1;
         invalidate();
     }
     public float getOpacity() { return opacity; }
     public void setOpacity(float o) { opacity = Math.max(0.2f, Math.min(1f, o)); invalidate(); }
     public void adjustScale(float f) {
         scale = Math.max(0.80f, Math.min(1.20f, scale * f));
+        // layoutPad reapplies the normalized custom centres, so a
+        // size change never throws a dragged control back home.
         if (lastW > 0) layoutPad(lastW, lastH);
         invalidate();
     }
     public void resetCustom() {
         scale = 1f; opacity = 1f;
+        customPos.clear();
+        selectedId = null; dragId = null; dragPointer = -1;
         if (lastW > 0) layoutPad(lastW, lastH);
         invalidate();
     }
-    private void loadPrefs() {
+
+    /** One saved centre, or null for "use the default". A half-written,
+     *  wrong-typed, non-finite or out-of-range pair is corrupt: say so
+     *  loudly and fall back to that control's default, never crash and
+     *  never lose the other controls. */
+    private static float[] readSavedPosition(SharedPreferences p, String id) {
+        String kx = PREF_POS_PREFIX + id + "_x", ky = PREF_POS_PREFIX + id + "_y";
+        if (!p.contains(kx) && !p.contains(ky)) return null;
         try {
-            android.content.SharedPreferences p =
-                    getContext().getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE);
+            if (!p.contains(kx) || !p.contains(ky)) throw new IllegalStateException("half a pair");
+            float x = p.getFloat(kx, -1f), y = p.getFloat(ky, -1f);
+            if (Float.isNaN(x) || Float.isInfinite(x) || Float.isNaN(y) || Float.isInfinite(y)
+                    || x < 0f || x > 1f || y < 0f || y > 1f)
+                throw new IllegalStateException("x=" + x + " y=" + y);
+            return new float[]{x, y};
+        } catch (Exception e) {
+            Log.w("ROTTRRecomp", "[touch] touch-editor-v1 CORRUPT saved position id=" + id
+                    + " (" + e + "), fallback=default");
+            return null;
+        }
+    }
+
+    /** Launcher diagnostic line: proves the editor build and whether a
+     *  custom layout is really saved, without opening the game. */
+    static String touchEditorDiagnostic(SharedPreferences p) {
+        int count = 0;
+        try {
+            for (String id : POSITION_IDS) if (readSavedPosition(p, id) != null) count++;
+        } catch (Exception e) {
+            Log.w("ROTTRRecomp", "[touch] touch-editor-v1 diagnostic failed (" + e + ")");
+        }
+        return "touch-editor-v1 custom=" + (count > 0 ? 1 : 0) + " count=" + count
+                + " tabs=game,aim,weapon,nav";
+    }
+
+    static void clearSavedPositions(SharedPreferences.Editor e) {
+        for (String id : POSITION_IDS) {
+            e.remove(PREF_POS_PREFIX + id + "_x");
+            e.remove(PREF_POS_PREFIX + id + "_y");
+        }
+    }
+
+    private void loadPrefs() {
+        SharedPreferences p;
+        try {
+            p = getContext().getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE);
+        } catch (Exception e) {
+            Log.w("ROTTRRecomp", "[touch] touch-editor-v1 prefs unavailable (" + e + "), fallback=defaults");
+            return;
+        }
+        try {
             opacity = Math.max(0.2f, Math.min(1f, p.getInt(PREF_PAD_OPACITY, 100) / 100f));
             scale = Math.max(0.80f, Math.min(1.20f, p.getInt(PREF_NATIVE_SCALE, 100) / 100f));
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            Log.w("ROTTRRecomp", "[touch] touch-editor-v1 CORRUPT scale/opacity (" + e + "), fallback=defaults");
+            opacity = 1f; scale = 1f;
+        }
+        for (String id : POSITION_IDS) {
+            float[] pos = readSavedPosition(p, id);
+            if (pos != null) customPos.put(id, pos);
+        }
     }
+
     public void saveCustom() {
-        getContext().getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE).edit()
-                .putInt(PREF_NATIVE_SCALE, Math.round(scale * 100))
+        SharedPreferences.Editor e = getContext()
+                .getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE).edit();
+        // Remove every position first: after Reset, Save must not leave
+        // a stale moved control behind.
+        clearSavedPositions(e);
+        for (java.util.Map.Entry<String, float[]> en : customPos.entrySet()) {
+            e.putFloat(PREF_POS_PREFIX + en.getKey() + "_x", en.getValue()[0]);
+            e.putFloat(PREF_POS_PREFIX + en.getKey() + "_y", en.getValue()[1]);
+        }
+        e.putInt(PREF_NATIVE_SCALE, Math.round(scale * 100))
                 .putInt(PREF_PAD_OPACITY, Math.round(opacity * 100))
                 .remove(PREF_PAD_CUSTOM).apply();
+        log("touch-editor-v1 saved custom=" + (customPos.isEmpty() ? 0 : 1)
+                + " count=" + customPos.size());
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -276,47 +390,168 @@ public class PadView extends View {
     /**
      * One geometry for device and mocks. u = min(w,h)/12 * scale
      * (106.7 px at 2772x1280, scale 1). The arc is a real curve
-     * around the camera stick, not a row: centres sweep from the
-     * right edge up and inwards, sizes shrink with distance.
+     * around the camera stick, not a row: centres sweep up and
+     * inwards, sizes shrink with distance.
+     *
+     * touch-editor-v1 default fix (2026-12-15 screenshots): JUMP
+     * had 19 px and DODGE 27 px of right-edge margin at 2772x1280,
+     * right in the thumb/gesture edge. The whole right cluster
+     * moved in together (same arc, same sizes, same look), so the
+     * rightmost defaults now keep 0.58u = 61.9 px from the right
+     * edge and the stick labels stay above the bottom edge.
+     * clampControl() below uses each control's measured drawn
+     * bounding box (button circle and prompt badge, stick and its
+     * label, or rect), so defaults and saved positions stay fully
+     * on-screen whenever the view is at least as big as the control.
      */
     private void layoutPad(int w, int h) {
         float u = Math.min(w, h) / 12f * scale;
         unit = u;
-        moveR = u * 1.55f; moveCx = u * 2.35f; moveCy = h - u * 2.45f;
-        camR = u * 1.55f; camCx = w - u * 3.50f; camCy = h - u * 2.45f;
+        moveR = u * 1.55f; moveCx = u * 2.35f; moveCy = h - u * 2.55f;
+        camR = u * 1.55f; camCx = w - u * 3.85f; camCy = h - u * 2.55f;
         // Arc, normal. JUMP biggest, nearest the camera thumb.
-        place(C_JUMP,     w - u * 1.10f, h - u * 3.80f, u * 0.92f);
-        place(C_DODGE,    w - u * 0.95f, h - u * 5.70f, u * 0.70f);
-        place(C_INTERACT, w - u * 2.18f, h - u * 7.15f, u * 0.77f);
-        place(C_AIM,      w - u * 4.15f, h - u * 7.60f, u * 0.85f);
-        place(C_MELEE,    w - u * 5.90f, h - u * 6.70f, u * 0.62f);
-        place(C_INSTINCT, w - u * 6.65f, h - u * 5.00f, u * 0.58f);
-        place(C_SPRINT,   u * 2.35f,     h - u * 4.95f, u * 0.58f);
+        place(C_JUMP,     w - u * 1.50f, h - u * 3.85f, u * 0.92f);
+        place(C_DODGE,    w - u * 1.30f, h - u * 5.80f, u * 0.70f);
+        place(C_INTERACT, w - u * 2.50f, h - u * 7.20f, u * 0.77f);
+        place(C_AIM,      w - u * 4.45f, h - u * 7.65f, u * 0.85f);
+        place(C_MELEE,    w - u * 6.15f, h - u * 6.75f, u * 0.62f);
+        place(C_INSTINCT, w - u * 6.85f, h - u * 5.05f, u * 0.58f);
+        place(C_SPRINT,   u * 2.35f,     h - u * 5.05f, u * 0.58f);
         // Arc, combat (AIM held): same curve, FIRE biggest.
-        place(C_FIRE,     w - u * 1.15f, h - u * 3.80f, u * 0.98f);
-        place(C_RELOAD,   w - u * 0.95f, h - u * 5.75f, u * 0.72f);
-        place(C_SPECIAL,  w - u * 2.18f, h - u * 7.15f, u * 0.77f);
-        place(C_ZOOM,     w - u * 5.90f, h - u * 6.70f, u * 0.62f);
+        place(C_FIRE,     w - u * 1.56f, h - u * 3.85f, u * 0.98f);
+        place(C_RELOAD,   w - u * 1.32f, h - u * 5.80f, u * 0.72f);
+        place(C_SPECIAL,  w - u * 2.50f, h - u * 7.20f, u * 0.77f);
+        place(C_ZOOM,     w - u * 6.15f, h - u * 6.75f, u * 0.62f);
         // Small top row below the ice HUD pill AND the gamepad
         // notification under it, so neither overlaps a control.
         float ty = u * 2.45f, tr = u * 0.58f;
-        place(C_PAUSE, w - u * 0.95f, ty, tr);
-        place(C_MAP,   w - u * 2.35f, ty, tr);
-        place(C_HEAL,  w - u * 3.75f, ty, tr);
-        place(C_NAV,   w - u * 5.15f, ty, tr);
+        place(C_PAUSE, w - u * 1.20f, ty, tr);
+        place(C_MAP,   w - u * 2.60f, ty, tr);
+        place(C_HEAL,  w - u * 4.00f, ty, tr);
+        place(C_NAV,   w - u * 5.40f, ty, tr);
         // NAV: separate glass arrow circles beside the move stick,
         // CONFIRM/BACK on the arc slots, PLAY pill bottom centre.
         float ax = u * 6.40f, ay = h - u * 3.20f, ar = u * 0.62f, ad = u * 1.38f;
         place(C_UP, ax, ay - ad, ar); place(C_DOWN, ax, ay + ad, ar);
         place(C_LEFT, ax - ad, ay, ar); place(C_RIGHT, ax + ad, ay, ar);
-        place(C_CONFIRM, w - u * 1.10f, h - u * 3.80f, u * 0.92f);
-        place(C_BACK,    w - u * 0.95f, h - u * 5.70f, u * 0.70f);
-        play.set(w / 2f - u * 1.45f, h - u * 1.45f, w / 2f + u * 1.45f, h - u * 0.45f);
+        place(C_CONFIRM, w - u * 1.50f, h - u * 3.85f, u * 0.92f);
+        place(C_BACK,    w - u * 1.30f, h - u * 5.80f, u * 0.70f);
+        play.set(w / 2f - u * 1.45f, h - u * 1.55f, w / 2f + u * 1.45f, h - u * 0.55f);
         // Weapon chip beside the move stick; bar grows from the same spot.
         chip.set(u * 4.30f, moveCy - u * 0.52f, u * 7.05f, moveCy + u * 0.52f);
         float bw = u * 1.82f, bx = u * 4.30f, by = moveCy - u * 0.72f;
         for (int i = 0; i < 4; i++)
             weaponCells[i].set(bx + i * bw, by, bx + (i + 1) * bw - u * 0.08f, by + u * 1.45f);
+        // Saved editor centres over the defaults, then everything
+        // (default or custom) is clamped fully on-screen.
+        for (String id : POSITION_IDS) {
+            float[] pos = customPos.get(id);
+            if (pos != null) setCentre(id, pos[0] * w, pos[1] * h);
+        }
+        for (String id : POSITION_IDS) clampControl(id, w, h);
+    }
+
+    // ---- touch-editor-v1 geometry by id (sticks, buttons, rects) ----
+    private Ctrl ctrlFor(String id) {
+        for (Ctrl c : ctrls) if (c.id.equals(id)) return c;
+        return null;
+    }
+    private RectF rectFor(String id) {
+        if ("chip".equals(id)) return chip;
+        if ("play".equals(id)) return play;
+        if (id.startsWith("weapon") && id.length() == 7)
+            return weaponCells[id.charAt(6) - '0'];
+        return null;
+    }
+    private float[] centreFor(String id) {
+        if ("move".equals(id)) return new float[]{moveCx, moveCy};
+        if ("camera".equals(id)) return new float[]{camCx, camCy};
+        RectF r = rectFor(id);
+        if (r != null) return new float[]{r.centerX(), r.centerY()};
+        Ctrl c = ctrlFor(id);
+        return c == null ? null : new float[]{c.cx, c.cy};
+    }
+    private void setCentre(String id, float cx, float cy) {
+        if ("move".equals(id)) { moveCx = cx; moveCy = cy; return; }
+        if ("camera".equals(id)) { camCx = cx; camCy = cy; return; }
+        RectF r = rectFor(id);
+        if (r != null) { r.offsetTo(cx - r.width() / 2f, cy - r.height() / 2f); return; }
+        Ctrl c = ctrlFor(id);
+        if (c != null) { c.cx = cx; c.cy = cy; }
+    }
+    private static float clampValue(float v, float lo, float hi) {
+        // Control wider than the view (tiny window): centre it rather
+        // than pinning it to one edge.
+        return hi < lo ? (lo + hi) / 2f : Math.max(lo, Math.min(hi, v));
+    }
+    /** Drawn x/y extent of a button from its centre, from the actual
+     *  drawPromptBadge() coordinates: the badge (JUMP/DODGE/INTERACT/
+     *  RELOAD/MELEE only) is centred at +0.64r,-0.64r with radius
+     *  max(0.20u, 0.27r). Measured at u=106.7 its bounding box is
+     *  inside the button's box on every badged control -- tightest
+     *  MELEE, badge extent 63.7 px (+1.1 px half-stroke) vs r 66.1 px
+     *  -- even though the badge crosses the circle's curve
+     *  diagonally, which cannot clip a straight screen edge. Taking
+     *  the max here keeps the clamp correct if either size changes. */
+    private float buttonExtent(String id, Ctrl c) {
+        float extent = c.r + Math.max(1.5f, unit * 0.022f) / 2f; // circle stroke
+        if ("jump".equals(id) || "dodge".equals(id) || "interact".equals(id)
+                || "reload".equals(id) || "melee".equals(id)) {
+            float badge = c.r * 0.64f + Math.max(unit * 0.20f, c.r * 0.27f)
+                    + Math.max(1.5f, unit * 0.02f) / 2f;
+            extent = Math.max(extent, badge);
+        }
+        return extent;
+    }
+
+    /** Keep the whole drawn control visible: button + prompt badge,
+     *  stick + its MOVE/CAMERA label below, or the full rect. */
+    private void clampControl(String id, int w, int h) {
+        float m = Math.max(4f, unit * 0.04f);
+        if ("move".equals(id) || "camera".equals(id)) {
+            boolean mv = "move".equals(id);
+            float r = mv ? moveR : camR;
+            float cx = clampValue(mv ? moveCx : camCx, r + m, w - r - m);
+            float cy = clampValue(mv ? moveCy : camCy, r + m, h - r - unit * 0.52f - m);
+            setCentre(id, cx, cy);
+            return;
+        }
+        RectF r = rectFor(id);
+        if (r != null) {
+            r.offsetTo(clampValue(r.left, m, w - r.width() - m),
+                    clampValue(r.top, m, h - r.height() - m));
+            return;
+        }
+        Ctrl c = ctrlFor(id);
+        if (c != null) {
+            float e = buttonExtent(id, c);
+            c.cx = clampValue(c.cx, e + m, w - e - m);
+            c.cy = clampValue(c.cy, e + m, h - e - m);
+        }
+    }
+    private RectF boundsFor(String id) {
+        if ("move".equals(id)) return new RectF(moveCx - moveR, moveCy - moveR, moveCx + moveR, moveCy + moveR);
+        if ("camera".equals(id)) return new RectF(camCx - camR, camCy - camR, camCx + camR, camCy + camR);
+        RectF r = rectFor(id);
+        if (r != null) return new RectF(r);
+        Ctrl c = ctrlFor(id);
+        return c == null ? null : new RectF(c.cx - c.r, c.cy - c.r, c.cx + c.r, c.cy + c.r);
+    }
+    private boolean editorIdVisible(String id) {
+        if ("move".equals(id) || "camera".equals(id)) return true;
+        if ("chip".equals(id)) return editTab == EDIT_GAME;
+        if ("play".equals(id)) return editTab == EDIT_NAV;
+        if (id.startsWith("weapon")) return editTab == EDIT_WEAPON;
+        for (int i = 0; i < ctrls.length; i++)
+            if (ctrls[i].id.equals(id)) return visible(i);
+        return false;
+    }
+    private String editorName(String id) {
+        if ("chip".equals(id)) return "WEAPON CHIP";
+        if (id.startsWith("weapon") && id.length() == 7) return WEAPONS[id.charAt(6) - '0'];
+        Ctrl c = ctrlFor(id);
+        if (c != null && !c.label.isEmpty()) return c.label;
+        return id.toUpperCase(java.util.Locale.ROOT);
     }
 
     private boolean aiming() {
@@ -328,7 +563,13 @@ public class PadView extends View {
     }
 
     private boolean visible(int i) {
-        if (editMode) return i <= C_SPRINT || (i >= C_NAV && i <= C_PAUSE);
+        if (editMode) {
+            // Each tab mirrors the real state below it, so what the
+            // user drags is what the game shows.
+            if (editTab == EDIT_NAV) return i >= C_UP || i == C_MAP || i == C_PAUSE;
+            if (editTab == EDIT_AIM) return i == C_AIM || (i >= C_FIRE && i <= C_PAUSE);
+            return i <= C_SPRINT || (i >= C_NAV && i <= C_PAUSE); // GAME and WEAPON
+        }
         if (state == STATE_NAV)
             return i >= C_UP || i == C_MAP || i == C_PAUSE;
         if (aiming())
@@ -596,42 +837,84 @@ public class PadView extends View {
             String letter = promptLetter(i);
             if (letter != null) drawPromptBadge(cv, c, letter);
         }
-        if (!editMode && state == STATE_NAV) {
-            glassRect(cv, play, owned(OWN_PLAY));
-            text.setColor(argb(245, 225, 246, 255));
-            fitLabel(cv, "PLAY", play.centerX(), play.centerY() + unit * 0.13f,
-                    play.width() * 0.85f, unit * 0.38f);
+        if (editMode) {
+            if (editTab == EDIT_NAV) drawPlay(cv);
+            else if (editTab == EDIT_WEAPON) drawWeaponBar(cv);
+            else if (editTab == EDIT_GAME) drawChip(cv);
+            // EDIT_AIM: combat shows no chip, exactly like the game.
+            drawEditorOverlay(cv);
             return;
         }
-        if (aiming() && !editMode) return; // combat: no weapon chip
-        if (weaponOpen && !editMode) {
-            for (int i = 0; i < 4; i++) {
-                RectF r = weaponCells[i];
-                glassRect(cv, r, owned(OWN_WEAPON0 - i) || i == lastWeapon);
-                drawWeapon(cv, i, r.centerX(), r.top + r.height() * 0.38f,
-                        r.width() * 0.72f, r.height() * 0.52f);
-                text.setColor(argb(245, 225, 246, 255));
-                fitLabel(cv, WEAPONS[i], r.centerX(), r.bottom - r.height() * 0.10f,
-                        r.width() * 0.9f, unit * 0.30f);
-                // Weapons are the D-pad keys (WEAPON_BITS: BOW Up, PISTOL
-                // Down, SHOTGUN Left, RIFLE Right); tiny direction badge,
-                // weapon image and name unchanged.
-                float br = unit * 0.19f;
-                float bx = r.right - br - unit * 0.06f, by = r.top + br + unit * 0.06f;
-                drawBadge(cv, bx, by, br);
-                drawIcon(cv, i == 0 ? "up" : i == 1 ? "down" : i == 2 ? "left" : "right",
-                        bx, by, br * 0.58f, false);
-            }
-        } else {
-            glassRect(cv, chip, owned(OWN_CHIP));
-            drawWeapon(cv, lastWeapon >= 0 ? lastWeapon : 0,
-                    chip.left + chip.width() * 0.26f, chip.centerY(),
-                    chip.width() * 0.40f, chip.height() * 0.72f);
+        if (state == STATE_NAV) { drawPlay(cv); return; }
+        if (aiming()) return; // combat: no weapon chip
+        if (weaponOpen) drawWeaponBar(cv); else drawChip(cv);
+    }
+
+    private void drawPlay(Canvas cv) {
+        glassRect(cv, play, owned(OWN_PLAY));
+        text.setColor(argb(245, 225, 246, 255));
+        fitLabel(cv, "PLAY", play.centerX(), play.centerY() + unit * 0.13f,
+                play.width() * 0.85f, unit * 0.38f);
+    }
+
+    private void drawWeaponBar(Canvas cv) {
+        for (int i = 0; i < 4; i++) {
+            RectF r = weaponCells[i];
+            glassRect(cv, r, owned(OWN_WEAPON0 - i) || i == lastWeapon);
+            drawWeapon(cv, i, r.centerX(), r.top + r.height() * 0.38f,
+                    r.width() * 0.72f, r.height() * 0.52f);
             text.setColor(argb(245, 225, 246, 255));
-            fitLabel(cv, lastWeapon >= 0 ? WEAPONS[lastWeapon] : "WEAPON",
-                    chip.left + chip.width() * 0.72f, chip.centerY() + unit * 0.11f,
-                    chip.width() * 0.50f, unit * 0.30f);
+            fitLabel(cv, WEAPONS[i], r.centerX(), r.bottom - r.height() * 0.10f,
+                    r.width() * 0.9f, unit * 0.30f);
+            // Weapons are the D-pad keys (WEAPON_BITS: BOW Up, PISTOL
+            // Down, SHOTGUN Left, RIFLE Right); tiny direction badge,
+            // weapon image and name unchanged.
+            float br = unit * 0.19f;
+            float bx = r.right - br - unit * 0.06f, by = r.top + br + unit * 0.06f;
+            drawBadge(cv, bx, by, br);
+            drawIcon(cv, i == 0 ? "up" : i == 1 ? "down" : i == 2 ? "left" : "right",
+                    bx, by, br * 0.58f, false);
         }
+    }
+
+    private void drawChip(Canvas cv) {
+        glassRect(cv, chip, owned(OWN_CHIP));
+        drawWeapon(cv, lastWeapon >= 0 ? lastWeapon : 0,
+                chip.left + chip.width() * 0.26f, chip.centerY(),
+                chip.width() * 0.40f, chip.height() * 0.72f);
+        text.setColor(argb(245, 225, 246, 255));
+        fitLabel(cv, lastWeapon >= 0 ? WEAPONS[lastWeapon] : "WEAPON",
+                chip.left + chip.width() * 0.72f, chip.centerY() + unit * 0.11f,
+                chip.width() * 0.50f, unit * 0.30f);
+    }
+
+    /** Editor-only: bright selection ring (never faded by the opacity
+     *  slider, and itself kept on-screen) plus a plain hint. */
+    private void drawEditorOverlay(Canvas cv) {
+        if (selectedId != null && editorIdVisible(selectedId)) {
+            RectF b = boundsFor(selectedId);
+            if (b != null) {
+                float pad = unit * 0.09f;
+                b.inset(-pad, -pad);
+                b.left = Math.max(2f, b.left); b.top = Math.max(2f, b.top);
+                b.right = Math.min(getWidth() - 2f, b.right);
+                b.bottom = Math.min(getHeight() - 2f, b.bottom);
+                stroke.setStrokeWidth(Math.max(3f, unit * 0.035f));
+                stroke.setColor(Color.rgb(94, 225, 255));
+                float cr = Math.min(b.width(), b.height()) * 0.30f;
+                cv.drawRoundRect(b, cr, cr, stroke);
+            }
+        }
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setColor(Color.rgb(190, 232, 250));
+        text.setTextSize(unit * 0.30f);
+        cv.drawText("DRAG ANY CONTROL", unit * 0.35f, unit * 0.55f, text);
+        text.setColor(Color.rgb(140, 180, 205));
+        text.setTextSize(unit * 0.25f);
+        cv.drawText(selectedId == null ? "+/- size · slider opacity"
+                        : "Selected: " + editorName(selectedId),
+                unit * 0.35f, unit * 0.98f, text);
+        text.setTextAlign(Paint.Align.CENTER);
     }
 
     private int hit(float x, float y) {
@@ -685,8 +968,79 @@ public class PadView extends View {
         recompute();
     }
 
+    /** Editor hit test for the current tab: nearest visible button
+     *  first (same 1.18r grab area as the game), then the visible
+     *  rect, then a stick -- so a button parked over a stick or the
+     *  chip can still be picked back up. */
+    private String editorHit(float x, float y) {
+        String best = null; float bestD = Float.MAX_VALUE;
+        for (int i = 0; i < ctrls.length; i++) {
+            if (!visible(i)) continue;
+            Ctrl c = ctrls[i];
+            float dx = x - c.cx, dy = y - c.cy, d = dx * dx + dy * dy;
+            float rr = c.r * 1.18f;
+            if (d < rr * rr && d < bestD) { bestD = d; best = c.id; }
+        }
+        if (best != null) return best;
+        if (editTab == EDIT_NAV && play.contains(x, y)) return "play";
+        if (editTab == EDIT_GAME && chip.contains(x, y)) return "chip";
+        if (editTab == EDIT_WEAPON)
+            for (int i = 0; i < 4; i++)
+                if (weaponCells[i].contains(x, y)) return "weapon" + i;
+        float dx = x - moveCx, dy = y - moveCy;
+        if (dx * dx + dy * dy < moveR * moveR * 1.21f) return "move";
+        dx = x - camCx; dy = y - camCy;
+        if (dx * dx + dy * dy < camR * camR * 1.21f) return "camera";
+        return null;
+    }
+
+    /** One finger drags one control. The working copy is updated in
+     *  normalized centres on every move; nothing reaches
+     *  SharedPreferences until the launcher's Save. */
+    private boolean onEditorTouch(MotionEvent e) {
+        if (lastW <= 0 || lastH <= 0) return true;
+        int a = e.getActionMasked(), idx = e.getActionIndex();
+        switch (a) {
+        case MotionEvent.ACTION_DOWN: {
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            float x = e.getX(idx), y = e.getY(idx);
+            String id = editorHit(x, y);
+            selectedId = id;
+            dragId = id;
+            dragPointer = id == null ? -1 : e.getPointerId(idx);
+            if (id != null) {
+                float[] c = centreFor(id);
+                dragDx = c[0] - x; dragDy = c[1] - y;
+            }
+            invalidate();
+            return true;
+        }
+        case MotionEvent.ACTION_MOVE: {
+            if (dragId == null || dragPointer < 0) return true;
+            int i = e.findPointerIndex(dragPointer);
+            if (i < 0) return true;
+            setCentre(dragId, e.getX(i) + dragDx, e.getY(i) + dragDy);
+            clampControl(dragId, lastW, lastH);
+            float[] c = centreFor(dragId);
+            customPos.put(dragId, new float[]{c[0] / lastW, c[1] / lastH});
+            invalidate();
+            return true;
+        }
+        case MotionEvent.ACTION_UP: case MotionEvent.ACTION_POINTER_UP:
+            if (e.getPointerId(idx) == dragPointer) { dragId = null; dragPointer = -1; }
+            invalidate();
+            return true;
+        case MotionEvent.ACTION_CANCEL:
+            dragId = null; dragPointer = -1;
+            invalidate();
+            return true;
+        default:
+            return true; // extra fingers never steal the drag
+        }
+    }
+
     @Override public boolean onTouchEvent(MotionEvent e) {
-        if (editMode) return true; // size/opacity live in the editor bar
+        if (editMode) return onEditorTouch(e);
         int a = e.getActionMasked(), idx = e.getActionIndex(), id = e.getPointerId(idx);
         switch (a) {
         case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: {

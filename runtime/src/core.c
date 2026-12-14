@@ -322,7 +322,23 @@ w64_fn w64_find(const char *dll, const char *name)
     return NULL;
 }
 
-typedef struct { w64_fn fn; const char *dll, *name; } slot_t;
+/* cpu-perf-v2 zero-copy fast HLE ids, classified ONCE by name when a slot
+ * is created (never a strcmp per call). Only handlers that touch no guest
+ * state beyond rcx/rax/rsp and never call back into guest code qualify. */
+enum { HF_NONE = 0, HF_QPC, HF_QPF, HF_TICK, HF_TICK64, HF_CS_ENTER, HF_CS_LEAVE, HF_CS_TRY };
+static uint8_t hle_fast_id(const char *name)
+{
+    if (!name) return HF_NONE;
+    if (!strcmp(name, "QueryPerformanceCounter")) return HF_QPC;
+    if (!strcmp(name, "QueryPerformanceFrequency")) return HF_QPF;
+    if (!strcmp(name, "GetTickCount")) return HF_TICK;
+    if (!strcmp(name, "GetTickCount64")) return HF_TICK64;
+    if (!strcmp(name, "EnterCriticalSection")) return HF_CS_ENTER;
+    if (!strcmp(name, "LeaveCriticalSection")) return HF_CS_LEAVE;
+    if (!strcmp(name, "TryEnterCriticalSection")) return HF_CS_TRY;
+    return HF_NONE;
+}
+typedef struct { w64_fn fn; const char *dll, *name; uint8_t fast; } slot_t;
 static slot_t g_slots[W64_SENT_SLOTS];
 static uint32_t g_nslots;
 static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -337,6 +353,7 @@ uint64_t w64_hostfn(const char *name, w64_fn fn)
     if (g_nslots >= W64_SENT_SLOTS) { pthread_mutex_unlock(&g_slot_mu); w64_fatal(NULL, "out of host-function slots"); }
     uint32_t i = g_nslots++;
     g_slots[i].fn = fn; g_slots[i].name = name; g_slots[i].dll = "host";
+    g_slots[i].fast = fn ? hle_fast_id(name) : HF_NONE;
     pthread_mutex_unlock(&g_slot_mu);
     return HLE_SENTINEL(i);
 }
@@ -349,6 +366,7 @@ uint32_t w64_import_slot(const char *dll, const char *name)
     if (g_nslots >= W64_SENT_SLOTS) { pthread_mutex_unlock(&g_slot_mu); w64_fatal(NULL, "out of host-function slots"); }
     uint32_t i = g_nslots++;
     g_slots[i].fn = w64_find(dll, name); g_slots[i].name = name; g_slots[i].dll = dll;
+    g_slots[i].fast = g_slots[i].fn ? hle_fast_id(name) : HF_NONE;
     pthread_mutex_unlock(&g_slot_mu);
     return i;
 }
@@ -522,12 +540,68 @@ int w64_thread_resume(uint64_t tid)
 CPU *w64_thread_cpu(uint64_t tid) { treg_t *t = treg_of(tid); return t ? t->c : NULL; }
 
 unsigned long long g_perf_hle;
+/* cpu-perf-v2 HLE accounting. CI #30 did a contended atomic RMW on ONE
+ * global cacheline for every one of ~1.9M HLE calls/s across all guest
+ * threads, and still could not say WHICH imports they were. Now: the
+ * total is batched per thread (one atomic add per 1024 calls; a 10 s
+ * [perf] window lags by at most threads*1023 of ~19M), and 1 call in 32
+ * (golden-ratio step, so a periodic call sequence cannot alias onto one
+ * slot) bumps a per-slot sample counter the watchdog reports as
+ * [hle-top] every 10 s. Per call: two TLS adds and a compare. */
+static uint32_t g_hle_samples[W64_SENT_SLOTS];
+static __thread uint32_t t_hle_pending, t_hle_seq;
+static inline void hle_count(uint64_t i)
+{
+    if (++t_hle_pending >= 1024) {
+        t_hle_pending = 0;
+        __atomic_fetch_add(&g_perf_hle, 1024, __ATOMIC_RELAXED);
+    }
+    t_hle_seq += 0x9E3779B9u;
+    if (__builtin_expect(t_hle_seq < (1u << 27), 0))          /* 1/32 */
+        __atomic_fetch_add(&g_hle_samples[i], 1, __ATOMIC_RELAXED);
+}
+
+/* cpu-perf-v2 zero-copy fast HLE, the HLE twin of w64_native_call_fast_r:
+ * time queries and critical sections run directly on SeCpu.r[16], skipping
+ * the 384-byte SeCpu->CPU sync, dispatch() bookkeeping and the 384-byte
+ * sync back (XMM included) that every import used to pay. Same handler
+ * bodies (w64_qpc / w64_cs_*_guest). Falls back to generic dispatch
+ * before first Present (boot-imp trace intact), under W64_TRACE, and
+ * whenever a cooperative SuspendThread is pending on this thread, so a
+ * QPC/CS spin can never starve the park protocol. r: 0=rax 1=rcx 4=rsp. */
+uint64_t w64_qpc(void);                       /* k32_sync.c */
+void w64_cs_enter_guest(uint64_t cs);
+void w64_cs_leave_guest(uint64_t cs);
+int w64_cs_tryenter_guest(uint64_t cs);
+int w64_hle_call_fast_r(uint64_t *r, uint64_t target)
+{
+    uint64_t k = target - HLE_BASE;
+    if (__builtin_expect(k >= (uint64_t)W64_SENT_SLOTS * HLE_STRIDE, 0)) return 0;
+    uint64_t i = k / HLE_STRIDE;
+    uint8_t f = g_slots[i].fast;
+    if (__builtin_expect(f == HF_NONE, 1)) return 0;
+    if (w64_trace || !w64_present_started() || (t_reg && t_reg->suspend)) return 0;
+    hle_count(i);
+    switch (f) {
+    case HF_QPC:     if (r[1]) wr64(r[1], w64_qpc()); r[0] = 1; break;
+    case HF_QPF:     if (r[1]) wr64(r[1], 10000000ull); r[0] = 1; break;
+    case HF_TICK:    r[0] = (uint32_t)(w64_now_ns() / 1000000ull); break;
+    case HF_TICK64:  r[0] = w64_now_ns() / 1000000ull; break;
+    case HF_CS_ENTER: w64_cs_enter_guest(r[1]); break;   /* RETV: rax kept */
+    case HF_CS_LEAVE: w64_cs_leave_guest(r[1]); break;
+    case HF_CS_TRY:  r[0] = (uint64_t)w64_cs_tryenter_guest(r[1]); break;
+    default: return 0;
+    }
+    r[4] += 8;
+    return 1;
+}
+
 void dispatch(CPU *c, uint64_t target)
 {
     uint64_t k = target - HLE_BASE;
     if (k < (uint64_t)W64_SENT_SLOTS * HLE_STRIDE) {
-        { extern unsigned long long g_perf_hle; __atomic_fetch_add(&g_perf_hle, 1, __ATOMIC_RELAXED); }
         uint64_t i = k / HLE_STRIDE;
+        hle_count(i);
         slot_t *s = &g_slots[i];
         if (g_slot_stat) {
             if (g_slot_stat < 0) { g_slot_stat = getenv("W64_GLSTAT") != NULL; if (g_slot_stat) g_slot_calls = calloc(W64_SENT_SLOTS, sizeof *g_slot_calls); }
@@ -910,6 +984,34 @@ static void dump_threads(const char *why, unsigned long presents, uint64_t stall
     w64_sync_dump();
 }
 
+/* cpu-perf-v2: drain the 1/32 HLE samples and log the top imports of the
+ * last watchdog window (~10 s), estimated calls = samples*32. This is
+ * what settles whether ~150k HLE/frame is main-thread work or worker
+ * threads polling time/sync while the frame is long. */
+static void hle_top_report(int log_it)
+{
+    int top[12] = { 0 }; uint32_t topn[12] = { 0 }; unsigned long long total = 0;
+    for (int i = 0; i < (int)W64_SENT_SLOTS; i++) {
+        uint32_t n = __atomic_exchange_n(&g_hle_samples[i], 0, __ATOMIC_RELAXED);
+        if (!n) continue;
+        total += n;
+        for (int k = 0; k < 12; k++)
+            if (n > topn[k]) {
+                memmove(&top[k + 1], &top[k], (11 - k) * sizeof top[0]);
+                memmove(&topn[k + 1], &topn[k], (11 - k) * sizeof topn[0]);
+                top[k] = i; topn[k] = n; break;
+            }
+    }
+    if (!total || !log_it) return;   /* boot window drained, not logged */
+    char buf[1024]; size_t o = 0;
+    for (int k = 0; k < 12 && topn[k] && o < sizeof buf - 96; k++)
+        o += (size_t)snprintf(buf + o, sizeof buf - o, " %s~%lluk",
+                              g_slots[top[k]].name ? g_slots[top[k]].name : "?",
+                              (unsigned long long)topn[k] * 32 / 1000);
+    w64_log_error("[hle-top] cpu-perf-v2 est calls/window (1/32 sampled, total ~%lluk):%s",
+                  total * 32 / 1000, buf);
+}
+
 /* Boot + freeze watchdog. The old one exited at first Present, so the
  * 2026-12-14 Mountain Peak freeze (1000 presents, then 0 FPS, CPU 16%,
  * GPU 0%) exported no thread state at all. Now it stays armed: 1 s tick,
@@ -953,6 +1055,7 @@ static void *watchdog(void *arg)
                           "nullwaits=%llu invalidwaits=%llu",
                 (unsigned long long)((now - t0) / 1000000000ull), now_p, rd, mb, dat, ab,
                 ex, miss, ciok, cird, svrd, rdms, nullwaits, invalid);
+            hle_top_report(now_p != 0);
             if (nullwaits != last_nullwaits) {
                 last_nullwaits = nullwaits;
                 w64_log_error("[wait] fix-v1 NULL-handle waits=%llu by caller: %s", nullwaits, callers);
@@ -1053,6 +1156,7 @@ int w64_run_entry(void)
                                      boot or in game (see watchdog above). */
       if (secs > 0) { pthread_t th; int e = pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs);
                       w64_log_error("[watch] boot+freeze watchdog armed (dump at %ds without Present) (pthread_create=%d)", secs, e); } }
+    w64_log_error("[cpu] cpu-perf-v2 fast-hle=time+critsec hle-sample=1/32 batched-counters=1 (graphics untouched)");
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);
     if (w64_module_attach(&g_mods[0])) w64_fatal(c, "module initialisation failed");
