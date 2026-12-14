@@ -20,10 +20,10 @@ import java.io.FileReader;
 import java.util.Locale;
 
 /**
- * Small top-right performance pill: FPS, CPU %, GPU %, battery temp.
- * Nothing else. Default on (launcher toggle). Tap toggles FPS-only,
- * long-press hides for the session. FPS turns red at 0 when no frame
- * has been presented for >1s, so a hang is visible.
+ * Small top-right ROTTR ice-glass performance pill: FPS, CPU %, GPU %,
+ * battery temp. Nothing else. Default on (launcher toggle). Tap toggles
+ * FPS-only, long-press hides for the session. A restrained coral FPS
+ * value at 0 still makes a >1s hang visible inside the ice style.
  * GPU% comes from the native KGSL memstore sampler (sysfs is blocked on
  * the test device); sysfs is only a fallback.
  */
@@ -33,6 +33,7 @@ public class HudView extends View {
     private final RectF pill = new RectF();
     private boolean compact = false;
     private boolean running = false;
+    private Typeface noto;
 
     private double fps = 0;
     private boolean hung = true;
@@ -53,6 +54,8 @@ public class HudView extends View {
 
     public HudView(Context ctx) {
         super(ctx);
+        try { noto = Typeface.createFromAsset(ctx.getAssets(), "fonts/NotoSans-SemiBold.ttf"); }
+        catch (Throwable ignored) { }
         setClickable(true);
         setFocusable(false);
         setOnClickListener(v -> { compact = !compact; requestLayout(); invalidate(); });
@@ -79,7 +82,7 @@ public class HudView extends View {
 
     @Override protected void onMeasure(int wSpec, int hSpec) {
         // Fixed template widths so the pill does not jitter as digits change.
-        setMeasuredDimension((int) dp(compact ? 56 : 198), (int) dp(19));
+        setMeasuredDimension((int) dp(compact ? 64 : 216), (int) dp(22));
     }
 
     private void update() {
@@ -110,23 +113,34 @@ public class HudView extends View {
         float r = h / 2f;
         pill.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.argb(120, 0, 0, 0));
+        paint.setShader(new android.graphics.LinearGradient(0, 0, 0, h,
+                Color.argb(218, 20, 48, 72), Color.argb(228, 7, 20, 38),
+                android.graphics.Shader.TileMode.CLAMP));
         c.drawRoundRect(pill, r, r, paint);
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(1f, dp(1)));
+        paint.setColor(Color.argb(205, 120, 215, 250));
+        c.drawRoundRect(pill, r, r, paint);
+        pill.inset(dp(1.5f), dp(1.5f));
+        paint.setColor(Color.argb(70, 220, 245, 255));
+        c.drawRoundRect(pill, r, r, paint);
+        paint.setStyle(Paint.Style.FILL);
 
         float mid = h / 2f;
-        float x = dp(9);
+        float x = dp(11);
         paint.setTextAlign(Paint.Align.LEFT);
-        paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        paint.setTypeface(noto != null ? noto : Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
 
-        // FPS (red when hung)
+        // FPS (restrained coral only when hung)
         paint.setTextSize(dp(11));
-        paint.setColor(hung ? Color.rgb(255, 82, 82) : Color.WHITE);
+        paint.setColor(hung ? Color.rgb(255, 170, 150) : Color.rgb(238, 245, 250));
         String fpsStr = String.format(Locale.US, "%.0f", Math.min(999, fps));
-        c.drawText(fpsStr, x, mid + dp(3.8f), paint);
+        c.drawText(fpsStr, x, mid + dp(4f), paint);
         x += paint.measureText(fpsStr) + dp(3);
         paint.setTextSize(dp(7));
-        paint.setColor(Color.rgb(140, 220, 252));
-        c.drawText("FPS", x, mid + dp(3), paint);
+        paint.setColor(Color.rgb(94, 225, 255));
+        c.drawText("FPS", x, mid + dp(3.2f), paint);
         if (compact) return;
         x += paint.measureText("FPS") + dp(7);
 
@@ -139,12 +153,12 @@ public class HudView extends View {
     /** Muted label + white value. Returns next x. */
     private float metric(Canvas c, float x, float mid, String label, String value) {
         paint.setTextSize(dp(7.5f));
-        paint.setColor(Color.rgb(140, 220, 252));
-        c.drawText(label, x, mid + dp(3.5f), paint);
+        paint.setColor(Color.rgb(94, 225, 255));
+        c.drawText(label, x, mid + dp(3.6f), paint);
         x += paint.measureText(label) + dp(4);
         paint.setTextSize(dp(10));
-        paint.setColor(Color.WHITE);
-        c.drawText(value, x, mid + dp(3.8f), paint);
+        paint.setColor(Color.rgb(238, 245, 250));
+        c.drawText(value, x, mid + dp(4f), paint);
         // Reserve room for a 3-char value ("100%"/"100°" is 4) so spacing is stable.
         return x + Math.max(paint.measureText(value), paint.measureText("100%")) + dp(6);
     }

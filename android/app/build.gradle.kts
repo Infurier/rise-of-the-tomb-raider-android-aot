@@ -28,7 +28,7 @@ android {
         }
     }
     androidResources {
-        noCompress += "bin"
+        noCompress += listOf("bin", "wav")
     }
     val ks = System.getenv("ROTTR_KEYSTORE")
     signingConfigs {

@@ -40,17 +40,15 @@
     <string name="hud_on">On</string>
     <string name="hud_off">Off</string>
     <string name="setting_touch">Touch Controls: %1$s</string>
-    <string name="touch_auto">Auto</string>
     <string name="touch_on">Always On</string>
-    <string name="touch_off">Off</string>
     <string name="sec_gamepad">Gamepad &amp; Touch Controller</string>
     <string name="setting_gamepad">Gamepad: %1$s</string>
     <string name="gamepad_none">Not connected</string>
     <string name="gamepad_generic">Gamepad</string>
     <string name="gamepad_plus_more">%1$s (+%2$d more)</string>
     <string name="gamepad_none_hint">No gamepad connected. Pair/connect a Bluetooth or USB gamepad, then tap Gamepad again.</string>
-    <string name="gamepad_connected">🎮 %1$s connected</string>
-    <string name="gamepad_disconnected">🎮 %1$s disconnected</string>
+    <string name="gamepad_connected">%1$s connected</string>
+    <string name="gamepad_disconnected">%1$s disconnected</string>
     <string name="btn_customize_pad">Customize Controller Layout</string>
     <string name="pad_editor_title">+/− = touch size · slider = opacity</string>
     <string name="btn_pad_editor_reset">Reset</string>

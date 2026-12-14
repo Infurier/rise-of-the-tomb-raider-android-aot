@@ -35,7 +35,6 @@ import java.io.InputStream;
 public class RottrActivity extends SDLActivity {
     private PadView padView;
     private HudView hudView;
-    private String touchMode = "auto";
     private boolean padPopup = true;
     private TextView padPopupView;
     private InputManager inputManager;
@@ -51,13 +50,11 @@ public class RottrActivity extends SDLActivity {
             String name = PadView.gamepadName(d);
             if (name == null) name = getString(R.string.gamepad_generic);
             knownPads.put(deviceId, name);
-            if ("auto".equals(touchMode) && padView != null) padView.hideForGamepad();
             showPadPopup(getString(R.string.gamepad_connected, name));
         }
         @Override public void onInputDeviceRemoved(int deviceId) {
             String name = knownPads.remove(deviceId);
             if (name == null) return;
-            if (PadView.realGamepads().isEmpty() && padView != null) padView.showForNoGamepad();
             showPadPopup(getString(R.string.gamepad_disconnected, name));
         }
         @Override public void onInputDeviceChanged(int deviceId) { }
@@ -174,11 +171,11 @@ public class RottrActivity extends SDLActivity {
         if (mSurface == null) return;
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
-        touchMode = (in != null && in.hasExtra("touch_mode")) ? in.getStringExtra("touch_mode") : prefs.getString(Launcher.PREF_TOUCH, "auto");
         padPopup = (in != null && in.hasExtra("pad_popup")) ? in.getBooleanExtra("pad_popup", true)
                 : prefs.getBoolean(Launcher.PREF_PAD_POPUP, true);
         if (mLayout != null) {
-            padView = new PadView(this, touchMode, 1f);
+            padView = new PadView(this, 1f); // always on; no mode/gamepad gate
+            Log.i("ROTTRRecomp", "[touch] native-touch-v2 always-on=1 ice-hud=1 ice-popup=1");
             mLayout.addView(padView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -224,8 +221,7 @@ public class RottrActivity extends SDLActivity {
             bootHandler.postDelayed(bootPoll, 500);
 
             /* Small top-right HUD pill: FPS / CPU / GPU / battery temp only
-             * (default on, launcher toggle; tap = FPS-only, long-press = hide).
-             * Right margin clears the PadView "Pad" toggle in the corner. */
+             * (default on, launcher toggle; tap = FPS-only, long-press = hide). */
             boolean hudOn = (in != null && in.hasExtra("hud_on")) ? in.getBooleanExtra("hud_on", true)
                     : prefs.getBoolean(Launcher.PREF_HUD, true);
             if (hudOn) {
@@ -234,8 +230,8 @@ public class RottrActivity extends SDLActivity {
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 hlp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
                 hlp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT);
-                hlp.topMargin = Math.round(4 * getResources().getDisplayMetrics().density);
-                hlp.rightMargin = Math.round(72 * getResources().getDisplayMetrics().density);
+                hlp.topMargin = Math.round(6 * getResources().getDisplayMetrics().density);
+                hlp.rightMargin = Math.round(12 * getResources().getDisplayMetrics().density);
                 mLayout.addView(hudView, hlp);
                 hudView.start();
             }
@@ -243,16 +239,35 @@ public class RottrActivity extends SDLActivity {
             /* Gamepad name popup: top-right, under the HUD pill, auto-hides. */
             float dens = getResources().getDisplayMetrics().density;
             padPopupView = new TextView(this);
-            padPopupView.setTextColor(Color.rgb(243, 236, 222));
+            padPopupView.setTextColor(Color.rgb(238, 245, 250));
             padPopupView.setTextSize(13f);
-            padPopupView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            padPopupView.setPadding(Math.round(14 * dens), Math.round(7 * dens),
-                    Math.round(14 * dens), Math.round(7 * dens));
-            GradientDrawable popBg = new GradientDrawable();
-            popBg.setColor(Color.argb(205, 14, 16, 12));
-            popBg.setCornerRadius(20 * dens);
-            popBg.setStroke(Math.max(1, Math.round(dens)), Color.argb(180, 232, 178, 84));
+            try {
+                android.graphics.Typeface noto = android.graphics.Typeface.createFromAsset(
+                        getAssets(), "fonts/NotoSans-SemiBold.ttf");
+                if (noto != null) padPopupView.setTypeface(noto);
+            } catch (Throwable ignored) { }
+            padPopupView.setPadding(Math.round(12 * dens), Math.round(5 * dens),
+                    Math.round(14 * dens), Math.round(5 * dens));
+            padPopupView.setGravity(Gravity.CENTER_VERTICAL);
+            try (InputStream iconIn = getAssets().open("ice/ic_pad2.png")) {
+                android.graphics.Bitmap icon = android.graphics.BitmapFactory.decodeStream(iconIn);
+                if (icon != null) {
+                    int ih = Math.round(18 * dens);
+                    int iw = Math.max(1, Math.round(icon.getWidth() * (float) ih / icon.getHeight()));
+                    android.graphics.drawable.BitmapDrawable d =
+                            new android.graphics.drawable.BitmapDrawable(getResources(),
+                                    android.graphics.Bitmap.createScaledBitmap(icon, iw, ih, true));
+                    padPopupView.setCompoundDrawablesWithIntrinsicBounds(d, null, null, null);
+                    padPopupView.setCompoundDrawablePadding(Math.round(8 * dens));
+                }
+            } catch (Throwable ignored) { }
+            // ROTTR ice glass, same deep blue / cyan frost as the launcher.
+            GradientDrawable popBg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{Color.argb(218, 20, 48, 72), Color.argb(228, 7, 20, 38)});
+            popBg.setCornerRadius(16 * dens);
+            popBg.setStroke(Math.max(1, Math.round(dens)), Color.argb(205, 120, 215, 250));
             padPopupView.setBackground(popBg);
+            padPopupView.setElevation(4 * dens);
             padPopupView.setVisibility(View.GONE);
             padPopupView.setClickable(false);
             padPopupView.setFocusable(false);
@@ -260,7 +275,7 @@ public class RottrActivity extends SDLActivity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             plp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
             plp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT);
-            plp.topMargin = Math.round(40 * dens);
+            plp.topMargin = Math.round(32 * dens);
             plp.rightMargin = Math.round(12 * dens);
             mLayout.addView(padPopupView, plp);
 
@@ -343,26 +358,11 @@ public class RottrActivity extends SDLActivity {
             else if (event.getAction() == KeyEvent.ACTION_UP) nativeKey(0x1B /* VK_ESCAPE */, false);
             return true;
         }
-        if ("auto".equals(touchMode) && padView != null && event.getDeviceId() > 0
-                && kc != KeyEvent.KEYCODE_VOLUME_UP && kc != KeyEvent.KEYCODE_VOLUME_DOWN && kc != KeyEvent.KEYCODE_VOLUME_MUTE) {
-            if (PadView.isRealGamepad(event.getDevice())) {
-                padView.hideForGamepad();
-            }
-        }
         return super.dispatchKeyEvent(event);
     }
 
-    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if ("auto".equals(touchMode) && padView != null && event.getDeviceId() > 0
-                && (event.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-                && PadView.isRealGamepad(event.getDevice())) {
-            padView.hideForGamepad();
-        }
-        return super.dispatchGenericMotionEvent(event);
-    }
-
     @Override protected void onPause() {
-        // native-touch-v1: backgrounding must never leave a stick,
+        // native-touch-v2: backgrounding must never leave a stick,
         // trigger or button held in the game.
         if (padView != null) padView.clearInput("activity pause");
         super.onPause();

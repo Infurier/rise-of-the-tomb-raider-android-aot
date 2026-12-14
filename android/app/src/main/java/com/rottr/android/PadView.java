@@ -16,7 +16,7 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * native-touch-v1: semantic ice-glass touch controls for Rise of the
+ * native-touch-v2: semantic ice-glass touch controls for Rise of the
  * Tomb Raider, NOT an Xbox pad drawn on the screen.
  *
  * States (dynamic, never everything at once):
@@ -56,9 +56,10 @@ import android.view.View;
  * SKIP button: ROTTR's cutscene-skip input is unproven, and a
  * guessed one (e.g. Shadow's hold-View) must not ship.
  *
- * No top-of-screen touch toggle: Auto shows touch when no real pad
- * is connected, hides it for a real pad and brings it back on
- * removal; Always On always shows it; Off always hides it.
+ * ALWAYS ON: no top-of-screen toggle, no Auto/Off setting and no
+ * gamepad gate. A physical pad, uinput-xiaomi or any other input
+ * device can be present and accessible at the same time; none of
+ * them can hide or disable these controls.
  * Multitouch: one pointer owns one control, one pointer per stick,
  * pointer up clears exactly its control, cancel / pause / focus
  * loss clears everything. No free-drag mouse look in gameplay (the
@@ -69,7 +70,7 @@ public class PadView extends View {
     static final int START = 0x10, BACK = 0x20, LS = 0x40, RS = 0x80, LB = 0x100, RB = 0x200;
     static final int A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
     static final int LT = 1 << 16, RT = 1 << 17;
-    static final String MARKER = "native-touch-v1";
+    static final String MARKER = "native-touch-v2";
 
     // Old Xbox-layout coords are deliberately never read again.
     static final String PREF_PAD_CUSTOM = "pad_custom";
@@ -126,8 +127,7 @@ public class PadView extends View {
             stroke = new Paint(Paint.ANTI_ALIAS_FLAG),
             text = new Paint(Paint.ANTI_ALIAS_FLAG),
             line = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final String touchMode;
-    private boolean shown, editMode;
+    private boolean editMode, firstTouchLogged;
     private int state = STATE_NAV;
     private boolean weaponOpen;
     private int lastWeapon = -1; // unknown until the user picks one
@@ -185,24 +185,15 @@ public class PadView extends View {
         return (n != null && !n.trim().isEmpty()) ? n.trim() : null;
     }
 
-    public void hideForGamepad() {
-        if (shown) { shown = false; clearInput("gamepad connected"); invalidate(); }
-    }
-
-    /** Hardware pad unplugged: in Auto mode the touch controls come back. */
-    public void showForNoGamepad() {
-        if ("auto".equals(touchMode) && !shown) { shown = true; log("shown (no gamepad)"); invalidate(); }
-    }
-
-    public PadView(Context c, String touchMode) { this(c, touchMode, 1f); }
-
-    public PadView(Context c, String touchMode, float scale) {
+    public PadView(Context c, float scale) {
         super(c);
-        this.touchMode = touchMode;
         this.scale = Math.max(0.80f, Math.min(1.20f, scale));
-        if ("on".equals(touchMode)) shown = true;
-        else if ("off".equals(touchMode)) shown = false;
-        else shown = realGamepads().isEmpty();
+        // native-touch-v2: unconditional. No saved mode, toggle or
+        // input-device list is consulted here, ever.
+        setVisibility(VISIBLE);
+        setEnabled(true);
+        setClickable(true);
+        setFocusable(false);
         stroke.setStyle(Paint.Style.STROKE);
         line.setStyle(Paint.Style.STROKE);
         line.setStrokeCap(Paint.Cap.ROUND);
@@ -216,7 +207,17 @@ public class PadView extends View {
         } catch (Throwable ignored) { }
         if (text.getTypeface() == null) text.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         loadPrefs();
-        log("mode=" + touchMode + " shown=" + shown + " state=nav scale=" + this.scale);
+        log("always-on=1 state=nav scale=" + this.scale);
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        setVisibility(VISIBLE);
+        setEnabled(true);
+        if (!editMode) {
+            log("attached visible=1 enabled=1 state=nav always-on=1");
+            recompute(); // publish the neutral pad: native touch active from the start
+        }
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -234,7 +235,7 @@ public class PadView extends View {
     // geometry, so the editor adjusts global size + opacity and can
     // reset; it does not pretend to drag individual state controls.
     public void setEditMode(boolean e) {
-        editMode = e; shown = true;
+        editMode = e;
         if (e) { state = STATE_GAME; weaponOpen = false; owner.clear(); }
         invalidate();
     }
@@ -296,8 +297,9 @@ public class PadView extends View {
         place(C_RELOAD,   w - u * 0.95f, h - u * 5.75f, u * 0.72f);
         place(C_SPECIAL,  w - u * 2.18f, h - u * 7.15f, u * 0.77f);
         place(C_ZOOM,     w - u * 5.90f, h - u * 6.70f, u * 0.62f);
-        // Small top row under the HUD pill (HUD ends ~u*0.7 down).
-        float ty = u * 1.80f, tr = u * 0.58f;
+        // Small top row below the ice HUD pill AND the gamepad
+        // notification under it, so neither overlaps a control.
+        float ty = u * 2.45f, tr = u * 0.58f;
         place(C_PAUSE, w - u * 0.95f, ty, tr);
         place(C_MAP,   w - u * 2.35f, ty, tr);
         place(C_HEAL,  w - u * 3.75f, ty, tr);
@@ -543,7 +545,6 @@ public class PadView extends View {
 
     @Override protected void onDraw(Canvas cv) {
         if (editMode) cv.drawColor(Color.argb(190, 8, 18, 28));
-        if (!shown) return;
         drawStick(cv, moveCx, moveCy, moveR, lx, ly, "MOVE");
         drawStick(cv, camCx, camCy, camR, rx, ry, "CAMERA");
         for (int i = 0; i < ctrls.length; i++) {
@@ -644,10 +645,13 @@ public class PadView extends View {
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (editMode) return true; // size/opacity live in the editor bar
-        if (!shown) return false;
         int a = e.getActionMasked(), idx = e.getActionIndex(), id = e.getPointerId(idx);
         switch (a) {
         case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: {
+            if (!firstTouchLogged) {
+                firstTouchLogged = true;
+                log("first touch received state=" + (state == STATE_NAV ? "nav" : "game"));
+            }
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             float x = e.getX(idx), y = e.getY(idx);
             int h = hit(x, y);

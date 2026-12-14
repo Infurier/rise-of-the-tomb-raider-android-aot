@@ -60,7 +60,7 @@ public class Launcher extends Activity {
     static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | native
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 60 | 90 | 120
-    static final String PREF_TOUCH = "touch_mode"; // auto | on | off
+    static final String PREF_TOUCH = "touch_mode"; // legacy only, deleted: touch is always on
     static final String PREF_HUD = "hud_on";       // boolean, default on
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
     // core-only-v1: ZeroFG, graphics-compression and perf switches removed (2026-12-14).
@@ -104,6 +104,10 @@ public class Launcher extends Activity {
     private android.os.ParcelFileDescriptor packFd;
     private GameImporter importer;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private android.media.SoundPool tapPool;
+    private int iceTapId;
+    private boolean iceTapLoaded;
+    private long lastIceTapMs;
 
     /** All mounted app-specific game directories (internal + removable SD cards). */
     static List<File> allImportDirs(Activity a) {
@@ -277,13 +281,10 @@ public class Launcher extends Activity {
             hudBtn.valueSprite = hud ? "val_on" : "val_off";
         }
 
-        String touch = p.getString(PREF_TOUCH, "auto");
-        int tStr = R.string.touch_auto;
-        if ("on".equals(touch)) tStr = R.string.touch_on;
-        else if ("off".equals(touch)) tStr = R.string.touch_off;
-        touchBtn.setText(getString(R.string.setting_touch, getString(tStr)));
-        touchBtn.valueText = getString(tStr);
-        touchBtn.valueSprite = "on".equals(touch) ? "val_always_on" : "off".equals(touch) ? "val_off" : "val_auto";
+        // Same row/design, honest fixed value: no Auto/Off exists anymore.
+        touchBtn.setText(getString(R.string.setting_touch, getString(R.string.touch_on)));
+        touchBtn.valueText = getString(R.string.touch_on);
+        touchBtn.valueSprite = "val_always_on";
 
         if (padPopupBtn != null) {
             boolean popup = p.getBoolean(PREF_PAD_POPUP, true);
@@ -342,10 +343,6 @@ public class Launcher extends Activity {
     private void cycleRes(int dir) {
         cycleStringPref(PREF_RES, defaultRes(),
                 new String[]{"540", "720", "900", "1080", "native"}, dir);
-    }
-
-    private void cycleTouch(int dir) {
-        cycleStringPref(PREF_TOUCH, "auto", new String[]{"auto", "on", "off"}, dir);
     }
 
     private void cycleFps(int dir) {
@@ -427,7 +424,7 @@ public class Launcher extends Activity {
           .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
           .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
-          .append(" touch=").append(p.getString(PREF_TOUCH, "auto"))
+          .append(" touch=always-on")
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
           .append(" core=core-only-v1 load=load-v1 hang=hang-v2\n");
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
@@ -442,7 +439,7 @@ public class Launcher extends Activity {
             if (!gpuModel.isEmpty()) sb.append("GPU: ").append(gpuModel).append('\n');
         }
         sb.append("Menu: ice-launcher-v2 pad-nav=1 aot-cache-clear=1\n");
-        sb.append("Touch: native-touch-v1 states=nav,game,weapon,aim skip=missing-unproven\n");
+        sb.append("Touch: native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim skip=missing-unproven\n");
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("=================================================\n");
     }
@@ -706,6 +703,12 @@ public class Launcher extends Activity {
         boolean menuRow;
         IceRow() { super(Launcher.this); }
 
+        @Override public boolean performClick() {
+            if (!isEnabled()) return false;
+            playIceTap(); // real row tap and gamepad confirm; scroll drags never click
+            return super.performClick();
+        }
+
         @Override protected void onDraw(Canvas cv) {
             boolean focused = this == focusedButton;
             int w = getWidth(), h = getHeight();
@@ -826,7 +829,7 @@ public class Launcher extends Activity {
         }
     }
 
-    /** native-touch-v1 preview: move stick, weapon chip, camera stick
+    /** native-touch-v2 preview: move stick, weapon chip, camera stick
      *  and the curved action arc, as the real layout draws them. */
     private View touchPreview() {
         ImageView v = new ImageView(this);
@@ -840,6 +843,35 @@ public class Launcher extends Activity {
     private Typeface font(boolean semi) {
         Typeface t = semi ? fontSemi : fontMedium;
         return t != null ? t : Typeface.SANS_SERIF;
+    }
+
+    /** One short original synthesized ice/glass tap (assets/audio/
+     *  ice_tap.wav, made for this launcher; no game audio). SoundPool
+     *  keeps it low-latency, device volume owns loudness, and every
+     *  failure is silent so sound can never break the launcher. */
+    private void initIceTap() {
+        try {
+            android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_GAME)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+            tapPool = new android.media.SoundPool.Builder()
+                    .setMaxStreams(2).setAudioAttributes(attrs).build();
+            tapPool.setOnLoadCompleteListener((pool, id, status) -> iceTapLoaded = status == 0 && id == iceTapId);
+            try (android.content.res.AssetFileDescriptor fd = getAssets().openFd("audio/ice_tap.wav")) {
+                iceTapId = tapPool.load(fd, 1);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("ROTTR", "ice-tap unavailable: " + t);
+            tapPool = null; iceTapLoaded = false;
+        }
+    }
+
+    private void playIceTap() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (tapPool == null || !iceTapLoaded || now - lastIceTapMs < 60) return;
+        lastIceTapMs = now;
+        try { tapPool.play(iceTapId, 0.65f, 0.65f, 1, 0, 1f); } catch (Throwable ignored) { }
     }
 
     private IceRow featureButton(int textRes, View.OnClickListener l) {
@@ -1028,6 +1060,7 @@ public class Launcher extends Activity {
             java.util.function.IntConsumer cycler = cyclers.get(focusedButton);
             if (cycler != null) {
                 cycler.accept(dir == NAV_RIGHT ? 1 : -1);
+                playIceTap();
                 applyFocus();
             } else if (dir == NAV_LEFT && focusedButton != cancelBtn) {
                 // Left on an action row goes back: the settings panel
@@ -1233,6 +1266,8 @@ public class Launcher extends Activity {
             android.util.Log.w("ROTTR", "ice-launcher-v2 bundled font failed: " + e);
         }
         enSprites = "en".equals(Locale.getDefault().getLanguage());
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_TOUCH).apply();
+        initIceTap();
         inputManager = (InputManager) getSystemService(INPUT_SERVICE);
         if (inputManager != null) inputManager.registerInputDeviceListener(gamepadListener, ui);
         for (File d : allImportDirs(this)) d.mkdirs();
@@ -1351,7 +1386,7 @@ public class Launcher extends Activity {
                 showStatus(R.string.drv_removed);
             }
         });
-        touchBtn = featureButton(0, v -> cycleTouch(1));
+        touchBtn = featureButton(0, v -> showStatus(getString(R.string.setting_touch, getString(R.string.touch_on))));
         gamepadBtn = featureButton(0, v -> {
             updateGamepadButton();
             List<InputDevice> pads = PadView.realGamepads();
@@ -1371,7 +1406,7 @@ public class Launcher extends Activity {
         padPopupBtn = featureButton(0, v -> togglePref(PREF_PAD_POPUP, true));
         resetPadBtn = featureButton(R.string.btn_reset_pad, v -> {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                    .putString(PREF_TOUCH, "auto")
+                    .remove(PREF_TOUCH)
                     .remove(PadView.PREF_PAD_CUSTOM)
                     .remove(PadView.PREF_NATIVE_SCALE)
                     .remove(PadView.PREF_PAD_OPACITY)
@@ -1505,7 +1540,6 @@ public class Launcher extends Activity {
         cyclers.put(fpsBtn, this::cycleFps);
         cyclers.put(hudBtn, d -> togglePref(PREF_HUD, true));
         cyclers.put(drvBtn, this::cycleDriver);
-        cyclers.put(touchBtn, this::cycleTouch);
         cyclers.put(padPopupBtn, d -> togglePref(PREF_PAD_POPUP, true));
 
         // Focus order, exactly the rows above. Disabled/hidden rows
@@ -1568,7 +1602,7 @@ public class Launcher extends Activity {
         closeBtn.setStateListAnimator(null);
         closeBtn.setBackgroundColor(Color.TRANSPARENT);
         closeBtn.setContentDescription(getString(R.string.btn_close));
-        closeBtn.setOnClickListener(v -> closeCategory());
+        closeBtn.setOnClickListener(v -> { playIceTap(); closeCategory(); });
         FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(px(76), px(76));
         closeLp.gravity = Gravity.TOP | Gravity.END;
         closeLp.topMargin = px(14);
@@ -1623,7 +1657,7 @@ public class Launcher extends Activity {
         cancelBtn.setFocusable(false);
         cancelBtn.setStateListAnimator(null);
         cancelBtn.setVisibility(View.GONE);
-        cancelBtn.setOnClickListener(v -> { if (importer != null) importer.cancel(); });
+        cancelBtn.setOnClickListener(v -> { playIceTap(); if (importer != null) importer.cancel(); });
         LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, px(84));
         cancelLp.leftMargin = dp(12);
@@ -1687,6 +1721,7 @@ public class Launcher extends Activity {
 
     @Override protected void onDestroy() {
         if (inputManager != null) inputManager.unregisterInputDeviceListener(gamepadListener);
+        if (tapPool != null) { tapPool.release(); tapPool = null; }
         super.onDestroy();
     }
 
@@ -1804,7 +1839,6 @@ public class Launcher extends Activity {
         i.putExtra("res_mode", p.getString(PREF_RES, defaultRes()));
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
         i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
-        i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
@@ -1835,13 +1869,13 @@ public class Launcher extends Activity {
     }
 
 
-    /** native-touch-v1 customization: the dynamic states share one
+    /** native-touch-v2 customization: the dynamic states share one
      *  geometry, so +/- resize all touch controls together, the slider
      *  sets opacity, plus reset/save. No fake per-button dragging. */
     private void openPadEditor() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.argb(255, 6, 13, 22));
-        PadView editor = new PadView(this, "on", 1f);
+        PadView editor = new PadView(this, 1f);
         editor.setEditMode(true);
         root.addView(editor, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
