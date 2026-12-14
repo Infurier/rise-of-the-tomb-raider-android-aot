@@ -214,3 +214,15 @@ This is a decisive device test, not proof: if still black, rounding/
 denorm modes, the DXVK 3.x descriptor/SPIR-V path on this driver, and
 the depth-only pipeline failures remain separate suspects. Cutscene
 stretch is still missing; graphics are untouched.
+
+## dxvk-modern-v5: opaque alpha on present (CI #39 still black)
+
+CI #39 logged the v4 float-controls line on the device and the scene
+stayed black (user report), so signed-zero float controls were not
+sufficient. A 1.9 workaround was missing from the keep/drop list
+above: the present shaders forced `o_color.a = 1.0` because a game
+back buffer with alpha=0 on 3D pixels and 1 on UI disappears under
+Android composition. v5 ports it to the four 3.2.1 present shaders
+and logs the swapchain format. Not device-verified. If still black,
+alpha is ruled out (the presented RGB itself is black); next are
+float rounding/denorm modes and the four failed pipelines.

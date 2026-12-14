@@ -214,6 +214,7 @@ jobs:
           grep -m1 -F 'dxvk-modern-v3 shared Vulkan device reused call=' /tmp/dxvk_d3d11.strings
           grep -m1 -F 'dxvk-modern-v3 shared Vulkan device created call=' /tmp/dxvk_dxgi.strings
           grep -m1 -F 'dxvk-modern-v4 float-controls=sz-off-qualcomm driverID=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v5 present-alpha=forced-1 swapchain-format=' /tmp/dxvk_d3d11.strings
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep NEEDED
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q 'libdxvk_d3d11.so'
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep -q 'libdxvk_dxgi.so'

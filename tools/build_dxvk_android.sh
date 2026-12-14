@@ -384,6 +384,25 @@ patch("src/dxvk/dxvk_device.cpp",
       '        " spirv=", m_shaderOptions.spirv.raw(), " cutscene=missing"));\n'
       "    }\n")
 
+# ---- Opaque alpha on present (dxvk-modern-v5) ------------------------
+# Ported from the 1.9 patch set (gfx/dxvk/prepare.py), missed in the
+# 3.2.1 keep/drop review. The game's back buffer can carry alpha=0 on
+# 3D pixels and 1 on 2D UI; if Android composites the SurfaceView with
+# that alpha, the scene disappears while menu text stays visible (the
+# CI #38 symptom, not fixed by v4). The swapchain already asks for
+# OPAQUE composite, so also write 1.0 from every present shader.
+for name in ("frag", "frag_blit", "frag_ms", "frag_ms_blit"):
+    patch("src/dxvk/shaders/dxvk_present_%s.frag" % name,
+          "  o_color = sc_rgb_to_output(o_color);\n}",
+          "  o_color = sc_rgb_to_output(o_color);\n  o_color.a = 1.0f;\n}")
+# One line per swapchain, so the next log proves which format is shown.
+patch(P,
+      "    swapInfo.compositeAlpha         = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;\n",
+      "    swapInfo.compositeAlpha         = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;\n"
+      '    Logger::warn(str::format("dxvk-modern-v5 present-alpha=forced-1 swapchain-format=",\n'
+      '      uint32_t(surfaceFormat.format), " colorspace=", uint32_t(surfaceFormat.colorSpace),\n'
+      '      " extent=", imageExtent.width, "x", imageExtent.height));\n')
+
 print("DXVK 3.2.1 Android patches applied")
 PY
 
