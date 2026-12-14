@@ -189,6 +189,8 @@ jobs:
           grep -m1 -F 'driver-cache-v1 mode=' /tmp/dex.strings
           grep -m1 -F 'touch-gamepad-hide-v1 decision reason=' /tmp/dex.strings
           grep -m1 -F 'uinput-xiaomi-kept=1' /tmp/dex.strings
+          grep -m1 -F 'hw-pad-xinput-only-v1 bit=' /tmp/libmain.strings
+          ! grep -q -F 'hw pad->key' /tmp/libmain.strings
           grep -m1 -F 'heavy-only threshold=128' /tmp/dex.strings
           grep -m1 -F "host std fd kept" /tmp/libmain.strings
           ! grep -q -F "ZeroFG x" /tmp/libmain.strings

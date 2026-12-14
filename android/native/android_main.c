@@ -313,33 +313,13 @@ static uint16_t xbutton(int b)
 
 static int16_t inv(int16_t v) { return v == -32768 ? 32767 : (int16_t)-v; }
 
-/* Mirror hardware-pad buttons to keyboard too, same map as PadView.KEY_MAP,
- * so early keyboard-only dialogs register a real controller as well.
- * A/Menu share Enter: track the merged hw button mask for that VK. */
-static uint16_t g_hw_btn_mask;
-static void hw_pad_key(uint16_t bit, int down)
-{
-    static const struct { uint16_t bit; int vk; } map[] = {
-        {0x1000,0x0D},{0x0010,0x0D},{0x2000,0x1B},                 /* A Menu=Enter B=Esc */
-        {0x4000,0x52},{0x8000,0x09},{0x0100,0x51},{0x0200,0x45},   /* X=R Y=Tab LB=Q RB=E */
-        {0x0040,0x10},{0x0080,0x43},{0x0020,0x4D},                 /* LS=Shift RS=C View=M */
-    };
-    uint16_t prev = g_hw_btn_mask;
-    if (down) g_hw_btn_mask |= bit; else g_hw_btn_mask &= (uint16_t)~bit;
-    for (unsigned i = 0; i < sizeof map / sizeof *map; i++) {
-        if (map[i].vk == 0x0D && map[i].bit != 0x1000) continue;   /* Enter once */
-        int vk_down = 0, vk_was = 0;
-        for (unsigned j = 0; j < sizeof map / sizeof *map; j++) {
-            if (map[j].vk != map[i].vk) continue;
-            if (g_hw_btn_mask & map[j].bit) vk_down = 1;
-            if (prev & map[j].bit) vk_was = 1;
-        }
-        if (vk_down != vk_was) {
-            w64_log("[input] hw pad->key vk=%#x down=%d (bit=%#x)", map[i].vk, vk_down, bit);
-            w64_user32_key(map[i].vk, vk_down);
-        }
-    }
-}
+/* hw-pad-xinput-only-v1: a hardware pad is XInput bits/axes ONLY.
+ * The old hw_pad_key() keyboard mirror (A/Menu=Enter B=Esc X=R Y=Tab
+ * LB=Q RB=E LS=Shift RS=C View=M) made one press do two jobs on device
+ * 2026-12-15: holding B to swim faster also sent Esc (pause menu), Y to
+ * kick a wall also sent Tab (map). No exception is needed: the NxApp
+ * launcher is auto-Enter pulsed in user32.c, and the game itself polls
+ * XInput (Xbox prompts, pad menus). Touch NAV keeps its own Enter/Esc. */
 
 static void clear_held_input(void)
 {
@@ -347,7 +327,6 @@ static void clear_held_input(void)
     memset(&g_vpad, 0, sizeof g_vpad);
     memset(g_hw_pads, 0, sizeof g_hw_pads);
     pthread_mutex_unlock(&g_pad_mu);
-    g_hw_btn_mask = 0;
     w64_user32_clear_input();
     pad_publish();   /* XInput pad 0 neutral */
 }
@@ -408,7 +387,8 @@ static void gamepad_event(const SDL_Event *e)
         pthread_mutex_lock(&g_pad_mu);
         if (e->gbutton.down) g_hw_pads[s].buttons |= m; else g_hw_pads[s].buttons &= (uint16_t)~m;
         pthread_mutex_unlock(&g_pad_mu);
-        if (m) hw_pad_key(m, e->gbutton.down ? 1 : 0);
+        { static unsigned n; if (m && n++ < 256)
+            w64_log("[input] hw-pad-xinput-only-v1 bit=%#x down=%d (no keyboard mirror)", m, e->gbutton.down ? 1 : 0); }
         break;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {

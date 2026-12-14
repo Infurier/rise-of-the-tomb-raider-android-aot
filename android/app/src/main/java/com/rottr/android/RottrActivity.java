@@ -589,7 +589,16 @@ public class RottrActivity extends SDLActivity {
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int kc = event.getKeyCode();
-        if (kc == KeyEvent.KEYCODE_BACK) {
+        // hw-pad-xinput-only-v1: only the PHONE system back sends Esc.
+        // A gamepad-source BACK/B (some pads report View or B as
+        // KEYCODE_BACK) must fall through to SDL as a pad button, or it
+        // would pause the game instead of / as well as its XInput bit.
+        int src = event.getSource();
+        InputDevice dev = event.getDevice();
+        int devSrc = dev != null ? dev.getSources() : 0;
+        boolean padSource = ((src | devSrc) & (InputDevice.SOURCE_GAMEPAD
+                | InputDevice.SOURCE_JOYSTICK)) != 0;
+        if (kc == KeyEvent.KEYCODE_BACK && !padSource) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) nativeKey(0x1B /* VK_ESCAPE */, true);
             else if (event.getAction() == KeyEvent.ACTION_UP) nativeKey(0x1B /* VK_ESCAPE */, false);
             return true;
