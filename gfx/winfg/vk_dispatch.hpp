@@ -39,8 +39,8 @@ struct DeviceDispatch {
     // Synchronization2 submit path (core 1.3 + KHR alias). DXVK may use either the
     // legacy QueueSubmit or QueueSubmit2/2KHR; both are hooked for the guest-submit
     // diagnostic. May be null if the device did not enable them — always null-check.
-    PFN_vkQueueSubmit2                 QueueSubmit2 = nullptr;
-    PFN_vkQueueSubmit2KHR              QueueSubmit2KHR = nullptr;
+    // ROTTR: QueueSubmit2 slots dropped (DXVK 1.9 headers predate them; unused).
+    // ROTTR: QueueSubmit2 slots dropped (DXVK 1.9 headers predate them; unused).
     PFN_vkQueueWaitIdle                QueueWaitIdle = nullptr;
     PFN_vkDeviceWaitIdle               DeviceWaitIdle = nullptr;
 
