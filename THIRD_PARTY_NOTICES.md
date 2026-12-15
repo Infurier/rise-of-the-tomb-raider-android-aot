@@ -55,6 +55,11 @@ Building the Android APK fetches and links the following open-source third-party
 - **License**: MIT / Public Domain (Unlicense)
 - **Usage**: Optional runtime utility headers.
 
+## Win-FG
+- **Project**: The412Banner/win-fg — <https://github.com/The412Banner/win-fg>, v0.3.0 commit `fbc69ed6c5bf16b824d0a29bd8b171675101f9dd`
+- **License**: MIT License (Copyright (c) 2026 The412Banner); its optical-flow passes are adapted from the MIT-licensed AMD FidelityFX SDK (see `gfx/winfg/NOTICE_FIDELITYFX_OPTICALFLOW.md`)
+- **Usage**: optional Win-FG x2 frame generation (`gfx/winfg/`, engine + model-3 shaders only, default off). The Adreno 825 `textureSize` device-loss bug was found by phforner0; the fixes here are our own reimplementation, no AGPL/GPL code copied.
+
 ## Game Trademarks & Copyright
 *Rise of the Tomb Raider*, *Tomb Raider*, and *Lara Croft* are trademarks of Square Enix Limited. This is an independent, unofficial open-source compatibility project and is not affiliated with or endorsed by Square Enix, Eidos Montréal, Crystal Dynamics, or Nixxes. You must own a legal PC copy of the game to supply the game files.
 

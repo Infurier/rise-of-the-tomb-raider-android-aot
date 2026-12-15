@@ -40,6 +40,22 @@ void D3D11CreateDevice(void);
 void CreateDXGIFactory1(void);
 }
 
+// ---- Win-FG GIPA trampoline (winfg-v1) ---------------------------
+// gfx/winfg/winfg_presenter.cpp, compiled into libmain and libmain19:
+//   extern "C" PFN_vkVoidFunction rottr_winfg_gipa(
+//       void* real_gipa, VkInstance inst, const char* name);
+// PFN_vkVoidFunction is void (*)() and VkInstance a dispatchable
+// handle pointer, so the opaque spelling is the same ABI without
+// dragging Vulkan headers into this file. Off is a pure pass-through
+// inside rottr_winfg_gipa itself.
+using VkVoidFn = void (*)();
+extern "C" VkVoidFn rottr_winfg_gipa(void* real_gipa, void* inst,
+                                     const char* name);
+// System loader entry (libmain links libvulkan): the raw default, so
+// System/Auto also goes through the trampoline instead of upstream
+// loading bypassing it.
+extern "C" VkVoidFn vkGetInstanceProcAddr(void* inst, const char* name);
+
 namespace {
 std::mutex g_mu;
 uint32_t g_screen_w = 1280, g_screen_h = 720;
@@ -192,8 +208,21 @@ DxvkLib g_libs[] = {
     {"libdxvk_dxgi.so", (void*)&CreateDXGIFactory1, nullptr, 0},
     {"libdxvk_d3d11.so", (void*)&D3D11CreateDevice, nullptr, 0},
 };
-void* g_pending_gipa = nullptr;
 int g_init_done = 0;
+
+// Raw driver entry point under the trampoline: system
+// vkGetInstanceProcAddr until vk_driver.cpp proves a custom/Turnip
+// driver and dxvkAndroidSetInstanceProcAddr swaps it. Atomic because
+// the trampoline is registered into both DXVK libraries before driver
+// selection; no DXVK Vulkan call runs in between, so the hook first
+// captures the final raw entry.
+std::atomic<void*> g_raw_gipa{
+    reinterpret_cast<void*>(&vkGetInstanceProcAddr)};
+
+VkVoidFn winfg_gipa_trampoline(void* inst, const char* name) {
+  return rottr_winfg_gipa(g_raw_gipa.load(std::memory_order_acquire),
+                          inst, name);
+}
 
 void* open_lib(DxvkLib& lib) {
   Dl_info info{};
@@ -225,7 +254,12 @@ extern "C" void rottr_dxvk_modern_init(void) {
                      : nullptr;
     if (reg && lib.set_gipa) {
       reg(&kHost);
-      if (g_pending_gipa) lib.set_gipa(g_pending_gipa);
+      // Always the trampoline, never a raw driver entry: upstream's
+      // loader then uses it for System and custom drivers alike, and
+      // dxvkAndroidSetInstanceProcAddr only swaps the raw underneath.
+      // Same trampoline in both libraries, so the two static DXVK
+      // cores share one Win-FG state in libmain.
+      lib.set_gipa(reinterpret_cast<void*>(&winfg_gipa_trampoline));
       lib.registered = 1;
       ok++;
     } else {
@@ -245,19 +279,21 @@ extern "C" void rottr_dxvk_modern_init(void) {
 }
 
 // android/native/vk_driver.cpp: custom/Turnip driver entry point.
-// Upstream DXVK's loader only tries libvulkan.so, so both libraries
-// get the adrenotools vkGetInstanceProcAddr explicitly; System
-// driver leaves it unset and upstream loading runs as-is.
+// Upstream DXVK's loader only tries libvulkan.so, so a proven
+// adrenotools vkGetInstanceProcAddr becomes the raw entry under the
+// Win-FG trampoline both libraries already hold; System (or a failed
+// custom probe) never calls this and the raw stays the system entry.
 extern "C" void dxvkAndroidSetInstanceProcAddr(void* entry) {
-  g_pending_gipa = entry;
-  rottr_dxvk_modern_init();
+  if (!entry) return;
+  g_raw_gipa.store(entry, std::memory_order_release);
+  rottr_dxvk_modern_init();  // no-op when android_main.c already wired it
   int n = 0;
   for (DxvkLib& lib : g_libs)
     if (lib.set_gipa) {
-      lib.set_gipa(entry);
+      lib.set_gipa(reinterpret_cast<void*>(&winfg_gipa_trampoline));
       n++;
     }
-  w64_log_error("[dxvk] dxvk-modern-v1 custom-driver gipa set in %d/2 "
-                "libraries",
+  w64_log_error("[dxvk] winfg-v1 custom-driver gipa under trampoline in "
+                "%d/2 libraries",
                 n);
 }

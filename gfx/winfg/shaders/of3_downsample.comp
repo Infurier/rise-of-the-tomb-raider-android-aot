@@ -1,0 +1,35 @@
+#version 450
+// ─────────────────────────────────────────────────────────────────────────────
+// win-fg model 3 — FSR3 Optical Flow (pass 2/4): luma pyramid downsample.
+//
+// Adapted from AMD FidelityFX-SDK FSR3 Optical Flow luminance-pyramid pass:
+//   ffx_opticalflow_compute_luminance_pyramid.h  (SpdReduce4 == 0.25 box filter,
+//   6 mip levels). FidelityFX SDK is MIT-licensed; see NOTICE.
+//
+// DEVIATION: the SDK builds the whole mip chain in one SPD dispatch using
+// groupshared + atomic workgroup counters. Turnip / Vulkan 1.1 without the SPD
+// library is more robust with one explicit 2x2 box-reduce dispatch per level,
+// which is what this shader does (mathematically identical 4-tap average).
+// ─────────────────────────────────────────────────────────────────────────────
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 32) uniform sampler2D uSrc;             // luma level i   (R32F)
+layout(binding = 48, r32f) uniform writeonly image2D uDst; // luma level i+1 (R32F)
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dim = imageSize(uDst);
+    if (gid.x >= dim.x || gid.y >= dim.y) return;
+
+    // ROTTR Adreno 825 fix (own reimplementation; phforner0 found that
+    // textureSize on sampled images can lose the device on this GPU):
+    // fetch the exact 2x2 source texels, no size query at all. Destination
+    // is floor(src/2), so 2*gid+1 is always in bounds for real extents.
+    ivec2 s = gid * 2;
+    float a = texelFetch(uSrc, s, 0).r;
+    float b = texelFetch(uSrc, s + ivec2(1, 0), 0).r;
+    float c = texelFetch(uSrc, s + ivec2(0, 1), 0).r;
+    float d = texelFetch(uSrc, s + ivec2(1, 1), 0).r;
+
+    imageStore(uDst, gid, vec4((a + b + c + d) * 0.25, 0.0, 0.0, 0.0));
+}

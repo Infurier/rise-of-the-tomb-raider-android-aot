@@ -652,10 +652,21 @@ public class RottrActivity extends SDLActivity {
         int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : prefs.getInt(Launcher.PREF_FPS, 60);
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
+        /* winfg-v1: always set, on or off, so a stale env can never
+         * enable FG; native reads it lazily at the first Vulkan call. */
+        boolean winfg = (in != null && in.hasExtra("winfg_x2"))
+                ? in.getBooleanExtra("winfg_x2", false)
+                : prefs.getBoolean(Launcher.PREF_WINFG, false);
+        nativeSetenv("ROTTR_WINFG", winfg ? "2" : "0");
+        android.util.Log.i("ROTTR", "winfg-v1 Win-FG x2=" + (winfg ? "on" : "off")
+                + " cap=" + fpsCap);
         /* core-only-v1: no perf/gfx/ZeroFG env; DXVK and game defaults. */
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
         /* Most 120 Hz OLED panels reject 30 Hz and fall back to 120 Hz; request 60 Hz (exact 2x divider) for 30 FPS. */
-        lp.preferredRefreshRate = (fpsCap <= 30) ? 60f : (float) fpsCap;
+        /* FG on: the panel must show both frames, so request twice the
+         * real cap (30 -> 60 Hz, 60 -> 120 Hz), never over 120. */
+        lp.preferredRefreshRate = winfg ? (float) Math.min(120, fpsCap * 2)
+                : (fpsCap <= 30) ? 60f : (float) fpsCap;
         getWindow().setAttributes(lp);
 
         /* Vulkan driver selection (Auto / Bundled Turnip / System / Custom .zip/.so) */

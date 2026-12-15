@@ -254,6 +254,15 @@ jobs:
           grep -m1 -F "host std fd kept" /tmp/libmain.strings
           ! grep -q -F "ZeroFG x" /tmp/libmain.strings
           ! grep -q -F "ROTTR_ZEROFG" /tmp/libmain.strings
+          # winfg-v1: Win-FG x2 in the dex and BOTH game libraries.
+          grep -m1 -F 'winfg-v1 Win-FG x2=' /tmp/dex.strings
+          grep -m1 -F 'winfg-v1=' /tmp/dex.strings
+          grep -m1 -F 'winfg-v1 Win-FG x2 %s (ROTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1' /tmp/libmain.strings
+          grep -m1 -F 'winfg-v1 Win-FG x2 %s (ROTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1' /tmp/libmain19.strings
+          grep -m1 -F 'winfg-v1 ACTIVE first generated frame presented' /tmp/libmain.strings
+          grep -m1 -F 'winfg-v1 ACTIVE first generated frame presented' /tmp/libmain19.strings
+          ! grep -q -F "ZeroFG x" /tmp/libmain19.strings
+          ! grep -q -F "ROTTR_ZEROFG" /tmp/libmain19.strings
           grep -m1 -F "core=core-only-v1 load=load-v1 hang=hang-v2" /tmp/dex.strings
           grep -E "ic_launcher" /tmp/apk-list.txt | head
           # AGP shortens res/ paths in the APK, so the drawable name lives

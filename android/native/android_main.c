@@ -561,16 +561,21 @@ static int gpu_busy_percent(void)
     return pct;
 }
 
-/* HUD stats: {frames, EMA frame interval us, age of last present ms, GPU busy % (-1 = n/a)} */
+extern void rottr_winfg_stats(uint64_t *input, uint64_t *output, int *state);
+/* HUD stats: {frames, EMA frame interval us, age of last present ms, GPU busy % (-1 = n/a),
+ * winfg-v1 measured input presents, measured output presents, FG state 0/1/2} */
 JNIEXPORT jlongArray JNICALL Java_com_rottr_android_RottrActivity_nativeHudStats(JNIEnv *env, jclass cls)
 {
     (void)cls;
     uint64_t frames = 0, interval_us = 0;
     int64_t age_ms = -1;
     if (hp_frame_stats) hp_frame_stats(&frames, &interval_us, &age_ms);
-    jlong vals[4] = { (jlong)frames, (jlong)interval_us, (jlong)age_ms, (jlong)gpu_busy_percent() };
-    jlongArray out = (*env)->NewLongArray(env, 4);
-    if (out) (*env)->SetLongArrayRegion(env, out, 0, 4, vals);
+    uint64_t fg_in = 0, fg_out = 0; int fg_state = 0;
+    rottr_winfg_stats(&fg_in, &fg_out, &fg_state);
+    jlong vals[7] = { (jlong)frames, (jlong)interval_us, (jlong)age_ms, (jlong)gpu_busy_percent(),
+                      (jlong)fg_in, (jlong)fg_out, (jlong)fg_state };
+    jlongArray out = (*env)->NewLongArray(env, 7);
+    if (out) (*env)->SetLongArrayRegion(env, out, 0, 7, vals);
     return out;
 }
 

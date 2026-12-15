@@ -27,6 +27,7 @@
     <string name="fps_60">60 FPS</string>
     <string name="fps_90">90 FPS</string>
     <string name="fps_120">120 FPS</string>
+    <string name="setting_winfg">Win-FG x2: %1$s</string>
     <string name="setting_driver">Vulkan-Treiber: %1$s</string>
     <string name="drv_auto">Auto</string>
     <string name="drv_turnip">Gebündeltes Turnip</string>
@@ -143,6 +144,7 @@
     <string name="label_preset">Preset</string>
     <string name="label_resolution">Auflösung</string>
     <string name="label_framerate">Bildrate</string>
+    <string name="label_winfg">Win-FG x2</string>
     <string name="label_vulkan">Vulkan-Treiber</string>
     <string name="label_hud">HUD</string>
     <string name="label_touch">Touch-Steuerung</string>
