@@ -168,6 +168,16 @@ public class RottrActivity extends SDLActivity {
     }
 
     @Override protected String[] getLibraries() {
+        /* loggers-off-v2: the graphics backend logger is a static
+         * instance constructed when the .so loads, so the native
+         * setenv in SDL_main was too late -- the 2026-12-15 device log
+         * had 12,827 "Presenter: Report queue overflow" warnings in
+         * the exported stderr tail alone. SDL calls getLibraries()
+         * before loading anything, so set the level here, both
+         * backends. W64_LOG=1 debugging keeps info. */
+        try {
+            android.system.Os.setenv("DXVK_LOG_LEVEL", Launcher.LOG ? "info" : "none", true);
+        } catch (Throwable ignored) { }
         return new String[] { "SDL3", useModernDxvk() ? "main" : "main19" };
     }
 
@@ -706,7 +716,7 @@ public class RottrActivity extends SDLActivity {
         if (!langOk) gameLang = "english";
         nativeSetenv("ROTTR_STEAM_LANG", gameLang);
         nativeSetenv("W64_LANG", isoLang(gameLang));
-        android.util.Log.i("ROTTR", "winfg-v1 Win-FG x2=" + (winfg ? "on" : "off")
+        if (Launcher.LOG) android.util.Log.i("ROTTR", "winfg-v1 Win-FG x2=" + (winfg ? "on" : "off")
                 + " cap=" + fpsCap);
         /* core-only-v1: no perf/gfx/ZeroFG env; DXVK and game defaults. */
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -831,7 +841,7 @@ public class RottrActivity extends SDLActivity {
         }
         // Mouse/pen positions map to render pixels, not the panel surface.
         SDLSurface.setRenderSize(rs[0], rs[1]);
-        android.util.Log.i("ROTTR", "gfx-clarity-v1 res=" + RenderRes.normalizeResMode(resMode)
+        if (Launcher.LOG) android.util.Log.i("ROTTR", "gfx-clarity-v1 res=" + RenderRes.normalizeResMode(resMode)
                 + " render=" + rs[0] + "x" + rs[1]
                 + " panel=" + panel[0] + "x" + panel[1]
                 + " aa=" + aa + " motionblur=" + (motionBlur ? 1 : 0)

@@ -59,14 +59,20 @@
 
 namespace {
 
-// Log to logcat AND stderr: the exported diagnostic log captures stderr.log
-// but its logcat tail is evicted by input spam on the test device.
-#define WLOG(...) do { \
+// loggers-off-v2: ALL Win-FG/upscale diagnostics (ready/ACTIVE/gate and
+// the every-600-present summaries) off by default, dropped before the
+// arguments are evaluated or formatted. W64_LOG=1 opts back in.
+bool winfg_log_enabled() {
+  static int on = -1;
+  if (on < 0) { const char* e = std::getenv("W64_LOG"); on = e && *e && std::strcmp(e, "0") ? 1 : 0; }
+  return on != 0;
+}
+#define WLOG(...) do { if (winfg_log_enabled()) { \
     __android_log_print(ANDROID_LOG_INFO, "ROTTRWinFG", __VA_ARGS__); \
     std::fprintf(stderr, "[WinFG] " __VA_ARGS__); \
     std::fprintf(stderr, "\n"); \
     std::fflush(stderr); \
-  } while (0)
+  } } while (0)
 
 // HUD counters. input = real presents that reached the hook, output =
 // successful downstream vkQueuePresentKHR calls (real + generated), so the
