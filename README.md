@@ -4,7 +4,7 @@
 
 Unofficial port of **Rise of the Tomb Raider** (PC Steam, AppID `391220`, DirectX 11 forced, `-nolauncher`), with **zero game files** in this repo or APK — bring your own legally owned PC copy (`ROTTR.exe` + `.tiger` archives).
 
-**Early release (v0.1.0).** It boots and plays on the author's phone, but performance is scene-dependent and several things below are honestly unproven. Not affiliated with or endorsed by Square Enix, Crystal Dynamics, Eidos Montréal, or Nixxes.
+**Early release (v0.2.0).** It boots and plays on the author's phone, but performance is scene-dependent and several things below are honestly unproven. Not affiliated with or endorsed by Square Enix, Crystal Dynamics, Eidos Montréal, or Nixxes.
 
 ## Gameplay evidence
 
@@ -43,14 +43,18 @@ Earlier real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **1
 - Physical gamepad as gamepad only (XInput; the old keyboard mirror that broke B/Y is deleted — author-confirmed fixed)
 - Private app saves (`data/data`) with safe migration — note: **uninstalling deletes the new private saves**
 - Heavy-actions-only rumble (physical pad when present, phone otherwise), slim FPS/CPU/GPU/battery HUD, driver import (custom Turnip `.zip`/`.so`), per-driver shader caches
-- Actual-pixel resolution rows, Anti-Aliasing Off/FXAA/SMAA, Motion Blur / Depth of Field rows, optional **SGSR1 / FSR1 spatial upscaling (default Off, not device-proven yet)**, game Language row (files must be in your copy), external mouse — see `docs/UPSCALING.md`, including why there is no fake FSR2/FSR3 row (no motion vectors, identified depth, jitter, near/far/FOV)
+- Launcher presets now write the game's **real graphics settings** (textures, filtering, LOD and effects), not an ignored config file
+- Actual-pixel resolution rows (for example 960×448, 1280×592, 1386×640, 1560×720, 1950×900 and Native on the test panel), Anti-Aliasing Off/FXAA/SMAA, Motion Blur / Depth of Field switches
+- Optional **Win-FG x2 frame generation** (default off). The HUD shows the measured real→screen shift, for example `20→40` — never fake arithmetic
+- Optional real **SGSR1 / FSR1 spatial upscaling** (default Off) with sharpening, working together with Win-FG. **Recommended low-shimmer setup on the test phone: 1560×720, Balanced, FXAA, Motion Blur Off, Depth of Field Off, SGSR1, Win-FG x2, cap 60** — device-tested 2026-12-15, author reported shimmering very low. FSR1 and System-driver upscaling are not device-proven yet
+- Game Language row (files must be in your copy), external mouse, heavy-actions-only physical-gamepad rumble — see `docs/UPSCALING.md`, including why there is no fake FSR2/FSR3/SGSR2 row (no motion vectors, identified depth, jitter, near/far/FOV)
 
 ## Honest status / known issues
 - Author device: Redmi Turbo 4 Pro, Snapdragon 8s Gen 4, Adreno 825. Performance is **scene-dependent**: heavier scenes measured roughly **8–20 FPS** earlier, while the Mountain Peak samples above show **38–40 FPS** on the imported custom driver path (exact build/settings not recorded). **No 80–120 FPS promise** — that is an emulator benchmark target, not this port's result.
 - The driver-path switch is **not fully device-proven** yet on other phones; if an imported custom driver fails its probe and falls back to System after the newer backend is loaded, the scene can be black — switch back to System and relaunch.
 - Cutscene stretch is **off deliberately on both graphics paths**: pixel-bar detection only onsets after a movie starts and can toggle in dark shots, so no stretch ships until a proven at-start movie signal exists. Black sides stay, stable.
-- Late texture pop-in after loading is known and deferred; the launcher Low preset has no proven in-game consumer, so internal graphics are not proven lowered.
-- Optional Win-FG x2 frame generation (default off; HUD shows measured real→screen FPS). ROTTR has no TAA, so foliage shimmer may reduce with SMAA/upscaling, not vanish. A **SKIP button appears only while a movie is detected** (bottom-right corner, hold it; the game's own Back/View SKIP prompt, device-screenshot proven). It is hidden in menus and gameplay, and needs the movie's black side bars, so it may not appear on 16:9-class screens or non-pillarboxed scenes. A later locked AOT miss on an untested path is possible.
+- Late texture pop-in after loading can still happen, especially while first-run caches build. Presets write real game settings, but every preset/phone combination is not device-proven.
+- ROTTR has no TAA, so shimmering can reduce but not be promised gone; FXAA hid it better than SMAA on the test phone. Win-FG + SGSR1 are device-proven on the imported Turnip path above; FSR1, System-driver upscaling, external mouse, non-English language files and physical-pad rumble still need device proof. The movie-only SKIP detector may not appear (it did not in the author's test). A later locked AOT miss on an untested path is possible.
 
 ## Install
 1. Install the release APK (ARM64 Android).
@@ -59,7 +63,10 @@ Earlier real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **1
 4. System Vulkan is the safe first test. An imported custom driver is the experimental path.
 
 ## Credits
-Runtime architecture adapted from [zwaetschge/resident-evil-2-android](https://github.com/zwaetschge/resident-evil-2-android) (MIT) via the author's Shadow of the Tomb Raider Android port. Third-party graphics backend, Cranelift, SDL3, Mesa Turnip, libadrenotools and fonts, with full license attribution: see `THIRD_PARTY_NOTICES.md`.
+- **zwaetschge** — [resident-evil-2-android](https://github.com/zwaetschge/resident-evil-2-android) runtime architecture (MIT), via the author's Shadow of the Tomb Raider Android port
+- **The412Banner** — Win-FG frame generation (MIT); **phforner0** — found the Adreno 825 textureSize device-loss bug (fixes here are an independent reimplementation)
+- **AMD FidelityFX** — FSR1 (MIT); **SnapdragonGameStudios / Qualcomm** — SGSR1 (BSD-3-Clause)
+- Third-party graphics backend, Cranelift, SDL3, Mesa Turnip, libadrenotools and fonts, with full license attribution: see `THIRD_PARTY_NOTICES.md`.
 
 ## Build
 GitHub Actions: `.github/workflows/build-aot-apk.yml`. Clean source only; game files and AOT caches are never committed or redistributed.

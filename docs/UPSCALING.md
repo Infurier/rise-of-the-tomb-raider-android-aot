@@ -1,7 +1,12 @@
 # Clarity, FSR1/SGSR1 upscaling, RE2 wiring (upscale-v1 / gfx-clarity-v1 / re2-wiring-v1)
 
-Status: implemented and CI-built, **not device-proven yet**. Upscaling
-defaults **Off** until the author's device test proves it.
+Status: **SGSR1 + Win-FG x2 device-proven 2026-12-15** on Redmi Turbo 4
+Pro / Adreno 825, imported Turnip v27 r2 A8xx: 1560x720 to 2772x1280
+panel, Balanced, FXAA, Motion Blur/DOF off, cap 60. Log: 48,000 input /
+47,983 generated / 95,983 output frames, 95,983 upscaled, up-fallback 0,
+no crash; author reported shimmering very low. The early ACTIVE line was
+in the truncated part of that export. FSR1 and System-driver upscaling
+remain unproven. Upscaling still defaults **Off**.
 
 ## Clarity
 - Launcher resolution rows show the actual render pixels for the panel,
