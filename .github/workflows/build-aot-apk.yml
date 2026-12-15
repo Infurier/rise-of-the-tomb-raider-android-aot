@@ -159,11 +159,17 @@ jobs:
           strings android/app/src/main/jniLibs/arm64-v8a/libmain.so > /tmp/libmain.strings
           unzip -p "$APK" 'classes*.dex' | strings > /tmp/dex.strings
           grep -m2 "aot.*precompile\|AOT-only" /tmp/libmain.strings
+          # AOT escape removed: unconditional precompile+lock, cache-only
+          # lookup, no env toggle in the shipped binary at all.
+          grep -m1 -F 'aot-only=1 no-env-toggle no-compile-on-miss' /tmp/libmain.strings
+          grep -m1 -F 'FATAL AOT miss: unharvested guest target' /tmp/libmain.strings
+          ! grep -q -F "ROTTR_AOT_ONLY" /tmp/libmain.strings
           grep -m1 -F "logical-function+leaf+jump-table+EH+data-ptr harvest closure" /tmp/libmain.strings
           grep -m1 -F "auto-Enter OFF (no profile/game pulses" /tmp/libmain.strings
           ! grep -q -F "profile dialog YES" /tmp/libmain.strings
           grep -m1 -F 'ice-launcher-v2 pad-nav=1 aot-cache-clear=1' /tmp/dex.strings
           grep -m1 -F 'native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim' /tmp/dex.strings
+          grep -m1 -F 'skip-v1 nav-hold-back=1 stretch=off-deliberate' /tmp/dex.strings
           grep -m1 -F 'native-touch-v2 always-on=1 touch pad active' /tmp/libmain.strings
           grep -q -F 'assets/audio/ice_tap.wav' /tmp/apk-list.txt
           ! grep -q -F 'hideForGamepad' /tmp/dex.strings
@@ -200,7 +206,7 @@ jobs:
           grep -m1 -F 'gpu-profiler=dropped' /tmp/libmain.strings
           grep -m1 -F 'cache=dxvk321' /tmp/dex.strings
           ! grep -q -F 'gfx-perf-v2 tbdr-opt' /tmp/libmain.strings
-          ! grep -q -F 'cutscene-stretch-v2 armed' /tmp/libmain.strings
+          ! grep -q -F 'cutscene-stretch-v2' /tmp/libmain.strings
           for l in libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so; do
             grep -q -F "lib/arm64-v8a/$l" /tmp/apk-list.txt || { echo "::error::missing from APK: $l"; exit 1; }
           done
@@ -222,6 +228,7 @@ jobs:
           grep -m1 -F 'dual-dxvk-v1 backend=dxvk-native-1.9' /tmp/libmain19.strings
           grep -m1 -F 'loggers-off-v1' /tmp/libmain.strings
           grep -m1 -F 'loggers-off-v1' /tmp/libmain19.strings
+          grep -m1 -F 'stretch-off-v1-opt-in' /tmp/libmain19.strings
           ! readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain19.so | grep -q 'libdxvk_'
           grep -m1 -F 'dual-dxvk-v1 backend=' /tmp/dex.strings
           readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep NEEDED

@@ -142,7 +142,6 @@ if [ -z "$ROTTR_KEYSTORE" ]; then
   fi
   export ROTTR_KEYSTORE="$KS" ROTTR_KEYSTORE_PASSWORD=android ROTTR_KEY_ALIAS=rottrrecomp ROTTR_KEY_PASSWORD=android
 fi
-export ROTTR_LAZY_JIT=1
 echo "sdk.dir=$SDK" > android/local.properties
 (cd android && sh ./gradlew -q --no-daemon assembleRelease)
 VER=$(grep -o 'versionName = "[^"]*"' android/app/build.gradle.kts | cut -d'"' -f2)

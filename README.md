@@ -31,7 +31,7 @@ Mountain Peak gameplay, HUD **40 FPS, CPU 65%, GPU 71%, battery 39°C**.
 Earlier real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **12 FPS, CPU 29%, GPU 71%, battery 37°C**, native touch controls visible. Honest caption: this is the earlier **main-branch CI #33 build** on the older graphics path, not proof of this release branch, and touch did not hide for the connected Switch Pro in that build (fixed later, CI #34/#35).
 
 ## How it works
-- **CPU: on-device precompiled AOT only.** At first launch the clean-room Cranelift engine precompiles every harvested x86-64 function of *your* `ROTTR.exe` to ARM64 into a persistent cache on your phone, then **locks**. Gameplay runs pure native code; no JIT during gameplay. First launch therefore takes a while.
+- **CPU: on-device precompiled AOT only.** At first launch the clean-room Cranelift engine precompiles every harvested x86-64 function of *your* `ROTTR.exe` to ARM64 into a persistent cache on your phone, then **locks**. Gameplay runs pure native code; no JIT during gameplay, no compile-on-miss and no env/setting can re-enable lazy compilation (execution lookup is cache-only; an unharvested guest target is a loud named fatal, never silent JIT). First launch therefore takes a while.
 - **Graphics: Direct3D 11 to Vulkan**, with the backend chosen by the launcher driver setting. System / Auto / bundled driver use the tested baseline path; only an imported custom driver uses the newer experimental path. Reason, from device tests: the newer path renders on imported Turnip 27 but the 3D scene stays black on the System Qualcomm driver.
 - **Runtime:** clean-room Win64 HLE (KERNEL32/USER32/MSVCP140/CRT/SEH/input/audio), Steam/EOS offline-honest.
 - **Loggers off** in the release build (runtime, watchdog, profiler, graphics-backend and AOT diagnostics; only crash/fatal reporting and one launch identity line remain). `W64_LOG=1` opts back in for debugging.
@@ -47,9 +47,9 @@ Earlier real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **1
 ## Honest status / known issues
 - Author device: Redmi Turbo 4 Pro, Snapdragon 8s Gen 4, Adreno 825. Performance is **scene-dependent**: heavier scenes measured roughly **8–20 FPS** earlier, while the Mountain Peak samples above show **38–40 FPS** on the imported custom driver path (exact build/settings not recorded). **No 80–120 FPS promise** — that is an emulator benchmark target, not this port's result.
 - The driver-path switch is **not fully device-proven** yet on other phones; if an imported custom driver fails its probe and falls back to System after the newer backend is loaded, the scene can be black — switch back to System and relaunch.
-- Cutscene full-screen stretch is **missing on this branch** (black sides return).
+- Cutscene stretch is **off deliberately on both graphics paths**: pixel-bar detection only onsets after a movie starts and can toggle in dark shots, so no stretch ships until a proven at-start movie signal exists. Black sides stay, stable.
 - Late texture pop-in after loading is known and deferred; the launcher Low preset has no proven in-game consumer, so internal graphics are not proven lowered.
-- No frame generation (ZeroFG was removed/deferred), no cutscene SKIP button (skip input unproven), and a later locked AOT miss on an untested path is possible.
+- No frame generation (ZeroFG was removed/deferred). There is a **SKIP button in NAV touch state** (hold it during a movie; the game's own Back/View SKIP prompt, device-screenshot proven — no auto-show detection). A later locked AOT miss on an untested path is possible.
 
 ## Install
 1. Install the release APK (ARM64 Android).

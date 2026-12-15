@@ -4,8 +4,9 @@
 //! runtime base (`0x140000000`), harvests all `.pdata` functions (+ SteamStub 3.1 OEP), compiles
 //! them in parallel across host CPU cores into an ASLR-safe relocatable `aarch64-linux-android`
 //! code bundle (`rottrjit-v6-aarch64-aot-c<caps>-t<tso>-<sha16>.bin`) streamed directly to disk
-//! (< 2 GB RAM), and pairs seamlessly with the embedded `rottrjit-v6` Cranelift Lazy-JIT fallback
-//! for any unharvested functions or older-CPU fallback.
+//! (< 2 GB RAM). The phone loads the bundle, then its unconditional
+//! on-device precompile covers any harvested target the bundle missed
+//! and locks; there is no lazy-JIT/compile-on-miss fallback at runtime.
 
 use rottrjit::cache::{AotBundleWriter, CACHE_VERSION, FLAG_EH};
 use rottrjit::decoder::{decode_function, MappedPe};
@@ -341,7 +342,7 @@ fn main() {
         });
 
     eprintln!(
-        "[rottr-aot] DONE: compiled={} skipped={} (Lazy-JIT fallback) size={:.2} MiB time={:.1}s -> {}",
+        "[rottr-aot] DONE: compiled={} skipped={} (on-device precompile retries; no JIT fallback) size={:.2} MiB time={:.1}s -> {}",
         written_recs,
         skip_count.load(Ordering::Relaxed),
         (bytes as f64) / (1024.0 * 1024.0),

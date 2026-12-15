@@ -424,7 +424,7 @@ public class Launcher extends Activity {
         boolean hasAot = RottrActivity.hasBundledAot(this);
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(hasAot ? ", ARM64 AOT-only rottrjit-v6" : (BuildConfig.LAZY_JIT ? ", AOT-only rottrjit-v6" : ", AOT")).append(")\n");
+          .append(hasAot ? ", ARM64 AOT-only rottrjit-v6" : ", AOT-only rottrjit-v6").append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
@@ -451,7 +451,7 @@ public class Launcher extends Activity {
         }
         sb.append("Menu: ice-launcher-v2 pad-nav=1 aot-cache-clear=1 launcher-font=teko-600 loaded=")
           .append(fontLauncher != null ? "1" : "0-fallback-sprites").append('\n');
-        sb.append("Touch: native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim prompt-badges=1 touch-gamepad-hide-v1 external-pad-hides-touch=1 uinput-xiaomi-kept=1 skip=missing-unproven\n");
+        sb.append("Touch: native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim prompt-badges=1 touch-gamepad-hide-v1 external-pad-hides-touch=1 uinput-xiaomi-kept=1 skip-v1 nav-hold-back=1 stretch=off-deliberate\n");
         sb.append("TouchEditor: ").append(PadView.touchEditorDiagnostic(p)).append('\n');
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("Saves: saves=private-v1 ").append(saveDir(this).getAbsolutePath()).append('\n');

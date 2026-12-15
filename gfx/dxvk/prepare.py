@@ -1937,7 +1937,7 @@ replace("src/d3d11/d3d11_swapchain.cpp",
         "  HRESULT D3D11SwapChain::PresentImage(UINT SyncInterval) {\n",
         r"""  bool D3D11SwapChain::HpCutEnabled() {
     static int on = -1;
-    if (on < 0) { const char* e = getenv("HP_CUTSCENE_STRETCH"); on = (e && *e && std::atoi(e) == 0) ? 0 : 1; }
+    if (on < 0) { const char* e = getenv("HP_CUTSCENE_STRETCH"); on = (e && *e && std::atoi(e) == 1) ? 1 : 0; // stretch-off-v1: v2 late onset/flap rejected by user 2026-12-15, opt-in debug only }
     if (!on || m_swapImage == nullptr)
       return false;
     const auto& info = m_swapImage->info();
@@ -1983,7 +1983,7 @@ replace("src/d3d11/d3d11_swapchain.cpp",
       m_hpCutFence = new sync::Fence();
       if (!m_hpCutLogged) {
         m_hpCutLogged = true;
-        Logger::warn(str::format("cutscene-stretch-v2 armed ", m_hpCutW, "x", m_hpCutH,
+        Logger::warn(str::format("cutscene-stretch-v2 stretch-off-v1-opt-in armed ", m_hpCutW, "x", m_hpCutH,
           " (12 scanlines every 2 presents, latch on proven bars, off only on sustained bars-gone)"));
       }
     }

@@ -280,7 +280,8 @@ impl DiskCache {
             0
         };
 
-        // 2. Load mutable Lazy-JIT cache on top (any unharvested functions append here).
+        // 2. Load the mutable on-device AOT cache on top (the precompile
+        // batches append here; execution lookup is cache-only, no JIT).
         let path = dir.join(format!("rottrjit-v{CACHE_VERSION}-{arch}-c{caps}-t{tso}-{pe_sha16}.bin"));
         let (header_ok, jit_loaded, valid_len) = load_cache_file(&path, pe_size, arena, nt_table);
         let loaded = aot_loaded + jit_loaded;
@@ -400,7 +401,7 @@ mod tests {
         assert_eq!(loaded, 2);
         assert_eq!(table.get_tagged(0x14000_1000).map(|(_, eh)| eh), Some(false));
         assert_eq!(table.get_tagged(0x14000_2000).map(|(_, eh)| eh), Some(true));
-        // Appending a new Lazy-JIT function writes to mutable cache, not AOT bundle
+        // Appending a precompiled function writes to mutable cache, not AOT bundle
         let aot_len_before = fs::metadata(&aot_c0).unwrap().len();
         dc.as_ref().unwrap().append(0x14000_4000, 0, &mk_dummy());
         assert_eq!(fs::metadata(&aot_c0).unwrap().len(), aot_len_before);

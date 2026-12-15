@@ -53,9 +53,13 @@ import android.view.View;
  * CONFIRM also Enter, NAV BACK also Esc. The old semantic-wrong
  * mirrors (LB=Shift, Y=Tab, RB=F, Back=M, B=C, ...) are gone, and
  * aim/fire send no mouse buttons (that could flip the game to
- * keyboard/mouse prompts and double-send the trigger). There is no
- * SKIP button: ROTTR's cutscene-skip input is unproven, and a
- * guessed one (e.g. Shadow's hold-View) must not ship.
+ * keyboard/mouse prompts and double-send the trigger).
+ * skip-v1: device screenshot 2026-12-15 proves the game's own
+ * cutscene prompt is the Xbox Back/View icon + SKIP (hidden under
+ * the move stick). SKIP is a real NAV button holding exactly that
+ * View/Back bit while touched, with none of MAP's state-switch
+ * side effects. No auto-show: no stable at-start movie signal is
+ * proven (pixel bars onset late and flap), so no fake detection.
  *
  * touch-gamepad-hide-v1: no top-of-screen toggle and no Auto/Off
  * setting. Touch is on from the start unless a real EXTERNAL
@@ -99,7 +103,7 @@ public class PadView extends View {
         "instinct", "sprint", "fire", "reload", "special", "zoom",
         "nav", "heal", "map", "pause", "up", "down", "left", "right",
         "confirm", "back", "chip", "weapon0", "weapon1", "weapon2",
-        "weapon3", "play",
+        "weapon3", "play", "skip",
     };
     // Editor tabs, in launcher button order.
     static final int EDIT_GAME = 0, EDIT_AIM = 1, EDIT_WEAPON = 2, EDIT_NAV = 3;
@@ -123,7 +127,7 @@ public class PadView extends View {
             C_MELEE = 4, C_INSTINCT = 5, C_SPRINT = 6, C_FIRE = 7, C_RELOAD = 8,
             C_SPECIAL = 9, C_ZOOM = 10, C_NAV = 11, C_HEAL = 12, C_MAP = 13,
             C_PAUSE = 14, C_UP = 15, C_DOWN = 16, C_LEFT = 17, C_RIGHT = 18,
-            C_CONFIRM = 19, C_BACK = 20;
+            C_CONFIRM = 19, C_BACK = 20, C_SKIP = 21;
     private final Ctrl[] ctrls = {
         new Ctrl("jump", "JUMP", "jump", A, 0),
         new Ctrl("dodge", "DODGE", "dodge", B, 0),
@@ -146,6 +150,7 @@ public class PadView extends View {
         new Ctrl("right", "", "right", DPAD_RIGHT, 0),
         new Ctrl("confirm", "CONFIRM", "check", A, 0x0D), // + Enter
         new Ctrl("back", "BACK", "back", B, 0x1B),        // + Esc
+        new Ctrl("skip", "SKIP", "skip", BACK, 0), // hold = game SKIP prompt
     };
     private static final String[] WEAPONS = {"BOW", "PISTOL", "SHOTGUN", "RIFLE"};
     private static final int[] WEAPON_BITS = {DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT};
@@ -522,6 +527,7 @@ public class PadView extends View {
         place(C_LEFT, ax - ad, ay, ar); place(C_RIGHT, ax + ad, ay, ar);
         place(C_CONFIRM, w - u * 1.50f, h - u * 3.85f, u * 0.92f);
         place(C_BACK,    w - u * 1.30f, h - u * 5.80f, u * 0.70f);
+        place(C_SKIP,    w / 2f, h - u * 3.05f, u * 0.72f);
         play.set(w / 2f - u * 1.45f, h - u * 1.55f, w / 2f + u * 1.45f, h - u * 0.55f);
         // Weapon chip beside the move stick; bar grows from the same spot.
         chip.set(u * 4.30f, moveCy - u * 0.52f, u * 7.05f, moveCy + u * 0.52f);
@@ -783,6 +789,14 @@ public class PadView extends View {
             cv.drawLine(cx + s * 0.3f, cy + s * 0.3f, cx + s * 0.9f, cy + s * 0.9f, line);
             cv.drawLine(cx - s * 0.48f, cy - s * 0.18f, cx + s * 0.12f, cy - s * 0.18f, line);
             cv.drawLine(cx - s * 0.18f, cy - s * 0.48f, cx - s * 0.18f, cy + s * 0.12f, line);
+            break;
+        case "skip": // fast-forward: two triangles + bar
+            for (int i = 0; i < 2; i++) {
+                float x = cx - s * 0.95f + i * s * 0.72f;
+                p.reset(); p.moveTo(x, cy - s * 0.75f); p.lineTo(x + s * 0.65f, cy);
+                p.lineTo(x, cy + s * 0.75f); p.close(); cv.drawPath(p, fill);
+            }
+            cv.drawLine(cx + s * 0.85f, cy - s * 0.75f, cx + s * 0.85f, cy + s * 0.75f, line);
             break;
         case "check":
             cv.drawLine(cx - s * 0.85f, cy + s * 0.05f, cx - s * 0.25f, cy + s * 0.7f, line);
