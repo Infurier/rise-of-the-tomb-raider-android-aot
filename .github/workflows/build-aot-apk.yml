@@ -238,8 +238,9 @@ jobs:
           grep -q -F 'lib/arm64-v8a/libmain19.so' /tmp/apk-list.txt
           strings android/app/src/main/jniLibs/arm64-v8a/libmain19.so > /tmp/libmain19.strings
           grep -m1 -F 'dual-dxvk-v1 backend=dxvk-native-1.9' /tmp/libmain19.strings
-          grep -m1 -F 'loggers-off-v1' /tmp/libmain.strings
-          grep -m1 -F 'loggers-off-v1' /tmp/libmain19.strings
+          grep -m1 -F 'loggers-off-v2' /tmp/libmain.strings
+          grep -m1 -F 'loggers-off-v2' /tmp/libmain19.strings
+          grep -m1 -F 'DXVK_LOG_LEVEL' /tmp/dex.strings
           grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain.strings
           grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain19.strings
           ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain.strings
