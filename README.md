@@ -1,20 +1,40 @@
-# Rise of the Tomb Raider — Android ARM64 (precompiled AOT, dual DXVK)
+# Rise of the Tomb Raider Android — Native AOT Port (on-device precompiled AOT, no JIT during gameplay)
 
-Unofficial native Android ARM64 port of **Rise of the Tomb Raider** (PC Steam, AppID `391220`, DirectX 11 forced, `-nolauncher`). No Wine, no Box64, no emulator, and **zero game files** in this repo or APK — bring your own legally owned PC copy (`ROTTR.exe` + `.tiger` archives).
+**This is a native ARM64 Android port — not an emulator, and not a Wine / Box64 / GameHub wrapper.** At first launch the game code from your own PC copy is precompiled on-device to native ARM64 (AOT), then locked; gameplay runs native code with no JIT, inside a clean-room Win64 runtime (HLE) with a Direct3D 11 to Vulkan graphics backend. To be technically honest: it is not a source port — no original source code was used.
 
-**Early release (v0.1.0).** It boots and plays on the author's phone, but performance is low and several things below are honestly unproven. Not affiliated with or endorsed by Square Enix, Crystal Dynamics, Eidos Montréal, or Nixxes.
+Unofficial port of **Rise of the Tomb Raider** (PC Steam, AppID `391220`, DirectX 11 forced, `-nolauncher`), with **zero game files** in this repo or APK — bring your own legally owned PC copy (`ROTTR.exe` + `.tiger` archives).
+
+**Early release (v0.1.0).** It boots and plays on the author's phone, but performance is scene-dependent and several things below are honestly unproven. Not affiliated with or endorsed by Square Enix, Crystal Dynamics, Eidos Montréal, or Nixxes.
 
 ## Gameplay evidence
 
-![ROTTR PC AOT gameplay on Adreno 825](docs/screenshots/rottr-gameplay-ci33-adreno825.jpg)
+Real device captures, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, imported custom driver **Turnip v27.0.0-20261212-r2-A8xx** (the imported custom driver path). Exact build and settings were not recorded with these screenshots, so they are not claimed as the exact release APK. Performance is scene-dependent and these are samples, not a promise: heavier scenes measured roughly 8–20 FPS earlier, while these Mountain Peak samples show 38–40 FPS.
 
-Real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **12 FPS, CPU 29%, GPU 71%, battery 37°C**, native touch controls visible. Honest caption: this is the earlier **main-branch CI #33 old-DXVK build**, not proof of the dual/modern DXVK branch, and touch did not hide for the connected Switch Pro in that build (fixed later, CI #34/#35).
+![Native snow/ice launcher on Adreno 825](docs/screenshots/rottr-launcher-adreno825.jpg)
+
+Native snow/ice launcher: Start / Graphics / Controls / Options / Exit.
+
+![ROTTR main menu, 64 FPS on Adreno 825](docs/screenshots/rottr-menu-64fps-turnip-r2.jpg)
+
+In-game menu with a Mountain Peak save, HUD **64 FPS, CPU 40%, GPU 97%, battery 36°C**, native touch controls visible.
+
+![ROTTR Mountain Peak gameplay, 38 FPS on Adreno 825](docs/screenshots/rottr-mountain-peak-38fps-turnip-r2.jpg)
+
+Mountain Peak gameplay, HUD **38 FPS, CPU 56%, GPU 100%, battery 41°C**.
+
+![ROTTR Mountain Peak gameplay, 40 FPS on Adreno 825](docs/screenshots/rottr-mountain-peak-40fps-turnip-r2.jpg)
+
+Mountain Peak gameplay, HUD **40 FPS, CPU 65%, GPU 71%, battery 39°C**.
+
+![Earlier ROTTR gameplay capture on Adreno 825](docs/screenshots/rottr-gameplay-ci33-adreno825.jpg)
+
+Earlier real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **12 FPS, CPU 29%, GPU 71%, battery 37°C**, native touch controls visible. Honest caption: this is the earlier **main-branch CI #33 build** on the older graphics path, not proof of this release branch, and touch did not hide for the connected Switch Pro in that build (fixed later, CI #34/#35).
 
 ## How it works
 - **CPU: on-device precompiled AOT only.** At first launch the clean-room Cranelift engine precompiles every harvested x86-64 function of *your* `ROTTR.exe` to ARM64 into a persistent cache on your phone, then **locks**. Gameplay runs pure native code; no JIT during gameplay. First launch therefore takes a while.
-- **Graphics: dual DXVK, chosen by the launcher driver setting.** System / Auto / bundled Turnip use DXVK-Native 1.9; only an imported custom driver gets modern DXVK 3.2.1. Reason, from device tests: DXVK 3.2.1 renders on imported Turnip 27 but the 3D scene stays black on the System Qualcomm driver (see `docs/DXVK_MODERN.md`).
+- **Graphics: Direct3D 11 to Vulkan**, with the backend chosen by the launcher driver setting. System / Auto / bundled driver use the tested baseline path; only an imported custom driver uses the newer experimental path. Reason, from device tests: the newer path renders on imported Turnip 27 but the 3D scene stays black on the System Qualcomm driver.
 - **Runtime:** clean-room Win64 HLE (KERNEL32/USER32/MSVCP140/CRT/SEH/input/audio), Steam/EOS offline-honest.
-- **Loggers off** in the release build (runtime, watchdog, profiler, DXVK and AOT diagnostics; only crash/fatal reporting and one launch identity line remain). `W64_LOG=1` opts back in for debugging.
+- **Loggers off** in the release build (runtime, watchdog, profiler, graphics-backend and AOT diagnostics; only crash/fatal reporting and one launch identity line remain). `W64_LOG=1` opts back in for debugging.
 - Package `com.rottr.android`.
 
 ## Features
@@ -25,8 +45,8 @@ Real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **12 FPS, C
 - Heavy-actions-only rumble, slim FPS/CPU/GPU/battery HUD, driver import (custom Turnip `.zip`/`.so`), per-driver shader caches
 
 ## Honest status / known issues
-- Author device: Redmi Turbo 4 Pro, Snapdragon 8s Gen 4, Adreno 825. Roughly **8–20 FPS scene-dependent** on the old DXVK path (lighter scenes higher), heat low at those frame rates, no freeze after private saves. **No 80–120 FPS promise** — that is an emulator benchmark target, not this port's result.
-- The dual-DXVK switch and modern-DXVK FPS are **not fully device-proven** yet; if an imported custom driver fails its probe and falls back to System, DXVK 3.2.1 is already loaded and the scene can be black.
+- Author device: Redmi Turbo 4 Pro, Snapdragon 8s Gen 4, Adreno 825. Performance is **scene-dependent**: heavier scenes measured roughly **8–20 FPS** earlier, while the Mountain Peak samples above show **38–40 FPS** on the imported custom driver path (exact build/settings not recorded). **No 80–120 FPS promise** — that is an emulator benchmark target, not this port's result.
+- The driver-path switch is **not fully device-proven** yet on other phones; if an imported custom driver fails its probe and falls back to System after the newer backend is loaded, the scene can be black — switch back to System and relaunch.
 - Cutscene full-screen stretch is **missing on this branch** (black sides return).
 - Late texture pop-in after loading is known and deferred; the launcher Low preset has no proven in-game consumer, so internal graphics are not proven lowered.
 - No frame generation (ZeroFG was removed/deferred), no cutscene SKIP button (skip input unproven), and a later locked AOT miss on an untested path is possible.
@@ -35,10 +55,10 @@ Real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **12 FPS, C
 1. Install the release APK (ARM64 Android).
 2. Import your own PC game folder in the launcher.
 3. First launch precompiles the AOT cache on your phone — let it finish.
-4. System Vulkan is the safe first test. Imported Turnip is the experimental modern-DXVK path.
+4. System Vulkan is the safe first test. An imported custom driver is the experimental path.
 
 ## Credits
-Runtime architecture adapted from [zwaetschge/resident-evil-2-android](https://github.com/zwaetschge/resident-evil-2-android) (MIT) via the author's Shadow of the Tomb Raider Android port. DXVK, Cranelift, SDL3, Mesa Turnip, libadrenotools and fonts: see `THIRD_PARTY_NOTICES.md`.
+Runtime architecture adapted from [zwaetschge/resident-evil-2-android](https://github.com/zwaetschge/resident-evil-2-android) (MIT) via the author's Shadow of the Tomb Raider Android port. Third-party graphics backend, Cranelift, SDL3, Mesa Turnip, libadrenotools and fonts, with full license attribution: see `THIRD_PARTY_NOTICES.md`.
 
 ## Build
 GitHub Actions: `.github/workflows/build-aot-apk.yml`. Clean source only; game files and AOT caches are never committed or redistributed.
