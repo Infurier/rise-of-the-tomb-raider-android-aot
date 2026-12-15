@@ -403,6 +403,41 @@ patch(P,
       '      uint32_t(surfaceFormat.format), " colorspace=", uint32_t(surfaceFormat.colorSpace),\n'
       '      " extent=", imageExtent.width, "x", imageExtent.height));\n')
 
+
+# ---- upscale-v1: 1:1 top-left present rect ---------------------------
+# The surface is truthfully panel-sized when FSR1/SGSR1 is on (Java
+# setFixedSize + ROTTR_SURFACE_SIZE), and the presenter picks the
+# surface currentExtent, so the swapchain is panel-sized while the game
+# stays internal. Stock DXGI_SCALING_STRETCH would bilinear-stretch in
+# DXVK's blitter; instead the back buffer lands 1:1 in the top-left
+# internal rect (the blitter's same-size copy path) and the actual desc
+# size is published as ROTTR_UPSCALE_SRC for the presenter hook in
+# libmain (gfx/winfg/winfg_presenter.cpp), which upscales that rect
+# over the full panel. Off is byte-identical stock.
+patch("src/d3d11/d3d11_swapchain.cpp",
+      '#include "d3d11_swapchain.h"\n',
+      '#include "d3d11_swapchain.h"\n\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n')
+patch("src/d3d11/d3d11_swapchain.cpp",
+      "  VkRect2D D3D11SwapChain::ComputeDstPresentRect(VkExtent2D DstSize, VkExtent2D SrcSize) const {\n"
+      "    VkRect2D result = {};\n",
+      "  VkRect2D D3D11SwapChain::ComputeDstPresentRect(VkExtent2D DstSize, VkExtent2D SrcSize) const {\n"
+      "    VkRect2D result = {};\n\n"
+      "    { // upscale-v1\n"
+      "      const char* up = std::getenv(\"ROTTR_UPSCALE\");\n"
+      "      if (up && (!std::strcmp(up, \"sgsr1\") || !std::strcmp(up, \"fsr1\"))) {\n"
+      "        static uint32_t lastW = 0, lastH = 0;\n"
+      "        if (SrcSize.width != lastW || SrcSize.height != lastH) {\n"
+      "          lastW = SrcSize.width; lastH = SrcSize.height;\n"
+      "          char buf[32];\n"
+      "          std::snprintf(buf, sizeof(buf), \"%ux%u\", SrcSize.width, SrcSize.height);\n"
+      "          setenv(\"ROTTR_UPSCALE_SRC\", buf, 1);\n"
+      '          Logger::warn(str::format("upscale-v1 dxvk321 1:1 top-left src=", SrcSize.width, "x", SrcSize.height, " dst=", DstSize.width, "x", DstSize.height, " mode=", up));\n'
+      "        }\n"
+      "        result.extent = SrcSize;\n"
+      "        return result;\n"
+      "      }\n"
+      "    }\n")
+
 print("DXVK 3.2.1 Android patches applied")
 PY
 

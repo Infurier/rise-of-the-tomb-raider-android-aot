@@ -1,5 +1,5 @@
 /*
- * ucrt.c - UCRT (api-ms-win-crt-*), VCRUNTIME140, MSVCP140, and tbbmalloc for HatinTimeGame.exe.
+ * ucrt.c - UCRT (api-ms-win-crt-*), VCRUNTIME140, MSVCP140, and tbbmalloc for ROTTR.
  */
 #define _GNU_SOURCE
 #include "w64.h"
@@ -373,7 +373,8 @@ static void ucrt_wutime64_(CPU *c)
 }
 
 /* ---- UCRT runtime / startup ---- */
-static char g_cmdline_narrow[2048] = "HatinTimeGame.exe";
+const char *w64_cmdline_a(void);       /* k32_misc.c: C:\\Game\\ROTTR.exe + W64_ARGS */
+const uint16_t *w64_cmdline_w(void);
 static void ucrt_initterm_(CPU *c)
 {
     uint64_t a = A(0), b = A(1);
@@ -401,11 +402,23 @@ static void ucrt_register_onexit_(CPU *c) { RET(0); }
 static void ucrt_crt_atexit_(CPU *c) { RET(0); }
 static void ucrt_noop0_(CPU *c) { RET(0); }
 static void ucrt_noopv_(CPU *c) { RETV(); }
+/* re2-wiring-v1: the narrow getter returned a sibling port's exe name
+ * and the wide twin was unregistered. Both now use the kernel32 builder
+ * (C:\Game\ROTTR.exe + W64_ARGS), logged once so the returned log says
+ * which one the game actually calls. */
 static void ucrt_get_narrow_winmain_cmdline_(CPU *c)
 {
-    const char *e = getenv("W64_CMDLINE");
-    if (e && *e) snprintf(g_cmdline_narrow, sizeof g_cmdline_narrow, "%s", e);
-    RET((uint64_t)(uintptr_t)g_cmdline_narrow);
+    static int logged;
+    if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+        w64_log_error("[ucrt] re2-wiring-v1 _get_narrow_winmain_command_line -> %s", w64_cmdline_a());
+    RET((uint64_t)(uintptr_t)w64_cmdline_a());
+}
+static void ucrt_get_wide_winmain_cmdline_(CPU *c)
+{
+    static int logged;
+    if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+        w64_log_error("[ucrt] re2-wiring-v1 _get_wide_winmain_command_line -> %s", w64_cmdline_a());
+    RET((uint64_t)(uintptr_t)w64_cmdline_w());
 }
 static void ucrt_exit_(CPU *c) { w64_log("[ucrt] exit(%d) from %#llx", AI(0), (unsigned long long)rd64(c->rsp)); w64_backtrace(c); w64_shutdown(AI(0)); }
 static void ucrt_abort_(CPU *c) { w64_fatal(c, "abort() called by guest"); }
@@ -705,6 +718,9 @@ static const w64_export_t ucrt_exports[] = {
     { "api-ms-win-crt-runtime-l1-1-0.dll", "_set_abort_behavior", ucrt_noop0_ },
     { "api-ms-win-crt-runtime-l1-1-0.dll", "_set_invalid_parameter_handler", ucrt_noop0_ },
     { "api-ms-win-crt-runtime-l1-1-0.dll", "_get_narrow_winmain_command_line", ucrt_get_narrow_winmain_cmdline_ },
+    { "api-ms-win-crt-runtime-l1-1-0.dll", "_get_wide_winmain_command_line", ucrt_get_wide_winmain_cmdline_ },
+    { "api-ms-win-crt-runtime-l1-1-0.dll", "_initialize_wide_environment", ucrt_noop0_ },
+    { "api-ms-win-crt-runtime-l1-1-0.dll", "_configure_wide_argv", ucrt_noop0_ },
     { "api-ms-win-crt-runtime-l1-1-0.dll", "_seh_filter_exe", ucrt_seh_filter_exe_ },
     { "api-ms-win-crt-runtime-l1-1-0.dll", "_cexit", ucrt_noopv_ },
     { "api-ms-win-crt-runtime-l1-1-0.dll", "_c_exit", ucrt_noopv_ },

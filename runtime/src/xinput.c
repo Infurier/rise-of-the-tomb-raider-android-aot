@@ -128,17 +128,32 @@ void w64_rumble_set(int source, uint16_t left, uint16_t right)
                       name, left, right, w64_rumble_amplitude(left, right));
 }
 
-int w64_rumble_current_amplitude(void)
+static void rumble_combined(uint16_t *left, uint16_t *right)
 {
-    uint16_t left = 0, right = 0;
+    *left = *right = 0;
     for (int i = 0; i < 2; i++) {
         /* XInputEnable(FALSE): XInput motors registered but not sent. */
         if (i == W64_RUMBLE_XINPUT &&
             !__atomic_load_n(&g_xinput_enabled, __ATOMIC_RELAXED)) continue;
         uint32_t m = __atomic_load_n(&g_rumble_motors[i], __ATOMIC_RELAXED);
-        if ((uint16_t)(m >> 16) > left) left = (uint16_t)(m >> 16);
-        if ((uint16_t)m > right) right = (uint16_t)m;
+        if ((uint16_t)(m >> 16) > *left) *left = (uint16_t)(m >> 16);
+        if ((uint16_t)m > *right) *right = (uint16_t)m;
     }
+}
+
+/* re2-wiring-v1: physical-pad motors, same heavy-only gate as the phone
+ * (below threshold = stopped, above = the game's own motor speeds). */
+void w64_rumble_current_motors(uint16_t *left, uint16_t *right)
+{
+    rumble_combined(left, right);
+    if (!w64_rumble_heavy_amplitude(w64_rumble_amplitude(*left, *right)))
+        *left = *right = 0;
+}
+
+int w64_rumble_current_amplitude(void)
+{
+    uint16_t left, right;
+    rumble_combined(&left, &right);
     int raw = w64_rumble_amplitude(left, right);
     int out = w64_rumble_heavy_amplitude(raw);
     /* rumble-v3 tuning counters (poll thread only, 25 ms): cumulative

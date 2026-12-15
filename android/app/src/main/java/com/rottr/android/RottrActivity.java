@@ -32,6 +32,7 @@ import android.widget.RelativeLayout;
 import android.widget.TextView;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -225,15 +226,30 @@ public class RottrActivity extends SDLActivity {
         };
     }
 
+    /** Steam spelling -> ISO 639-1 for the runtime locale shim. */
+    private static String isoLang(String steam) {
+        switch (steam) {
+            case "french": return "fr";
+            case "italian": return "it";
+            case "german": return "de";
+            case "spanish": return "es";
+            case "dutch": return "nl";
+            case "polish": return "pl";
+            case "brazilian": return "pt";
+            case "russian": return "ru";
+            case "japanese": return "ja";
+            case "schinese": case "tchinese": return "zh";
+            case "koreana": return "ko";
+            case "arabic": return "ar";
+            default: return "en";
+        }
+    }
+
     static native void nativeSetPad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
     static native void nativeTap(float x, float y);
-    static native void nativeLook(float dx, float dy);
     static native void nativeKey(int vk, boolean down);
-    static native int nativeInputContext();
-    static native void nativeMouseButton(int btn, boolean down);
     static native long[] nativeBootStats();
     static native long[] nativeHudStats();
-    static native String nativeHudBadge();
     static native int nativeRumbleAmplitude();
     static native void nativeRumbleInit(int present, int amplitude, int sdk);
     static native void nativeTouchLog(String line);
@@ -658,6 +674,38 @@ public class RottrActivity extends SDLActivity {
                 ? in.getBooleanExtra("winfg_x2", false)
                 : prefs.getBoolean(Launcher.PREF_WINFG, false);
         nativeSetenv("ROTTR_WINFG", winfg ? "2" : "0");
+        /* gfx-clarity-v1: authoritative AA + blur toggles, always set
+         * (rottr_compat.c applies them to the real registry after the
+         * preset, only when they or the preset changed). */
+        String aa = (in != null && in.hasExtra("aa_mode")) ? in.getStringExtra("aa_mode")
+                : Launcher.aaMode(prefs);
+        if (!"off".equals(aa) && !"fxaa".equals(aa)) aa = "smaa";
+        boolean motionBlur = (in != null && in.hasExtra("motion_blur"))
+                ? in.getBooleanExtra("motion_blur", false)
+                : prefs.getBoolean(Launcher.PREF_MOTION_BLUR, false);
+        boolean dof = (in != null && in.hasExtra("depth_of_field"))
+                ? in.getBooleanExtra("depth_of_field", false)
+                : prefs.getBoolean(Launcher.PREF_DOF, false);
+        nativeSetenv("W64_AA_MODE", aa);
+        nativeSetenv("W64_MOTION_BLUR", motionBlur ? "1" : "0");
+        nativeSetenv("W64_DOF", dof ? "1" : "0");
+        /* upscale-v1 + re2-wiring-v1: always explicit, on or off, so a
+         * stale env can never enable an upscaler or a language. */
+        String upscale = (in != null && in.hasExtra("upscale_mode")) ? in.getStringExtra("upscale_mode")
+                : Launcher.upscaleMode(prefs);
+        if (!"sgsr1".equals(upscale) && !"fsr1".equals(upscale)) upscale = "off";
+        String sharpen = (in != null && in.hasExtra("upscale_sharpen")) ? in.getStringExtra("upscale_sharpen")
+                : Launcher.sharpenMode(prefs);
+        if (!"low".equals(sharpen) && !"high".equals(sharpen)) sharpen = "default";
+        nativeSetenv("ROTTR_UPSCALE", upscale);
+        nativeSetenv("ROTTR_UPSCALE_SHARP", sharpen);
+        String gameLang = (in != null && in.hasExtra("game_lang")) ? in.getStringExtra("game_lang")
+                : Launcher.gameLang(prefs);
+        boolean langOk = false;
+        for (String l : Launcher.GAME_LANGS) langOk |= l.equals(gameLang);
+        if (!langOk) gameLang = "english";
+        nativeSetenv("ROTTR_STEAM_LANG", gameLang);
+        nativeSetenv("W64_LANG", isoLang(gameLang));
         android.util.Log.i("ROTTR", "winfg-v1 Win-FG x2=" + (winfg ? "on" : "off")
                 + " cap=" + fpsCap);
         /* core-only-v1: no perf/gfx/ZeroFG env; DXVK and game defaults. */
@@ -755,20 +803,42 @@ public class RottrActivity extends SDLActivity {
                 + " dxvk=" + dxvkCache.getAbsolutePath()
                 + " mesa=" + mesaCache.getAbsolutePath());
 
-        /* Internal render resolution scaling (preserving exact device aspect ratio) */
+        /* gfx-clarity-v1: internal render resolution from RenderRes,
+         * the same single source the launcher label prints. A size
+         * equal to the panel keeps the exact old native path (no fixed
+         * surface, no W64_RENDER_SIZE, SDL reports the real window). */
         String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "720");
-        if (!"native".equals(resMode)) {
-            int maxW = "540".equals(resMode) ? 960 : "900".equals(resMode) ? 1600 : "1080".equals(resMode) ? 1920 : 1280;
-            DisplayMetrics dm = new DisplayMetrics();
-            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-            int w = Math.max(dm.widthPixels, dm.heightPixels), h = Math.min(dm.widthPixels, dm.heightPixels);
-            if (w > maxW) {
-                int sw = maxW, sh = Math.round((float) h * maxW / w / 16f) * 16;
+        int[] panel = Launcher.panelSize(this);
+        int[] rs = RenderRes.renderSize(resMode, panel[0], panel[1]);
+        boolean upscaling = !"off".equals(upscale);
+        if (upscaling) {
+            /* upscale-v1: only the surface is panel-sized. The game,
+             * DXGI, registry, modes and window size stay internal
+             * (W64_RENDER_SIZE); DXVK blits 1:1 top-left and the
+             * presenter hook upscales that rect over the panel. */
+            mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mSurface.getHolder().setFixedSize(panel[0], panel[1]);
+            nativeSetenv("ROTTR_SURFACE_SIZE", panel[0] + "x" + panel[1]);
+            if (rs[0] != panel[0] || rs[1] != panel[1])
+                nativeSetenv("W64_RENDER_SIZE", rs[0] + "x" + rs[1]);
+        } else {
+            nativeSetenv("ROTTR_SURFACE_SIZE", "");
+            if (rs[0] != panel[0] || rs[1] != panel[1]) {
                 mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                mSurface.getHolder().setFixedSize(sw, sh);
-                nativeSetenv("W64_RENDER_SIZE", sw + "x" + sh);
+                mSurface.getHolder().setFixedSize(rs[0], rs[1]);
+                nativeSetenv("W64_RENDER_SIZE", rs[0] + "x" + rs[1]);
             }
         }
+        // Mouse/pen positions map to render pixels, not the panel surface.
+        SDLSurface.setRenderSize(rs[0], rs[1]);
+        android.util.Log.i("ROTTR", "gfx-clarity-v1 res=" + RenderRes.normalizeResMode(resMode)
+                + " render=" + rs[0] + "x" + rs[1]
+                + " panel=" + panel[0] + "x" + panel[1]
+                + " aa=" + aa + " motionblur=" + (motionBlur ? 1 : 0)
+                + " dof=" + (dof ? 1 : 0)
+                + " upscale-v1=" + upscale + " sharpen=" + sharpen
+                + " surface=" + (upscaling ? panel[0] + "x" + panel[1] : "render")
+                + " re2-wiring-v1 lang=" + gameLang);
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {

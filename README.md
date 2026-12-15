@@ -42,14 +42,15 @@ Earlier real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **1
 - Native dynamic touch controls (navigation, gameplay, weapon and aim states) with a per-button editor; touch is always on and hides only for a real external gamepad
 - Physical gamepad as gamepad only (XInput; the old keyboard mirror that broke B/Y is deleted — author-confirmed fixed)
 - Private app saves (`data/data`) with safe migration — note: **uninstalling deletes the new private saves**
-- Heavy-actions-only rumble, slim FPS/CPU/GPU/battery HUD, driver import (custom Turnip `.zip`/`.so`), per-driver shader caches
+- Heavy-actions-only rumble (physical pad when present, phone otherwise), slim FPS/CPU/GPU/battery HUD, driver import (custom Turnip `.zip`/`.so`), per-driver shader caches
+- Actual-pixel resolution rows, Anti-Aliasing Off/FXAA/SMAA, Motion Blur / Depth of Field rows, optional **SGSR1 / FSR1 spatial upscaling (default Off, not device-proven yet)**, game Language row (files must be in your copy), external mouse — see `docs/UPSCALING.md`, including why there is no fake FSR2/FSR3 row (no motion vectors, identified depth, jitter, near/far/FOV)
 
 ## Honest status / known issues
 - Author device: Redmi Turbo 4 Pro, Snapdragon 8s Gen 4, Adreno 825. Performance is **scene-dependent**: heavier scenes measured roughly **8–20 FPS** earlier, while the Mountain Peak samples above show **38–40 FPS** on the imported custom driver path (exact build/settings not recorded). **No 80–120 FPS promise** — that is an emulator benchmark target, not this port's result.
 - The driver-path switch is **not fully device-proven** yet on other phones; if an imported custom driver fails its probe and falls back to System after the newer backend is loaded, the scene can be black — switch back to System and relaunch.
 - Cutscene stretch is **off deliberately on both graphics paths**: pixel-bar detection only onsets after a movie starts and can toggle in dark shots, so no stretch ships until a proven at-start movie signal exists. Black sides stay, stable.
 - Late texture pop-in after loading is known and deferred; the launcher Low preset has no proven in-game consumer, so internal graphics are not proven lowered.
-- No frame generation (ZeroFG was removed/deferred). A **SKIP button appears only while a movie is detected** (bottom-right corner, hold it; the game's own Back/View SKIP prompt, device-screenshot proven). It is hidden in menus and gameplay, and needs the movie's black side bars, so it may not appear on 16:9-class screens or non-pillarboxed scenes. A later locked AOT miss on an untested path is possible.
+- Optional Win-FG x2 frame generation (default off; HUD shows measured real→screen FPS). ROTTR has no TAA, so foliage shimmer may reduce with SMAA/upscaling, not vanish. A **SKIP button appears only while a movie is detected** (bottom-right corner, hold it; the game's own Back/View SKIP prompt, device-screenshot proven). It is hidden in menus and gameplay, and needs the movie's black side bars, so it may not appear on 16:9-class screens or non-pillarboxed scenes. A later locked AOT miss on an untested path is possible.
 
 ## Install
 1. Install the release APK (ARM64 Android).

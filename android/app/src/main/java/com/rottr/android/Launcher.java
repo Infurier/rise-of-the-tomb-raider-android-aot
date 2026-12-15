@@ -58,13 +58,40 @@ public class Launcher extends Activity {
     private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4;
     static final String PREFS = "rottrrecomp";
     static final boolean LOG = "1".equals(System.getenv("W64_LOG")); // loggers-off-v1
-    static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | native
+    static final String PREF_RES = "res_mode";     // RenderRes modes; saved 900/1080 migrate
+    static final String PREF_AA = "aa_mode";       // gfx-clarity-v1 off | fxaa | smaa, default smaa
+    static final String PREF_MOTION_BLUR = "motion_blur"; // gfx-clarity-v1, default off
+    static final String PREF_DOF = "depth_of_field";      // gfx-clarity-v1, default off
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 60 | 90 | 120
     static final String PREF_TOUCH = "touch_mode"; // legacy only, deleted: touch is always on
     static final String PREF_HUD = "hud_on";       // boolean, default on
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
     static final String PREF_WINFG = "winfg_x2";   // winfg-v1 Win-FG x2 frame generation, default off
+    static final String PREF_UPSCALE = "upscale_mode"; // upscale-v1 off | sgsr1 | fsr1, default off
+    static final String PREF_SHARPEN = "upscale_sharpen"; // low | default | high
+    static final String PREF_LANG = "game_lang";   // re2-wiring-v1 Steam spelling, default english
+    // ROTTR's Steam languages, exact Steam API spellings. The files must
+    // be in the user's own copy; this only tells the game which to use.
+    static final String[] GAME_LANGS = {"english", "french", "italian", "german",
+            "spanish", "dutch", "polish", "brazilian", "russian", "japanese",
+            "schinese", "tchinese", "koreana", "arabic"};
+    static final String[] GAME_LANG_NAMES = {"English", "French", "Italian", "German",
+            "Spanish", "Dutch", "Polish", "Portuguese (Brazil)", "Russian", "Japanese",
+            "Chinese (Simplified)", "Chinese (Traditional)", "Korean", "Arabic"};
+    static String upscaleMode(SharedPreferences p) {
+        String m = p.getString(PREF_UPSCALE, "off");
+        return "sgsr1".equals(m) || "fsr1".equals(m) ? m : "off";
+    }
+    static String sharpenMode(SharedPreferences p) {
+        String m = p.getString(PREF_SHARPEN, "default");
+        return "low".equals(m) || "high".equals(m) ? m : "default";
+    }
+    static String gameLang(SharedPreferences p) {
+        String m = p.getString(PREF_LANG, "english");
+        for (String l : GAME_LANGS) if (l.equals(m)) return m;
+        return "english";
+    }
     // core-only-v1: ZeroFG, graphics-compression and perf switches removed (2026-12-14).
     private TextView status, helpView, locationView, panelTitle, menuHint;
     private View footerHints, menuPanel;
@@ -95,7 +122,7 @@ public class Launcher extends Activity {
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
-    private IceRow presetBtn, resBtn, fpsBtn, winfgBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
+    private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -249,13 +276,29 @@ public class Launcher extends Activity {
     private String defaultPreset() { return "balanced"; }
     private int defaultFps() { return 30; } // stable pacing default: GPU-bound, 60 fluctuates + heats
     private String defaultRes() {
-        if (!isLowRamDevice()) return "540";
+        // gfx-clarity-v1: the old default was inverted (non-low-RAM got
+        // the 960-wide mode, low-RAM big panels got 1920-wide).
+        // Conservative and proven now; saved prefs are unaffected.
+        return isLowRamDevice() ? "540" : "720";
+    }
+
+    /** Real landscape panel pixels {w, h}, shared by label and game. */
+    static int[] panelSize(android.app.Activity a) {
         android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-        int maxDim = Math.max(dm.widthPixels, dm.heightPixels);
-        if (maxDim >= 2400) return "1080";
-        if (maxDim >= 1600) return "900";
-        return "720";
+        a.getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        return new int[]{Math.max(dm.widthPixels, dm.heightPixels),
+                Math.min(dm.widthPixels, dm.heightPixels)};
+    }
+
+    /** Saved/default mode mapped onto this panel (RenderRes). */
+    private String currentResMode(SharedPreferences p) {
+        int[] panel = panelSize(this);
+        return RenderRes.effectiveMode(p.getString(PREF_RES, defaultRes()), panel[0], panel[1]);
+    }
+
+    static String aaMode(SharedPreferences p) {
+        String aa = p.getString(PREF_AA, "smaa");
+        return "off".equals(aa) || "fxaa".equals(aa) ? aa : "smaa";
     }
 
     private void updateSettingButtons() {
@@ -267,17 +310,47 @@ public class Launcher extends Activity {
         else if ("high".equals(preset)) pStr = R.string.preset_high;
         presetBtn.setText(getString(R.string.setting_preset, getString(pStr)));
         presetBtn.valueText = getString(pStr);
-        presetBtn.valueSprite = "val_preset_" + ("balanced".equals(preset) || "high".equals(preset) ? preset : "low");
+        // gfx-clarity-v1: preset labels carry no AA claim any more (the
+        // Anti-Aliasing row owns it), so the old value sprites are wrong
+        // and the value is live text.
+        presetBtn.valueSprite = null;
+        presetBtn.liveValue = true;
 
-        String res = p.getString(PREF_RES, defaultRes());
-        int resStr = R.string.res_720p;
-        if ("540".equals(res)) resStr = R.string.res_540p;
-        else if ("900".equals(res)) resStr = R.string.res_900p;
-        else if ("1080".equals(res)) resStr = R.string.res_1080p;
-        else if ("native".equals(res)) resStr = R.string.res_native;
-        resBtn.setText(getString(R.string.setting_res, getString(resStr)));
-        resBtn.valueText = getString(resStr);
-        resBtn.valueSprite = "val_res_" + (java.util.Arrays.asList("540","720","900","1080","native").contains(res) ? res : "720");
+        // Actual render pixels for this panel, from the same RenderRes
+        // the game launches with. No fictional "720p" for 1280x592.
+        int[] panel = panelSize(this);
+        String res = currentResMode(p);
+        int[] rs = RenderRes.renderSize(res, panel[0], panel[1]);
+        String resLabel = ("native".equals(res) ? getString(R.string.res_native) + " " : "")
+                + rs[0] + "\u00d7" + rs[1];
+        resBtn.setText(getString(R.string.setting_res, resLabel));
+        resBtn.valueText = resLabel;
+        resBtn.valueSprite = null;
+        resBtn.liveValue = true;
+
+        if (aaBtn != null) {
+            String aa = aaMode(p);
+            String aaLabel = getString("off".equals(aa) ? R.string.hud_off
+                    : "fxaa".equals(aa) ? R.string.aa_fxaa : R.string.aa_smaa);
+            aaBtn.setText(getString(R.string.setting_aa, aaLabel));
+            aaBtn.valueText = aaLabel;
+            aaBtn.valueSprite = null;
+            aaBtn.liveValue = true;
+        }
+        if (motionBlurBtn != null) {
+            boolean mb = p.getBoolean(PREF_MOTION_BLUR, false);
+            motionBlurBtn.setText(getString(R.string.setting_motion_blur,
+                    getString(mb ? R.string.hud_on : R.string.hud_off)));
+            motionBlurBtn.valueText = getString(mb ? R.string.hud_on : R.string.hud_off);
+            motionBlurBtn.valueSprite = mb ? "val_on" : "val_off";
+        }
+        if (dofBtn != null) {
+            boolean dof = p.getBoolean(PREF_DOF, false);
+            dofBtn.setText(getString(R.string.setting_dof,
+                    getString(dof ? R.string.hud_on : R.string.hud_off)));
+            dofBtn.valueText = getString(dof ? R.string.hud_on : R.string.hud_off);
+            dofBtn.valueSprite = dof ? "val_on" : "val_off";
+        }
 
         int fps = p.getInt(PREF_FPS, defaultFps());
         fpsBtn.setText(getString(R.string.setting_fps, getString(
@@ -291,6 +364,34 @@ public class Launcher extends Activity {
             winfgBtn.setText(getString(R.string.setting_winfg, getString(fg ? R.string.hud_on : R.string.hud_off)));
             winfgBtn.valueText = getString(fg ? R.string.hud_on : R.string.hud_off);
             winfgBtn.valueSprite = fg ? "val_on" : "val_off";
+        }
+        if (upscaleBtn != null) {
+            // upscale-v1: spatial FSR1/SGSR1 only. No FSR2/FSR3 row: this
+            // runtime has no motion vectors, identified depth, camera
+            // jitter or near/far/FOV, so a temporal label would be fake.
+            String up = upscaleMode(p);
+            String upLabel = getString("sgsr1".equals(up) ? R.string.upscale_sgsr1
+                    : "fsr1".equals(up) ? R.string.upscale_fsr1 : R.string.hud_off);
+            upscaleBtn.setText(getString(R.string.setting_upscale, upLabel));
+            upscaleBtn.valueText = upLabel;
+            upscaleBtn.valueSprite = null;
+            upscaleBtn.liveValue = true;
+        }
+        if (sharpenBtn != null) {
+            String sh = sharpenMode(p);
+            String shLabel = getString("low".equals(sh) ? R.string.sharpen_low
+                    : "high".equals(sh) ? R.string.sharpen_high : R.string.sharpen_default);
+            sharpenBtn.setText(getString(R.string.setting_sharpen, shLabel));
+            sharpenBtn.valueText = shLabel;
+            sharpenBtn.valueSprite = null;
+            sharpenBtn.liveValue = true;
+        }
+        if (langBtn != null) {
+            String name = GAME_LANG_NAMES[java.util.Arrays.asList(GAME_LANGS).indexOf(gameLang(p))];
+            langBtn.setText(getString(R.string.setting_language, name));
+            langBtn.valueText = name;
+            langBtn.valueSprite = null;
+            langBtn.liveValue = true;
         }
         if (hudBtn != null) {
             boolean hud = p.getBoolean(PREF_HUD, true);
@@ -320,7 +421,7 @@ public class Launcher extends Activity {
         drvBtn.valueSprite = selCustom != null ? null
                 : "turnip".equals(drvMode) ? "val_drv_turnip"
                 : "system".equals(drvMode) ? "val_drv_system" : "val_auto";
-        for (IceRow r : new IceRow[]{presetBtn, resBtn, fpsBtn, winfgBtn, hudBtn, touchBtn, padPopupBtn, drvBtn}) {
+        for (IceRow r : new IceRow[]{presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, padPopupBtn, drvBtn}) {
             if (r != null) r.invalidate();
         }
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
@@ -359,8 +460,32 @@ public class Launcher extends Activity {
     }
 
     private void cycleRes(int dir) {
-        cycleStringPref(PREF_RES, defaultRes(),
-                new String[]{"540", "720", "900", "1080", "native"}, dir);
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int[] panel = panelSize(this);
+        String[] modes = RenderRes.resModes(panel[0], panel[1]);
+        int i = java.util.Arrays.asList(modes).indexOf(currentResMode(p));
+        p.edit().putString(PREF_RES,
+                modes[i < 0 ? 0 : Math.floorMod(i + dir, modes.length)]).apply();
+        updateSettingButtons();
+    }
+
+    private void cycleAa(int dir) {
+        // Authoritative AA: Off/FXAA/SMAA only. ROTTR has no TAA and the
+        // SSAAQuality enum is unproven, so SSAA is not offered or guessed
+        // (direct higher render resolution beats it here anyway).
+        cycleStringPref(PREF_AA, "smaa", new String[]{"off", "fxaa", "smaa"}, dir);
+    }
+
+    private void cycleUpscale(int dir) {
+        cycleStringPref(PREF_UPSCALE, "off", new String[]{"off", "sgsr1", "fsr1"}, dir);
+    }
+
+    private void cycleSharpen(int dir) {
+        cycleStringPref(PREF_SHARPEN, "default", new String[]{"low", "default", "high"}, dir);
+    }
+
+    private void cycleLang(int dir) {
+        cycleStringPref(PREF_LANG, "english", GAME_LANGS, dir);
     }
 
     private void cycleFps(int dir) {
@@ -438,10 +563,21 @@ public class Launcher extends Activity {
             sb.append(" / SoC ").append(Build.SOC_MODEL);
         }
         sb.append(")\n");
-        sb.append("Launcher Settings: res=").append(p.getString(PREF_RES, defaultRes()))
+        int[] diagPanel = panelSize(this);
+        String diagRes = currentResMode(p);
+        int[] diagRs = RenderRes.renderSize(diagRes, diagPanel[0], diagPanel[1]);
+        sb.append("Launcher Settings: res=").append(diagRes)
+          .append(" render=").append(diagRs[0]).append('x').append(diagRs[1])
+          .append(" panel=").append(diagPanel[0]).append('x').append(diagPanel[1])
+          .append(" gfx-clarity-v1 aa=").append(aaMode(p))
+          .append(" motionblur=").append(p.getBoolean(PREF_MOTION_BLUR, false) ? 1 : 0)
+          .append(" dof=").append(p.getBoolean(PREF_DOF, false) ? 1 : 0)
           .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
           .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
           .append(" winfg-v1=").append(p.getBoolean(PREF_WINFG, false) ? "x2" : "off")
+          .append(" upscale-v1=").append(upscaleMode(p))
+          .append(" sharpen=").append(sharpenMode(p))
+          .append(" re2-wiring-v1 lang=").append(gameLang(p))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
           .append(" touch=always-on")
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
@@ -756,6 +892,10 @@ public class Launcher extends Activity {
         String icon, labelSprite, labelText = "", valueSprite, valueText = "";
         int mode = MODE_NONE;
         boolean menuRow;
+        // gfx-clarity-v1: a value with no sprite (actual pixels, AA)
+        // still draws in the launcher font instead of falling back to
+        // Noto or reusing a wrong concept sprite.
+        boolean liveValue;
         IceRow() { super(Launcher.this); }
 
         @Override public boolean performClick() {
@@ -822,8 +962,8 @@ public class Launcher extends Activity {
                         Math.max(avail, px(60)), android.text.TextUtils.TruncateAt.END);
                 drawCentredText(cv, s.toString(), w - px(42) - t.measureText(s.toString()), cy, t);
             } else if (mode == MODE_CHEV) {
-                boolean tekoValue = fontLauncher != null && valueSprite != null && !valueText.isEmpty();
-                android.graphics.Bitmap v = !tekoValue && enSprites ? ice(valueSprite) : null;
+                boolean tekoValue = fontLauncher != null && (valueSprite != null || liveValue) && !valueText.isEmpty();
+                android.graphics.Bitmap v = !tekoValue && !liveValue && enSprites ? ice(valueSprite) : null;
                 Paint t = tekoValue ? launcherPaint(62, Color.rgb(205, 232, 245))
                         : new Paint(Paint.ANTI_ALIAS_FLAG);
                 if (!tekoValue) {
@@ -1518,8 +1658,14 @@ public class Launcher extends Activity {
         packBtn = featureButton(R.string.btn_import_pack, v -> pickPack());
         presetBtn = featureButton(0, v -> cyclePreset(1));
         resBtn = featureButton(0, v -> cycleRes(1));
+        aaBtn = featureButton(0, v -> cycleAa(1));
+        motionBlurBtn = featureButton(0, v -> togglePref(PREF_MOTION_BLUR, false));
+        dofBtn = featureButton(0, v -> togglePref(PREF_DOF, false));
         fpsBtn = featureButton(0, v -> cycleFps(1));
         winfgBtn = featureButton(0, v -> togglePref(PREF_WINFG, false));
+        upscaleBtn = featureButton(0, v -> cycleUpscale(1));
+        sharpenBtn = featureButton(0, v -> cycleSharpen(1));
+        langBtn = featureButton(0, v -> cycleLang(1));
         hudBtn = featureButton(0, v -> togglePref(PREF_HUD, true));
         drvBtn = featureButton(0, v -> cycleDriver(1));
         importDrvBtn = featureButton(R.string.btn_import_driver, v -> pickDriver());
@@ -1581,10 +1727,19 @@ public class Launcher extends Activity {
 
         setupRow(presetBtn, "ic_gear", "lbl_preset", R.string.label_preset, MODE_CHEV);
         setupRow(resBtn, "ic_monitor", "lbl_resolution", R.string.label_resolution, MODE_CHEV);
+        // gfx-clarity-v1: no new sprites (CI pins 78); existing icons,
+        // live launcher-font labels.
+        setupRow(aaBtn, "ic_monitor", null, R.string.label_aa, MODE_CHEV);
+        setupRow(motionBlurBtn, "ic_sliders", null, R.string.label_motion_blur, MODE_CHEV);
+        setupRow(dofBtn, "ic_sliders", null, R.string.label_dof, MODE_CHEV);
         setupRow(fpsBtn, "ic_gauge", "lbl_framerate", R.string.label_framerate, MODE_CHEV);
         // winfg-v1: no new sprites (CI pins 78); gauge icon reused, label
         // is live launcher-font text, value reuses val_on/val_off.
         setupRow(winfgBtn, "ic_gauge", null, R.string.label_winfg, MODE_CHEV);
+        // upscale-v1 / re2-wiring-v1: no new sprites (CI pins 78).
+        setupRow(upscaleBtn, "ic_monitor", null, R.string.label_upscale, MODE_CHEV);
+        setupRow(sharpenBtn, "ic_sliders", null, R.string.label_sharpen, MODE_CHEV);
+        setupRow(langBtn, "ic_info", null, R.string.label_language, MODE_CHEV);
         setupRow(drvBtn, "ic_chip", "lbl_vulkan", R.string.label_vulkan, MODE_CHEV);
         setupRow(hudBtn, "ic_hud", "lbl_hud", R.string.label_hud, MODE_CHEV);
         setupRow(touchBtn, "ic_touch", "lbl_touch", R.string.label_touch, MODE_CHEV);
@@ -1617,14 +1772,19 @@ public class Launcher extends Activity {
         // and HUD moved here from Options (same prefs, reachable once);
         // importing or removing a custom driver stays in Options.
         LinearLayout pageGfx = categoryPage();
-        // Six rows since winfg-v1: 6x(110+10) fits the same panel the
-        // five 132+12 rows did.
-        addFeature(pageGfx, presetBtn, 110, 10);
-        addFeature(pageGfx, resBtn, 110, 10);
-        addFeature(pageGfx, fpsBtn, 110, 10);
-        addFeature(pageGfx, winfgBtn, 110, 10);
-        addFeature(pageGfx, drvBtn, 110, 10);
-        addFeature(pageGfx, hudBtn, 110, 10);
+        // gfx-clarity-v1 rows in the same scrolling panel (pad focus
+        // scrolls the cursor on screen); 96 px rows like Controls.
+        addFeature(pageGfx, presetBtn, 96, 10);
+        addFeature(pageGfx, resBtn, 96, 10);
+        addFeature(pageGfx, aaBtn, 96, 10);
+        addFeature(pageGfx, motionBlurBtn, 96, 10);
+        addFeature(pageGfx, dofBtn, 96, 10);
+        addFeature(pageGfx, fpsBtn, 96, 10);
+        addFeature(pageGfx, winfgBtn, 96, 10);
+        addFeature(pageGfx, upscaleBtn, 96, 10);
+        addFeature(pageGfx, sharpenBtn, 96, 10);
+        addFeature(pageGfx, drvBtn, 96, 10);
+        addFeature(pageGfx, hudBtn, 96, 10);
 
         // Controls: existing real gamepad/touch layout customization.
         LinearLayout pageControls = categoryPage();
@@ -1643,6 +1803,7 @@ public class Launcher extends Activity {
         // data pack / import driver / clear cache / logs, then the game
         // location, help and About text below the rows.
         LinearLayout pageOptions = categoryPage();
+        addFeature(pageOptions, langBtn, 100, 10);
         addFeature(pageOptions, importBtn, 100, 10);
         addFeature(pageOptions, packBtn, 100, 10);
         addFeature(pageOptions, importDrvBtn, 100, 10);
@@ -1692,19 +1853,25 @@ public class Launcher extends Activity {
         // forward, exactly as the old buttons behaved.
         cyclers.put(presetBtn, this::cyclePreset);
         cyclers.put(resBtn, this::cycleRes);
+        cyclers.put(aaBtn, this::cycleAa);
+        cyclers.put(motionBlurBtn, d -> togglePref(PREF_MOTION_BLUR, false));
+        cyclers.put(dofBtn, d -> togglePref(PREF_DOF, false));
         cyclers.put(fpsBtn, this::cycleFps);
         cyclers.put(winfgBtn, d -> togglePref(PREF_WINFG, false));
+        cyclers.put(upscaleBtn, this::cycleUpscale);
+        cyclers.put(sharpenBtn, this::cycleSharpen);
+        cyclers.put(langBtn, this::cycleLang);
         cyclers.put(hudBtn, d -> togglePref(PREF_HUD, true));
         cyclers.put(drvBtn, this::cycleDriver);
         cyclers.put(padPopupBtn, d -> togglePref(PREF_PAD_POPUP, true));
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
-        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, fpsBtn, winfgBtn, drvBtn, hudBtn)));
+        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, drvBtn, hudBtn)));
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
                 touchBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
-                importBtn, packBtn, importDrvBtn, removeDrvBtn));
+                langBtn, importBtn, packBtn, importDrvBtn, removeDrvBtn));
         if (clearJitBtn != null) optionRows.add(clearJitBtn);
         optionRows.add(exportLogBtn);
         optionRows.add(copyLogBtn);
@@ -1995,10 +2162,16 @@ public class Launcher extends Activity {
         i.putExtra("game_dir", gameDir(this).getAbsolutePath());
         i.putExtra("user_dir", userDir(this).getAbsolutePath());
         i.putExtra("save_dir", saveDir(this).getAbsolutePath());
-        i.putExtra("res_mode", p.getString(PREF_RES, defaultRes()));
+        i.putExtra("res_mode", currentResMode(p));
+        i.putExtra("aa_mode", aaMode(p));
+        i.putExtra("motion_blur", p.getBoolean(PREF_MOTION_BLUR, false));
+        i.putExtra("depth_of_field", p.getBoolean(PREF_DOF, false));
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
         i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
         i.putExtra("winfg_x2", p.getBoolean(PREF_WINFG, false));
+        i.putExtra("upscale_mode", upscaleMode(p));
+        i.putExtra("upscale_sharpen", sharpenMode(p));
+        i.putExtra("game_lang", gameLang(p));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);

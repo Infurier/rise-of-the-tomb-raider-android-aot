@@ -432,6 +432,9 @@ static uint64_t g_di8_vtbl[16];
 static uint64_t g_di8_obj;
 static uint64_t g_didev_vtbl[32];
 static uint64_t g_didev_obj;
+static uint64_t g_dimouse_vtbl[32];
+static uint64_t g_dimouse_obj;
+void w64_user32_mouse_delta(int *dx, int *dy, int *wheel);
 static void di8_addref_(CPU *c) { RET(2); }
 static void di8_release_(CPU *c) { RET(1); }
 static void di8_ok_(CPU *c) { RET(0); }
@@ -492,8 +495,47 @@ static void didev_data_(CPU *c)
     if (A(3)) wr32(A(3), n);
     RET(0);
 }
+/* re2-wiring-v1: GUID_SysMouse is a real mouse device now, not the
+ * keyboard object. GetDeviceState fills DIMOUSESTATE (16 B) or
+ * DIMOUSESTATE2 (20 B): relative X/Y/Z since the last poll plus button
+ * bytes from the shared key state. GetDeviceData reports no buffered
+ * events (the game polls state; raw input carries the events). */
+static void dimouse_state_(CPU *c)
+{
+    uint32_t cb = AU(1); uint8_t *buf = AP(2);
+    if (!buf || cb < 16) RET(0x80070057u);
+    memset(buf, 0, cb);
+    int dx, dy, wheel;
+    w64_user32_mouse_delta(&dx, &dy, &wheel);
+    memcpy(buf, &dx, 4); memcpy(buf + 4, &dy, 4); memcpy(buf + 8, &wheel, 4);
+    static const int vk[8] = { 1, 2, 4, 5, 6, 0, 0, 0 }; /* L R M X1 X2 */
+    for (uint32_t i = 0; i < 8 && 12 + i < cb; i++)
+        if (vk[i] && w64_user32_key_down(vk[i])) buf[12 + i] = 0x80;
+    RET(0);
+}
+static void dimouse_data_(CPU *c)
+{
+    if (A(3)) wr32(A(3), 0);
+    RET(0);
+}
 static void di8_create_dev_(CPU *c)
 {
+    /* GUID_SysMouse {6F1D2B60-D5A0-11CF-BFC7-444553540000};
+     * GUID_SysKeyboard is the same with ...B61. First dword decides. */
+    if (A(1) && rd32(A(1)) == 0x6F1D2B60u) {
+        if (!g_dimouse_obj) {
+            for (int i = 0; i < 32; i++) g_dimouse_vtbl[i] = w64_hostfn("IDirectInputDevice8::ok", di8_ok_);
+            g_dimouse_vtbl[0] = w64_hostfn("IDirectInputDevice8::QI", di8_qi_);
+            g_dimouse_vtbl[1] = w64_hostfn("IDirectInputDevice8::AddRef", di8_addref_);
+            g_dimouse_vtbl[2] = w64_hostfn("IDirectInputDevice8::Release", di8_release_);
+            g_dimouse_vtbl[9] = w64_hostfn("IDirectInputDevice8::GetDeviceStateMouse", dimouse_state_);
+            g_dimouse_vtbl[10] = w64_hostfn("IDirectInputDevice8::GetDeviceDataMouse", dimouse_data_);
+            g_dimouse_obj = (uint64_t)(uintptr_t)g_dimouse_vtbl;
+        }
+        if (A(2)) wr64(A(2), (uint64_t)(uintptr_t)&g_dimouse_obj);
+        w64_log_error("[dinput8] re2-wiring-v1 CreateDevice GUID_SysMouse -> mouse device");
+        RET(0);
+    }
     if (!g_didev_obj) {
         for (int i = 0; i < 32; i++) g_didev_vtbl[i] = w64_hostfn("IDirectInputDevice8::ok", di8_ok_);
         g_didev_vtbl[0] = w64_hostfn("IDirectInputDevice8::QI", di8_qi_);

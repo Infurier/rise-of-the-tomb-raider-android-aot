@@ -2034,6 +2034,46 @@ replace("src/d3d11/d3d11_swapchain.cpp",
         "        m_swapImageView, HpCutSrcRect());\n")
 
 
+
+# ---- upscale-v1: 1:1 top-left present rect ---------------------------
+# Same architecture as the 3.2.1 patch in tools/build_dxvk_android.sh:
+# panel-sized surface/swapchain, internal game, DXVK blits the back
+# buffer 1:1 into the top-left desc rect (empty dst rect would mean the
+# full panel image, i.e. a bilinear stretch) and publishes the actual
+# desc as ROTTR_UPSCALE_SRC for the presenter hook. Off passes the stock
+# empty rect, byte-identical. Cutscene stretch is opt-in debug only and
+# its source crop composes with this destination rect unchanged.
+replace("src/d3d11/d3d11_swapchain.cpp",
+        '#include "d3d11_swapchain.h"\n',
+        '#include "d3d11_swapchain.h"\n\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n')
+replace("src/d3d11/d3d11_swapchain.cpp",
+        "  bool D3D11SwapChain::HpCutEnabled() {\n",
+        r"""  static VkRect2D HpUpscaleDstRect(uint32_t w, uint32_t h) {
+    const char* up = std::getenv("ROTTR_UPSCALE");
+    if (!up || (std::strcmp(up, "sgsr1") && std::strcmp(up, "fsr1")))
+      return VkRect2D();  // stock: full swapchain image
+    static uint32_t lastW = 0, lastH = 0;
+    if (w != lastW || h != lastH) {
+      lastW = w; lastH = h;
+      char buf[32];
+      std::snprintf(buf, sizeof(buf), "%ux%u", w, h);
+      setenv("ROTTR_UPSCALE_SRC", buf, 1);
+      Logger::warn(str::format("upscale-v1 dxvk19 1:1 top-left src=", w, "x", h, " mode=", up));
+    }
+    VkRect2D rect = VkRect2D();
+    rect.extent = { w, h };
+    return rect;
+  }
+
+  bool D3D11SwapChain::HpCutEnabled() {
+""")
+replace("src/d3d11/d3d11_swapchain.cpp",
+        "        m_imageViews.at(imageIndex), VkRect2D(),\n"
+        "        m_swapImageView, HpCutSrcRect());\n",
+        "        m_imageViews.at(imageIndex), HpUpscaleDstRect(m_desc.Width, m_desc.Height),\n"
+        "        m_swapImageView, HpCutSrcRect());\n")
+
+
 (args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-rottr-android"\n')
 (args.output / "PINNED_REVISION").write_text(PIN + "\n")
 (args.output / "PREPARE_SHA256").write_text(hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest() + "\n")

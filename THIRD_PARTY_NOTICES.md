@@ -60,6 +60,16 @@ Building the Android APK fetches and links the following open-source third-party
 - **License**: MIT License (Copyright (c) 2026 The412Banner); its optical-flow passes are adapted from the MIT-licensed AMD FidelityFX SDK (see `gfx/winfg/NOTICE_FIDELITYFX_OPTICALFLOW.md`)
 - **Usage**: optional Win-FG x2 frame generation (`gfx/winfg/`, engine + model-3 shaders only, default off). The Adreno 825 `textureSize` device-loss bug was found by phforner0; the fixes here are our own reimplementation, no AGPL/GPL code copied.
 
+## AMD FidelityFX FSR 1
+- **Project**: GPUOpen-Effects/FidelityFX-FSR — <https://github.com/GPUOpen-Effects/FidelityFX-FSR>, commit `a21ffb8f6c13233ba336352bdff293894c706575`
+- **License**: MIT License (Copyright (c) 2021 Advanced Micro Devices, Inc.; `gfx/upscale/LICENSE_FSR1.txt`, also shipped in the APK as `assets/licenses/FSR1-MIT.txt`)
+- **Usage**: `ffx_a.h` and `ffx_fsr1.h` vendored unmodified (`gfx/upscale/`); our own fragment EASU + RCAS passes call the official code. Optional spatial upscaling, default off. Not endorsed by AMD.
+
+## Snapdragon Game Super Resolution 1 (SGSR1)
+- **Project**: SnapdragonGameStudios/snapdragon-gsr — <https://github.com/SnapdragonGameStudios/snapdragon-gsr>, commit `d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e`
+- **License**: BSD-3-Clause (Copyright (c) 2023 Qualcomm Innovation Center, Inc.; shader copyright 2025 Qualcomm Innovation Center, Inc.; `gfx/upscale/LICENSE_SGSR1.txt`, also shipped in the APK as `assets/licenses/SGSR1-BSD-3-Clause.txt`, per the binary-distribution clause)
+- **Usage**: official `sgsr1_shader_mobile.frag` filter adapted to GLSL 450 push constants (`gfx/upscale/shaders/sgsr1.frag`, copyright/SPDX retained). Optional spatial upscaling, default off. Neither the name of the copyright holder nor its contributors is used to endorse or promote this project.
+
 ## Game Trademarks & Copyright
 *Rise of the Tomb Raider*, *Tomb Raider*, and *Lara Croft* are trademarks of Square Enix Limited. This is an independent, unofficial open-source compatibility project and is not affiliated with or endorsed by Square Enix, Eidos Montréal, Crystal Dynamics, or Nixxes. You must own a legal PC copy of the game to supply the game files.
 

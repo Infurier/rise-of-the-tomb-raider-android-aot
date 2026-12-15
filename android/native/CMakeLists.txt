@@ -46,7 +46,8 @@ file(GLOB RT_SOURCES CONFIGURE_DEPENDS ${ROOT}/runtime/src/*.c)
 function(rottr_game_library name)
   add_library(${name} SHARED ${CMAKE_CURRENT_SOURCE_DIR}/android_main.c ${CMAKE_CURRENT_SOURCE_DIR}/vk_driver.cpp
       ${RT_SOURCES} ${ROOT}/runtime/include/eh64.c ${ROOT}/gfx/hp_d3d11.cpp
-      ${ROOT}/gfx/winfg/winfg_presenter.cpp ${ROOT}/gfx/winfg/framegen.cpp ${ARGN})
+      ${ROOT}/gfx/winfg/winfg_presenter.cpp ${ROOT}/gfx/winfg/framegen.cpp
+      ${ROOT}/gfx/upscale/fsr1_constants.cpp ${ARGN})
   target_include_directories(${name} PRIVATE ${ROOT}/runtime/include ${ROOT}/runtime/src ${ROOT}/third_party/stb)
   if(W64_LAZY_JIT)
     target_compile_definitions(${name} PRIVATE W64_LAZY_JIT=1)

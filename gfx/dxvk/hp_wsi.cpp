@@ -8,6 +8,7 @@
 // presentation target is set by the platform layer (hp_wsi_set_window on
 // Android, hp_wsi_host_open on the host).
 #include <cstdlib>
+#include <cstdio>
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -50,6 +51,16 @@ Window g_xwindow = 0;
 // the same HMONITOR as runtime/src/user32.c (HMONITOR_1): Unity pairs the DXGI output with
 // MonitorFromWindow by this value, and lists Screen.resolutions from that output
 HMONITOR monitor() { return reinterpret_cast<HMONITOR>(uintptr_t{0x10001}); }
+// upscale-v1: only the surface geometry is panel-sized (Java sets
+// ROTTR_SURFACE_SIZE when an upscaler is on); screen/modes/window size
+// stay internal. Off/unset is the exact stock behaviour.
+bool surface_size(uint32_t* w, uint32_t* h) {
+    const char* e = std::getenv("ROTTR_SURFACE_SIZE");
+    unsigned sw = 0, sh = 0;
+    if (!e || std::sscanf(e, "%ux%u", &sw, &sh) != 2 || !sw || !sh) return false;
+    *w = sw; *h = sh;
+    return true;
+}
 bool have_target() {
 #ifdef __ANDROID__
     return g_window != nullptr;
@@ -75,7 +86,8 @@ int hp_wsi_has_window(void) { std::lock_guard<std::mutex> l(g_mu); return g_wind
 void hp_wsi_set_screen(uint32_t w, uint32_t h) {
     std::lock_guard<std::mutex> l(g_mu);
     g_screen_w = w; g_screen_h = h; g_screen_fixed = true;
-    if (g_window) ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, 0);
+    uint32_t gw = w, gh = h; surface_size(&gw, &gh);
+    if (g_window) ANativeWindow_setBuffersGeometry(g_window, (int32_t)gw, (int32_t)gh, 0);
 }
 void* hp_wsi_set_window(ANativeWindow* window) {
     {
@@ -83,7 +95,7 @@ void* hp_wsi_set_window(ANativeWindow* window) {
         if (window == g_window) return g_handle;
         if (window) {
             ANativeWindow_acquire(window);
-            if (g_screen_fixed) ANativeWindow_setBuffersGeometry(window, (int32_t)g_screen_w, (int32_t)g_screen_h, 0);
+            if (g_screen_fixed) { uint32_t gw = g_screen_w, gh = g_screen_h; surface_size(&gw, &gh); ANativeWindow_setBuffersGeometry(window, (int32_t)gw, (int32_t)gh, 0); }
             else { g_screen_w = (uint32_t)ANativeWindow_getWidth(window); g_screen_h = (uint32_t)ANativeWindow_getHeight(window); }
         }
         if (g_window) ANativeWindow_release(g_window);
@@ -241,7 +253,9 @@ void resizeWindow(HWND window, DxvkWindowState*, uint32_t w, uint32_t h) {
     {
         std::lock_guard<std::mutex> l(g_mu);
 #ifdef __ANDROID__
-        if (g_window && window && ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, 0) == 0) { g_buf_w = w; g_buf_h = h; applied = 1; }
+        // upscale-v1: record DXVK's internal request, keep panel geometry
+        uint32_t gw = w, gh = h; surface_size(&gw, &gh);
+        if (g_window && window && ANativeWindow_setBuffersGeometry(g_window, (int32_t)gw, (int32_t)gh, 0) == 0) { g_buf_w = w; g_buf_h = h; applied = 1; }
 #else
         (void)window;
 #endif

@@ -20,6 +20,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <mutex>
@@ -73,6 +74,18 @@ bool target_now() {
   std::lock_guard<std::mutex> l(g_mu);
   return g_window != nullptr;
 }
+// upscale-v1: only the surface geometry is panel-sized. Java sets
+// ROTTR_SURFACE_SIZE (and setFixedSize) when an upscaler is on; the
+// game screen, DXGI modes and window size stay internal. Off/unset is
+// the exact stock behaviour.
+bool surface_size(uint32_t* w, uint32_t* h) {
+  const char* e = std::getenv("ROTTR_SURFACE_SIZE");
+  unsigned sw = 0, sh = 0;
+  if (!e || std::sscanf(e, "%ux%u", &sw, &sh) != 2 || !sw || !sh)
+    return false;
+  *w = sw; *h = sh;
+  return true;
+}
 void notify_gate() {
   std::lock_guard<std::mutex> l(g_gate_mu);
   g_gate_cv.notify_all();
@@ -107,8 +120,10 @@ void hp_wsi_set_screen(uint32_t w, uint32_t h) {
   g_screen_w = w;
   g_screen_h = h;
   g_screen_fixed = true;
+  uint32_t gw = w, gh = h;
+  surface_size(&gw, &gh);  // upscale-v1 panel surface, internal screen
   if (g_window)
-    ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, 0);
+    ANativeWindow_setBuffersGeometry(g_window, (int32_t)gw, (int32_t)gh, 0);
 }
 void* hp_wsi_set_window(ANativeWindow* window) {
   {
@@ -116,9 +131,11 @@ void* hp_wsi_set_window(ANativeWindow* window) {
     if (window == g_window) return g_handle;
     if (window) {
       ANativeWindow_acquire(window);
-      if (g_screen_fixed)
-        ANativeWindow_setBuffersGeometry(window, (int32_t)g_screen_w,
-                                         (int32_t)g_screen_h, 0);
+      if (g_screen_fixed) {
+        uint32_t gw = g_screen_w, gh = g_screen_h;
+        surface_size(&gw, &gh);
+        ANativeWindow_setBuffersGeometry(window, (int32_t)gw, (int32_t)gh, 0);
+      }
       else {
         g_screen_w = (uint32_t)ANativeWindow_getWidth(window);
         g_screen_h = (uint32_t)ANativeWindow_getHeight(window);
@@ -181,8 +198,12 @@ void cb_window_size(uint32_t* w, uint32_t* h) {
 }
 int cb_resize(uint32_t w, uint32_t h) {
   std::lock_guard<std::mutex> l(g_mu);
+  // upscale-v1: DXVK asks for the internal size; record it (the window
+  // size stays internal) but re-apply the panel surface geometry.
+  uint32_t gw = w, gh = h;
+  surface_size(&gw, &gh);
   if (g_window && ANativeWindow_setBuffersGeometry(
-                      g_window, (int32_t)w, (int32_t)h, 0) == 0) {
+                      g_window, (int32_t)gw, (int32_t)gh, 0) == 0) {
     g_buf_w = w;
     g_buf_h = h;
     return 1;

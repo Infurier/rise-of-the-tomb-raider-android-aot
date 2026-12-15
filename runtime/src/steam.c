@@ -497,6 +497,43 @@ static int g_nseen;
 
 static void make_iface(CPU *c, const char *ver);
 
+/* re2-wiring-v1: launcher Language row. Exact Steam spellings only,
+ * anything else falls back to english; the language files must be in
+ * the user's own copy (this shim only answers which one to use). */
+static const char *const g_steam_langs[] = {
+    "english", "french", "italian", "german", "spanish", "dutch", "polish",
+    "brazilian", "russian", "japanese", "schinese", "tchinese", "koreana",
+    "arabic", NULL
+};
+static const char *steam_lang(void)
+{
+    const char *e = getenv("ROTTR_STEAM_LANG");
+    const char *out = "english";
+    if (e) for (int i = 0; g_steam_langs[i]; i++)
+        if (!strcmp(e, g_steam_langs[i])) out = g_steam_langs[i];
+    static int logged;
+    if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+        w64_log_error("[steam] re2-wiring-v1 language=%s (ROTTR_STEAM_LANG=%s, files must be in the game copy)",
+                      out, e ? e : "<unset>");
+    return out;
+}
+static void steam_dlc_diag(const char *what, uint32_t appid, int answer)
+{
+    /* Diagnostic only, once per (call, appid): no DLC is faked or
+     * unlocked, the existing answers are preserved exactly. */
+    static uint32_t seen[64];
+    static int nseen;
+    uint32_t key = appid ^ (what[1] == 'I' && what[2] == 's' && what[3] == 'D' ? 0x80000000u : 0);
+    pthread_mutex_lock(&g_mu);
+    int dup = 0;
+    for (int i = 0; i < nseen; i++) if (seen[i] == key) dup = 1;
+    if (!dup && nseen < 64) seen[nseen++] = key;
+    pthread_mutex_unlock(&g_mu);
+    if (!dup)
+        w64_log_error("[steam] re2-wiring-v1 %s appid=%u -> %d (diagnostic only, no fake DLC)",
+                      what, appid, answer);
+}
+
 static void method(CPU *c)
 {
     const char *n = w64_current_hostfn();
@@ -518,6 +555,11 @@ static void method(CPU *c)
     const uint64_t steamid = 76561197960267366ull; /* 0x0110000100000666 */
     uint64_t r = 0;
     int sret = 0;
+    if (!strncmp(ifn, "SteamUserStats", 14) || !strncmp(ifn, "STEAMUSERSTATS", 14)) {
+        static int logged;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+            w64_log_error("[steam] re2-wiring-v1 SteamUserStats interface=%s first-slot=%d (diagnostic only)", ifn, k);
+    }
     if (!strncmp(ifn, "SteamClient", 11)) {
         if (k == 0 || k == 1 || k == 2 || k == 3) { RET(1); } /* CreateSteamPipe / BRelease / ConnectToGlobalUser */
         if (k == 9) { make_iface(c, A(2) ? AS(2) : "SteamUtils009"); return; }
@@ -594,17 +636,19 @@ static void method(CPU *c)
             if (A(5)) wr8(A(5), 0);
             r = (A(2) && apicall_fill_result(A(1), AP(2), AU(3))) ? 1 : 0;
         }
-        else if (k == 21) r = (uintptr_t)"english";
+        else if (k == 21) r = (uintptr_t)steam_lang();
         /* ROTTR (SteamUtils009) calls slot 23 (vtable+0xb8) for
          * GetSteamUILanguage and strcmp()s the result against its language
          * table without a NULL check; returning 0 crashed boot after
          * swapchain creation (guest 0x1401d6286). */
-        else if (k == 23) r = (uintptr_t)"english";
+        else if (k == 23) r = (uintptr_t)steam_lang();  /* GetSteamUILanguage */
     } else if (!strncmp(ifn, "STEAMAPPS_INTERFACE_VERSION", 27) || !strncmp(ifn, "SteamApps", 9)) {
-        if (k == 0 || k == 6) r = 1;                          /* BIsSubscribed, BIsSubscribedApp */
-        else if (k == 7 || k == 10 || k == 11) r = 0;         /* BIsDlcInstalled / GetDLCCount / BGetDLCDataByIndex: consistently no DLC */
-        else if (k == 4) r = (uintptr_t)"english";
-        else if (k == 5) r = (uintptr_t)"english";
+        if (k == 0) r = 1;                                    /* BIsSubscribed */
+        else if (k == 6) { r = 1; steam_dlc_diag("BIsSubscribedApp", AU(1), 1); }
+        else if (k == 7) { r = 0; steam_dlc_diag("BIsDlcInstalled", AU(1), 0); }
+        else if (k == 10 || k == 11) r = 0;                   /* GetDLCCount / BGetDLCDataByIndex: consistently no DLC */
+        else if (k == 4) r = (uintptr_t)steam_lang();         /* GetCurrentGameLanguage */
+        else if (k == 5) r = (uintptr_t)"english,french,italian,german,spanish,dutch,polish,brazilian,russian,japanese,schinese,tchinese,koreana,arabic"; /* GetAvailableGameLanguages */
         else if (k == 15) r = 0;
         else if (k == 19) r = 1;
         else if (k == 20) sret = 1;

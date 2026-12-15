@@ -1,5 +1,5 @@
 /*
- * android_main.c - SDL3 entry on Android for Rise of the Tomb Raider (RE Engine, DX11).
+ * android_main.c - SDL3 entry on Android for Rise of the Tomb Raider (DX11, AOT only).
  * SDLActivity calls SDL_main on its SDLThread with <game dir> <user dir>.
  */
 #define _GNU_SOURCE
@@ -40,6 +40,10 @@ void w64_user32_key_state(int vk, int down);
 void w64_user32_mouse_pos(int x, int y);
 void w64_user32_raw_mouse(int dx, int dy, uint16_t buttons, int16_t wheel);
 void w64_user32_key(int vk, int down);
+void w64_user32_mouse_button(int btn, int down);
+void w64_user32_mouse_move(int x, int y, int dx, int dy);
+void w64_user32_mouse_wheel(int delta);
+void w64_rumble_current_motors(uint16_t *left, uint16_t *right);
 void w64_user32_click(int x, int y);
 void w64_user32_hold_frames(int n);
 void w64_user32_clear_input(void);
@@ -172,6 +176,7 @@ static void attach_surface(void)
 
 #define WM_ACTIVATEAPP 0x001C
 static void clear_held_input(void);   /* defined with the pad state below */
+static void stop_hw_rumble(void);
 
 static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
 {
@@ -182,6 +187,7 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
          * Present already parks in the WSI gate, and freezing guest threads
          * mid-lock is a hang risk for no proven gain. */
         w64_set_backgrounded(1);
+        stop_hw_rumble();   /* re2-wiring-v1: no pad rumble in background */
         clear_held_input();
         if (g_astream) {
             SDL_PauseAudioStreamDevice(g_astream);
@@ -376,6 +382,7 @@ static void gamepad_event(const SDL_Event *e)
         int s = find_pad_slot(e->gdevice.which);
         if (s >= 0) {
             pthread_mutex_lock(&g_pad_mu);
+            SDL_RumbleGamepad(g_pads[s], 0, 0, 0);
             SDL_CloseGamepad(g_pads[s]);
             g_pads[s] = NULL;
             memset(&g_hw_pads[s], 0, sizeof g_hw_pads[s]);
@@ -415,6 +422,56 @@ static void gamepad_event(const SDL_Event *e)
     pad_publish();
 }
 
+static void stop_hw_rumble(void)
+{
+    pthread_mutex_lock(&g_pad_mu);
+    for (int i = 0; i < MAX_HW_PADS; i++)
+        if (g_pads[i]) SDL_RumbleGamepad(g_pads[i], 0, 0, 0);
+    pthread_mutex_unlock(&g_pad_mu);
+}
+
+/* re2-wiring-v1: external mouse. SDL positions are already RENDER pixels
+ * (SDLSurface maps view -> render size, upscale-v1), so this only clamps
+ * and forwards: cursor pos + WM_MOUSEMOVE + raw input, buttons, wheel.
+ * Touch-synthesized and pen mouse ids are ignored (touch is the pad). */
+static int mouse_is_real(SDL_MouseID which)
+{
+    if (which == SDL_TOUCH_MOUSEID) return 0;
+#ifdef SDL_PEN_MOUSEID
+    if (which == SDL_PEN_MOUSEID) return 0;
+#endif
+    return 1;
+}
+static int clampi(int v, int hi) { return v < 0 ? 0 : hi > 0 && v >= hi ? hi - 1 : v; }
+static void mouse_event(const SDL_Event *e)
+{
+    static int logged;
+    if (e->type == SDL_EVENT_MOUSE_MOTION) {
+        if (!mouse_is_real(e->motion.which)) return;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+            w64_log_error("[input] re2-wiring-v1 external mouse id=%u render=%dx%d",
+                          (unsigned)e->motion.which, g_sw, g_sh);
+        w64_user32_mouse_move(clampi((int)e->motion.x, g_sw),
+                              clampi((int)e->motion.y, g_sh),
+                              (int)e->motion.xrel, (int)e->motion.yrel);
+    } else if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+               e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        if (!mouse_is_real(e->button.which)) return;
+        w64_user32_mouse_pos(clampi((int)e->button.x, g_sw),
+                             clampi((int)e->button.y, g_sh));
+        int vk = e->button.button == SDL_BUTTON_RIGHT ? 2
+               : e->button.button == SDL_BUTTON_MIDDLE ? 4
+               : e->button.button == SDL_BUTTON_X1 ? 5
+               : e->button.button == SDL_BUTTON_X2 ? 6 : 1;
+        w64_user32_mouse_button(vk, e->button.down ? 1 : 0);
+    } else if (e->type == SDL_EVENT_MOUSE_WHEEL) {
+        if (!mouse_is_real(e->wheel.which)) return;
+        float y = e->wheel.y;
+        if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) y = -y;
+        w64_user32_mouse_wheel((int)(y * 120.0f));
+    }
+}
+
 JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeSetPad(JNIEnv *env, jclass cls, jint buttons, jint lt, jint rt,
                                                                        jint lx, jint ly, jint rx, jint ry)
 {
@@ -450,13 +507,6 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeTap(JNIEnv *en
     if (pthread_create(&th, NULL, tap_thread, (void *)(uintptr_t)packed) == 0) pthread_detach(th);
 }
 
-JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeLook(JNIEnv *env, jclass cls, jfloat dx, jfloat dy)
-{
-    (void)env; (void)cls;
-    int mx = (int)(dx * (float)(g_sw > 0 ? g_sw : 1280) * 1.2f);
-    int my = (int)(dy * (float)(g_sh > 0 ? g_sh : 720) * 1.2f);
-    if (mx || my) w64_user32_raw_mouse(mx, my, 0, 0);
-}
 
 extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out) __attribute__((weak));
 extern uint64_t hp_native_present_count(void) __attribute__((weak));
@@ -580,44 +630,8 @@ JNIEXPORT jlongArray JNICALL Java_com_rottr_android_RottrActivity_nativeHudStats
 }
 
 
-/* HUD badge: actual running Vulkan driver name, derived from the loader summary
- * (custom driver name as imported, bundled Turnip, or system driver). */
-JNIEXPORT jstring JNICALL Java_com_rottr_android_RottrActivity_nativeHudBadge(JNIEnv *env, jclass cls)
-{
-    (void)cls;
-    const char *sum = rottrGetVulkanDriverSummary();
-    char badge[64] = "VULKAN";
-    if (sum) {
-        const char *custom = strstr(sum, "Custom '");
-        if (custom) {
-            const char *start = custom + 8;
-            const char *end = strchr(start, '\'');
-            size_t n = end ? (size_t)(end - start) : strlen(start);
-            if (n >= sizeof(badge)) n = sizeof(badge) - 1;
-            memcpy(badge, start, n);
-            badge[n] = '\0';
-        } else if (strstr(sum, "Mesa Turnip")) {
-            snprintf(badge, sizeof(badge), "TURNIP");
-        } else if (strstr(sum, "System")) {
-            snprintf(badge, sizeof(badge), "SYSTEM VK");
-        }
-    }
-    return (*env)->NewStringUTF(env, badge);
-}
-
-JNIEXPORT jint JNICALL Java_com_rottr_android_RottrActivity_nativeInputContext(JNIEnv *env, jclass cls)
-{
-    (void)env; (void)cls;
-    extern int w64_user32_input_context(void);
-    return w64_user32_input_context();
-}
-
-JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeMouseButton(JNIEnv *env, jclass cls, jint btn, jboolean down)
-{
-    (void)env; (void)cls;
-    extern void w64_user32_mouse_button(int btn, int down);
-    w64_user32_mouse_button((int)btn, down ? 1 : 0);
-}
+/* re2-wiring-v1: uncalled nativeLook/nativeMouseButton/nativeInputContext/
+ * nativeHudBadge JNI deleted (zero Java callers; mouse is the SDL loop). */
 
 /* rumble-v1: the activity polls this every 25 ms on the main looper --
  * atomic loads and the amplitude mapping, nothing else -- so guest
@@ -625,7 +639,28 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeMouseButton(JN
 JNIEXPORT jint JNICALL Java_com_rottr_android_RottrActivity_nativeRumbleAmplitude(JNIEnv *env, jclass cls)
 {
     (void)env; (void)cls;
-    return w64_rumble_current_amplitude();
+    int amp = w64_rumble_current_amplitude();   /* counters either way */
+    /* re2-wiring-v1: a real hardware pad rumbles itself (heavy-only
+     * motor speeds, renewed by this 25 ms poll) and the phone stays
+     * silent; no pad = the proven phone vibrator path unchanged. */
+    uint16_t left, right;
+    w64_rumble_current_motors(&left, &right);
+    int hw = 0;
+    pthread_mutex_lock(&g_pad_mu);
+    for (int i = 0; i < MAX_HW_PADS; i++)
+        if (g_pads[i]) {
+            hw = 1;
+            SDL_RumbleGamepad(g_pads[i], left, right,
+                              (left || right) ? 100 : 0);
+        }
+    pthread_mutex_unlock(&g_pad_mu);
+    if (hw && (left || right)) {
+        static int logged;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+            w64_log_error("[rumble] re2-wiring-v1 physical-pad rumble left=%u right=%u (phone silent)",
+                          left, right);
+    }
+    return hw ? 0 : amp;
 }
 
 /* rumble-v1 init marker into runtime.log (the log the user returns), not
@@ -883,6 +918,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_REMOVED: case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_UP: case SDL_EVENT_GAMEPAD_AXIS_MOTION:
             gamepad_event(&e);
+            break;
+        case SDL_EVENT_MOUSE_MOTION: case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP: case SDL_EVENT_MOUSE_WHEEL:
+            mouse_event(&e);
             break;
         case SDL_EVENT_WINDOW_RESTORED:
         case SDL_EVENT_WINDOW_SHOWN:

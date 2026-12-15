@@ -57,6 +57,19 @@ static int mod_index(const char *name)
     snprintf(n, sizeof n, "%s", b);
     for (char *p = n; *p; p++) *p = (char)tolower((unsigned char)*p);
     if (!strchr(n, '.')) strncat(n, ".dll", sizeof n - strlen(n) - 1);
+    /* re2-wiring-v1 diagnostic only: which NVIDIA libraries the game
+     * actually asks for, once per name. Nothing is faked or unlocked;
+     * GFSDK/NVAPI keep their existing clean-absent behaviour. */
+    if (!strncmp(n, "gfsdk", 5) || !strncmp(n, "nvapi", 5)) {
+        static char seen[16][128];
+        static int nseen;
+        pthread_mutex_lock(&g_dynmod_mu);
+        int dup = 0;
+        for (int i = 0; i < nseen; i++) if (!strcmp(seen[i], n)) dup = 1;
+        if (!dup && nseen < 16) snprintf(seen[nseen++], sizeof seen[0], "%s", n);
+        pthread_mutex_unlock(&g_dynmod_mu);
+        if (!dup) w64_log_error("[diag] re2-wiring-v1 nvidia-lib asked=%s (diagnostic only)", n);
+    }
     for (int i = 0; g_hostmods[i]; i++) if (!strcmp(g_hostmods[i], n)) return i;
     if (!strncmp(n, "gfsdk_", 6) || !strncmp(n, "gfsdk-", 6)) {
         pthread_mutex_lock(&g_dynmod_mu);
@@ -307,6 +320,10 @@ static void cmdline_init(void)
     snprintf(g_cmdline_a, n, "\"%s\"%s%s", exe_win, args && *args ? " " : "", args ? args : "");
     g_cmdline_w = utf8_to_w16_dup(g_cmdline_a);
 }
+/* re2-wiring-v1: one command-line builder for kernel32 and the UCRT
+ * WinMain getters (ucrt.c used to return a sibling port's exe name). */
+const char *w64_cmdline_a(void) { cmdline_init(); return g_cmdline_a; }
+const uint16_t *w64_cmdline_w(void) { cmdline_init(); return g_cmdline_w; }
 static void GetCommandLineA_(CPU *c) { cmdline_init(); RET((uintptr_t)g_cmdline_a); }
 static void GetCommandLineW_(CPU *c) { cmdline_init(); RET((uintptr_t)g_cmdline_w); }
 static void GetStartupInfoW_(CPU *c) { memset(AP(0), 0, 104); wr32(A(0), 104); RETV(); }

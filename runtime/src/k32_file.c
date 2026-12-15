@@ -354,61 +354,9 @@ static uint32_t attrs_of(const struct stat *st, const char *name)
     return a;
 }
 
-/* Memory-saving defaults for phones and tablets (W64_LOWMEM, on by default on Android): the game
- * keeps ~4.7 GB on the heap at full quality, above what Android lets a foreground app hold.
- * Its own settings texture_scale_* (bitmap resolution) and curve_resolution (vector tessellation)
- * bring that down; missing keys are added to settings.txt before the game reads it. */
-static int lowmem(void)
-{
-    const char *e = getenv("W64_LOWMEM");
-#ifdef __ANDROID__
-    return !e || atoi(e) != 0;
-#else
-    return e && atoi(e) != 0;
-#endif
-}
-static void settings_defaults(const char *path)
-{
-    /* values forced on every start; none of them is in the game's settings menu */
-    static const char *keys[][2] = {
-        { "texture_scale_big", "0.5" }, { "curve_resolution", "2.5" }, { "soundeffect_cache_size_mb", "64" },
-        { "antialias", "0" }, { NULL, NULL }
-    };
-    static char buf[65536], out[66000];
-    FILE *f = fopen(path, "rb");
-    size_t n = 0, o = 0;
-    if (f) { n = fread(buf, 1, sizeof buf - 1, f); fclose(f); }
-    buf[n] = 0;
-    int done[8] = { 0 }, changed = 0;
-    const char *eol = strstr(buf, "\r\n") ? "\r\n" : "\n";
-    for (char *line = buf; *line; ) {
-        char *e = strchr(line, '\n');
-        size_t len = e ? (size_t)(e - line + 1) : strlen(line);
-        int k;
-        for (k = 0; keys[k][0]; k++) {
-            size_t kl = strlen(keys[k][0]);
-            if (!strncmp(line, keys[k][0], kl) && line[kl] == ' ') break;
-        }
-        if (keys[k][0]) {
-            char want[128];
-            snprintf(want, sizeof want, "%s %s%s", keys[k][0], keys[k][1], eol);
-            if (strncmp(line, want, len) || strlen(want) != len) changed = 1;
-            o += (size_t)snprintf(out + o, sizeof out - o, "%s", want);
-            done[k] = 1;
-        } else if (o + len < sizeof out) { memcpy(out + o, line, len); o += len; }
-        line += len;
-    }
-    if (o && out[o - 1] != '\n') o += (size_t)snprintf(out + o, sizeof out - o, "%s", eol);
-    for (int k = 0; keys[k][0]; k++)
-        if (!done[k]) { o += (size_t)snprintf(out + o, sizeof out - o, "%s %s%s", keys[k][0], keys[k][1], eol); changed = 1; }
-    if (!changed) return;
-    mkdirs_for(path);
-    f = fopen(path, "wb");
-    if (!f) return;
-    fwrite(out, 1, o, f);
-    fclose(f);
-    w64_log("[lowmem] %s: texture_scale_big 0.5, curve_resolution 2.5, soundeffect_cache 64 MB, antialias 0", path);
-}
+/* re2-wiring-v1: dead settings_defaults/lowmem deleted (a sibling
+ * port's settings.txt writer, zero callers; ROTTR graphics are the real
+ * registry in rottr_compat.c and are never lowered behind the player). */
 
 static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint32_t flags)
 {

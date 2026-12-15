@@ -25,6 +25,12 @@ jobs:
           rm -rf /tmp/mbt
           javac -d /tmp/mbt android/app/src/main/java/com/rottr/android/MovieBarDetector.java tests/TestMovieBarDetector.java
           java -cp /tmp/mbt com.rottr.android.TestMovieBarDetector
+      - name: Clarity resolution + upscale SPIR-V tests (gfx-clarity-v1, upscale-v1)
+        run: |
+          rm -rf /tmp/rrt
+          javac -d /tmp/rrt android/app/src/main/java/com/rottr/android/RenderRes.java tests/TestRenderRes.java
+          java -cp /tmp/rrt com.rottr.android.TestRenderRes
+          python3 tests/check_upscale_spirv.py
       # ---- Builder image from GHCR (built once, reused) ----
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -264,6 +270,41 @@ jobs:
           ! grep -q -F "ZeroFG x" /tmp/libmain19.strings
           ! grep -q -F "ROTTR_ZEROFG" /tmp/libmain19.strings
           grep -m1 -F "core=core-only-v1 load=load-v1 hang=hang-v2" /tmp/dex.strings
+          # gfx-clarity-v1 + upscale-v1 + re2-wiring-v1: dex, BOTH game
+          # libraries, both DXVK 1:1 patches, shipped license notices,
+          # and no fake temporal labels.
+          grep -m1 -F 'gfx-clarity-v1 res=' /tmp/dex.strings
+          grep -m1 -F 'upscale-v1=' /tmp/dex.strings
+          grep -m1 -F 're2-wiring-v1 lang=' /tmp/dex.strings
+          grep -m1 -F 'ROTTR_SURFACE_SIZE' /tmp/dex.strings
+          ! grep -q -F 'FSR2' /tmp/dex.strings
+          ! grep -q -F 'FSR3' /tmp/dex.strings
+          ! grep -q -F 'SGSR2' /tmp/dex.strings
+          ! grep -q -F 'nativeHudBadge' /tmp/dex.strings
+          for s in /tmp/libmain.strings /tmp/libmain19.strings; do
+            grep -m1 -F 'gfx-clarity-v1 clarity_applied=' "$s"
+            grep -m1 -F 'upscale-v1 mode=%s (ROTTR_UPSCALE=%s) sharpen=%s surface=%s spatial-only=1' "$s"
+            grep -m1 -F 'upscale-v1 ACTIVE mode=' "$s"
+            grep -m1 -F 'upscale-v1 GATE FAILED' "$s"
+            grep -m1 -F 'upscale-v1 summary presents' "$s"
+            grep -m1 -F 're2-wiring-v1 language=' "$s"
+            grep -m1 -F 're2-wiring-v1 external mouse' "$s"
+            grep -m1 -F 're2-wiring-v1 physical-pad rumble' "$s"
+            grep -m1 -F 're2-wiring-v1 CreateDevice GUID_SysMouse' "$s"
+            grep -m1 -F '_get_wide_winmain_command_line' "$s"
+            grep -m1 -F 're2-wiring-v1 nvidia-lib asked=' "$s"
+            grep -m1 -F 're2-wiring-v1 SteamUserStats interface=' "$s"
+            grep -m1 -F 'diagnostic only, no fake DLC' "$s"
+            ! grep -q -F 'HatinTimeGame' "$s"
+            ! grep -q -F 'texture_scale_big' "$s"
+            ! grep -q -F 'ROTTR_AOT_ONLY' "$s"
+          done
+          grep -m1 -F 'upscale-v1 dxvk321 1:1 top-left src=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'upscale-v1 dxvk19 1:1 top-left src=' /tmp/libmain19.strings
+          grep -q -F 'assets/licenses/FSR1-MIT.txt' /tmp/apk-list.txt
+          grep -q -F 'assets/licenses/SGSR1-BSD-3-Clause.txt' /tmp/apk-list.txt
+          unzip -p "$APK" assets/licenses/FSR1-MIT.txt | grep -m1 -F 'Advanced Micro Devices'
+          unzip -p "$APK" assets/licenses/SGSR1-BSD-3-Clause.txt | grep -m1 -F 'Qualcomm Innovation Center'
           grep -E "ic_launcher" /tmp/apk-list.txt | head
           # AGP shortens res/ paths in the APK, so the drawable name lives
           # in resources.arsc (UTF-8 or UTF-16 string pool), not the listing.

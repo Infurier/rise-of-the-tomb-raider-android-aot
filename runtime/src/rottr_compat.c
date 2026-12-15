@@ -68,9 +68,18 @@ void rottr_purge_forced_gfx(void)
  * log/screenshot is the proof step; SSAA, AO above the game's own 1,
  * Specular, HighPrecisionRT and ResolutionModifier != 1000 are NOT
  * guessed. FilmGrain/VignetteBlur are clarity-hurting post effects and
- * are off in every preset; MotionBlur/DOF stay as the game had them
- * (cinematic, not static blur). SMAA is sharper than FXAA but can
- * shimmer more on foliage, so Low keeps FXAA as the comparison.
+ * are off in every preset.
+ *
+ * gfx-clarity-v1 (2026-12-15, shimmering+blurry is the blocker): AA,
+ * MotionBlur and DOFQuality moved to their own authoritative launcher
+ * rows, applied after the preset table below (whose FXAA/SMAA rows it
+ * overwrites) whenever the clarity settings or the preset changed;
+ * absent marker = defaults once. Proven values only: FXAA/SMAA 0/1,
+ * SSAAQuality=0 (its nonzero enum is unproven and SSAA is a poor trade
+ * against direct higher render resolution, so it is not offered),
+ * MotionBlur/DOFQuality 0/1 (the game itself wrote both; the device
+ * had both =1). ROTTR has no TAA, so shimmer can reduce, not vanish.
+ * In-game changes persist between launcher changes.
  *
  * Applied only when the launcher preset (or this table version)
  * changes, so in-game changes persist until the preset is switched.
@@ -111,6 +120,30 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
         mf = fopen(marker, "wb");
         if (mf) { fputs(want, mf); fclose(mf); }
     }
+    /* gfx-clarity-v1: second marker, applied after the preset. */
+    const char *aa = getenv("W64_AA_MODE");
+    if (!aa || (strcmp(aa, "off") && strcmp(aa, "fxaa"))) aa = "smaa";
+    const char *mbe = getenv("W64_MOTION_BLUR"), *dofe = getenv("W64_DOF");
+    uint32_t mb = mbe && !strcmp(mbe, "1") ? 1 : 0;
+    uint32_t dof = dofe && !strcmp(dofe, "1") ? 1 : 0;
+    char cmarker[1400], cwant[96], chave[96] = "";
+    snprintf(cmarker, sizeof cmarker, "%s/.gfx_clarity_v1", w64_userdir);
+    snprintf(cwant, sizeof cwant, "gfx-clarity-v1:aa=%s,mb=%u,dof=%u\n", aa, mb, dof);
+    mf = fopen(cmarker, "rb");
+    if (mf) { size_t n = fread(chave, 1, sizeof chave - 1, mf); chave[n] = 0; fclose(mf); }
+    int clarity_applied = applied || strcmp(chave, cwant) != 0;
+    if (clarity_applied) {
+        uint32_t fxaa = !strcmp(aa, "fxaa") ? 1 : 0;
+        uint32_t smaa = !strcmp(aa, "smaa") ? 1 : 0;
+        uint32_t ssaa = 0;
+        w64_reg_force(k, "FXAA", 4, &fxaa, 4);
+        w64_reg_force(k, "SMAA", 4, &smaa, 4);
+        w64_reg_force(k, "SSAAQuality", 4, &ssaa, 4);
+        w64_reg_force(k, "MotionBlur", 4, &mb, 4);
+        w64_reg_force(k, "DOFQuality", 4, &dof, 4);
+        mf = fopen(cmarker, "wb");
+        if (mf) { fputs(cwant, mf); fclose(mf); }
+    }
     uint32_t w = (uint32_t)sw, h = (uint32_t)sh, mod = 1000;
     w64_reg_force(k, "FullscreenWidth", 4, &w, 4);
     w64_reg_force(k, "FullscreenHeight", 4, &h, 4);
@@ -120,9 +153,10 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     char stale[1500];
     snprintf(stale, sizeof stale, "%s/game_overlay/rottr_config.ini", w64_userdir); unlink(stale);
     snprintf(stale, sizeof stale, "%s/.cfg_rottr_v9", w64_userdir); unlink(stale);
-    w64_log_always("[gfx] gfx-real-v1 preset=%s applied=%d render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u fxaa=%u smaa=%u grain=0 vignette=0 resmod=1000",
-                   preset, applied, sw, sh, t[0].v[col], t[1].v[col], t[2].v[col],
-                   t[3].v[col], t[4].v[col], t[5].v[col], t[6].v[col], t[9].v[col], t[10].v[col]);
+    w64_log_always("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u grain=0 vignette=0 resmod=1000",
+                   preset, applied, clarity_applied, aa, mb, dof, sw, sh,
+                   t[0].v[col], t[1].v[col], t[2].v[col], t[3].v[col],
+                   t[4].v[col], t[5].v[col], t[6].v[col]);
 }
 
 static void ret_zero_(CPU *c) { RET(0); }

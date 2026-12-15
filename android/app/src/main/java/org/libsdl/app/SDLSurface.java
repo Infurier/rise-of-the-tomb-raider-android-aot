@@ -113,8 +113,7 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
 
         mWidth = width;
         mHeight = height;
-        sViewToSurfaceX = getWidth() > 0 ? (float) width / (float) getWidth() : 1.0f;
-        sViewToSurfaceY = getHeight() > 0 ? (float) height / (float) getHeight() : 1.0f;
+        updateViewMapping(width, height);
         int nDeviceWidth = width;
         int nDeviceHeight = height;
         float density = 1.0f;
@@ -214,14 +213,25 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     // coordinates, so touches are normalized by the view size and absolute mouse/pen positions
     // are converted to surface pixels.
     static float sViewToSurfaceX = 1.0f, sViewToSurfaceY = 1.0f;
+    // upscale-v1: the surface may be panel-sized while the game renders
+    // smaller; mouse/pen positions must land in RENDER pixels (touch is
+    // already normalized by the view and needs nothing).
+    private static int sRenderW = 0, sRenderH = 0;
+    public static void setRenderSize(int w, int h) { sRenderW = w; sRenderH = h; }
+    private void updateViewMapping(int surfaceW, int surfaceH) {
+        int w = sRenderW > 0 ? sRenderW : surfaceW;
+        int h = sRenderH > 0 ? sRenderH : surfaceH;
+        sViewToSurfaceX = getWidth() > 0 ? (float) w / (float) getWidth() : 1.0f;
+        sViewToSurfaceY = getHeight() > 0 ? (float) h / (float) getHeight() : 1.0f;
+    }
     static float toSurfaceX(float x) { return x * sViewToSurfaceX; }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         if (w > 0 && h > 0 && mWidth > 1 && mHeight > 1) {
-            sViewToSurfaceX = mWidth / (float) w;
-            sViewToSurfaceY = mHeight / (float) h;
+            sViewToSurfaceX = (sRenderW > 0 ? sRenderW : mWidth) / (float) w;
+            sViewToSurfaceY = (sRenderH > 0 ? sRenderH : mHeight) / (float) h;
         }
     }
     static float toSurfaceY(float y) { return y * sViewToSurfaceY; }

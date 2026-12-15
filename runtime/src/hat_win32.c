@@ -1,5 +1,5 @@
 /*
- * hat_win32.c - Additional Win32 / UE3 imports needed by HatinTimeGame.exe.
+ * hat_win32.c - Additional Win32 imports (inherited runtime, ROTTR census).
  */
 #define _GNU_SOURCE
 #include "w64.h"
