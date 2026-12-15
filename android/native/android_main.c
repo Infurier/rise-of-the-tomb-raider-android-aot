@@ -690,137 +690,6 @@ static void mkdirs(const char *path)
     mkdir(buf, 0777);
 }
 
-/* Seed rottr_config.ini into <userdir>/game_overlay/ on first run or whenever the user
- * switches Resolution, Graphics Preset, or FPS cap in the launcher (original PC folder stays RO).
- * Uses exact RE Engine DX11 INI keys & inverted boolean indices (0 = On, 1 = Off) verified on device. */
-static void seed_rottr_config(const char *userdir, int sw, int sh, int fps_cap, const char *preset)
-{
-    char dir[1400], p[1500], mp[1500];
-    snprintf(dir, sizeof dir, "%s/game_overlay", userdir);
-    mkdirs(dir);
-    snprintf(p, sizeof p, "%s/rottr_config.ini", dir);
-    snprintf(mp, sizeof mp, "%s/.cfg_rottr_v9", userdir);
-    long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
-    uint64_t ram = (pages > 0 && ps > 0) ? (uint64_t)pages * (uint64_t)ps : (8ull << 30);
-    const char *panvk_env = getenv("ROTTR_PANVK");
-    int is_panvk = (panvk_env && panvk_env[0] == '1');
-    int low_ram = (ram <= (9ull << 30)) || is_panvk;
-    int is_low = (preset && strcmp(preset, "low") == 0);
-    int is_high = (preset && strcmp(preset, "high") == 0);
-    const char *il_env = getenv("HP_ROTTR_INTERLACED");
-    /* Use RE Engine native temporal Interlaced rendering by default on Low, and on <=8 GB / 30 FPS
-     * mobile thermal profiles at Balanced/900p+ (cuts G-buffer & deferred lighting ~42% while TAA
-     * reconstructs a crisp frame; >=12 GB flagships like Odin 3 stay full Progressive). */
-    int auto_il = is_low || is_panvk || (low_ram && (fps_cap == 30 || sw >= 1600));
-    int rmethod = (il_env && *il_env) ? (atoi(il_env) != 0 ? 1 : 0) : (auto_il ? 1 : 0);
-    const char *fsr_env = getenv("HP_ROTTR_FSR");
-    int fsr_ovr = (fsr_env && *fsr_env) ? atoi(fsr_env) : -1;
-    char want_sig[128], have_sig[128] = "";
-    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d:core1\n",
-             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr);
-    FILE *mf = fopen(mp, "rb");
-    if (mf) {
-        size_t n = fread(have_sig, 1, sizeof have_sig - 1, mf);
-        have_sig[n] = 0;
-        fclose(mf);
-    }
-    if (access(p, F_OK) == 0 && strcmp(have_sig, want_sig) == 0) return;
-
-    int res_idx = 0;
-    for (int i = 0, mw = 0, mh = 0; w64_user32_mode(i, &mw, &mh); i++) {
-        if (mw == sw && mh == sh) res_idx = i;
-    }
-
-    /* Default: Balanced.
-     * - >=12 GB flagships (e.g. Odin 3 / Adreno 830): full Progressive, 3 GB tex, 8x AF, High mesh/shadows,
-     *   HBAO+, Mid Volumetrics, SSR, SSSS, Contact Shadows, FXAA+TAA, FSR Ultra Quality.
-     * - <=8 GB devices (e.g. Tab S8 Ultra / Adreno 730): mobile thermal Balanced — High 1 GB tex, 8x AF,
-     *   Mid mesh, 512px Shadows + Shadow Cache, SSAO, Low Volumetrics, Bloom, TAA, Lens Distortion off
-     *   (sharper + faster), Interlaced + resolution-scaled FSR (UQ @ <=720p, Quality @ 900p, Balanced @ 1080p+)
-     *   for sustained locked 30 fps even at 900p/1080p under Snapdragon 8 Gen 1 thermal equilibrium. */
-    int tex = 5, samp = 4, mesh = 2, aa = 3, shd = 3, ao = 2, flare = 0;
-    int vol = 1, refl = 0, ssss = 0, dof = 1, lens = 2, cshd = 0, part = 0, fsr = 1;
-    if (is_low) {
-        /* 0.25 GB textures on <=8 GB devices (avoids LMK kills), 1 GB on >=12 GB + 2x AF + FSR. */
-        tex = low_ram ? 1 : 3; samp = 2; mesh = 1; aa = 1; shd = 1; ao = 0; flare = 1;
-        vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
-        fsr = (low_ram && sw >= 1920) ? 3 : 2;
-    } else if (is_high) {
-        /* High PC fidelity: 4 GB textures (2 GB on <=8 GB RAM), 16x AF, HBAO+, SSR, Volumetrics. */
-        tex = low_ram ? 4 : 6; samp = 5; mesh = low_ram ? 2 : 3; aa = 3;
-        shd = low_ram ? 2 : 4; ao = 2; flare = 0; vol = low_ram ? 1 : 2;
-        refl = 0; ssss = 0; dof = 0; lens = 2; cshd = 0; part = 0;
-        fsr = (low_ram && sw >= 1920) ? 1 : 0;
-    } else if (low_ram) {
-        /* Light Balanced: mobile-thermal balanced even on 12 GB (device proof: flagship
-         * balanced at 720p pins GPU 100%, 16-26 FPS, 42C). Lighter tex/shadow/AO/FSR. */
-        tex = 3; samp = 3; mesh = 1; aa = 2; shd = 1; ao = 1; flare = 1;
-        vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
-        fsr = (sw >= 1920) ? 3 : (sw >= 1500) ? 2 : 1;
-    }
-    if (is_panvk && tex > 2) tex = 2; /* PanVK: cap texture pool at 0.5 GB to avoid ~2.7 GB VRAM OOM */
-    if (fsr_ovr >= 0 && fsr_ovr <= 4) fsr = fsr_ovr;
-    /* Always use PCFrame_Rate=2 (Variable) in the game so the precision monotonic pacer in
-     * hp_native_present() is the single source of truth for 30/60 FPS pacing (avoids double-limiting
-     * with the game's FIXING30 sleeper and prevents 150-300 fps menu thermal spikes on 120 Hz MAILBOX). */
-    int fr = 2;
-    FILE *f = fopen(p, "wb");
-    if (!f) return;
-    fprintf(f,
-        "[Render]\r\n"
-        "Capability=DirectX11\r\n"
-        "TargetPlatform=DirectX11\r\n"
-        "MainMenu=True\r\n"
-        "LastCrashReport=\r\n"
-        "[RenderConfig]\r\n"
-        "RenderConfigEnable=True\r\n"
-        "NormalWindowResolution=%d,%d\r\n"
-        "FullScreenMode=False\r\n"
-        "WindowMode=Borderless\r\n"
-        "VSync=False\r\n"
-        "FramerateSetting=%s\r\n"
-        "PCDXver=DirectX11\r\n"
-        "PCColorSpace=0\r\n"
-        "PCWindowMode=2\r\n"
-        "PCResolution=%d\r\n"
-        "PCRefreshRate=0\r\n"
-        "PCFrame_Rate=%d\r\n"
-        "PCVSync=1\r\n"
-        "PCRenderingMethod=%d\r\n"
-        "PCImage_Quality=5\r\n"
-        "PCTextureQuality=%d\r\n"
-        "PCSamplerQuality=%d\r\n"
-        "PCMeshQuality=%d\r\n"
-        "PCAntiAliasing=%d\r\n"
-        "PCMotionBlurEnable=1\r\n"
-        "PCShadowQuality=%d\r\n"
-        "PCShadowCacheEnable=0\r\n"
-        "PCAOSetting=%d\r\n"
-        "PCBloomEnable=0\r\n"
-        "PCLensFlareEnable=%d\r\n"
-        "PCVolumeLight=%d\r\n"
-        "PCReflection=%d\r\n"
-        "PCSSSS=%d\r\n"
-        "PCDOF=%d\r\n"
-        "PCLensDistortion=%d\r\n"
-        "PCFilmGrainNoise=1\r\n"
-        "PCContactShadow=%d\r\n"
-        "PCParticleLight=%d\r\n"
-        "PCGIReflection=0\r\n"
-        "PCRaytracingReflection=0\r\n"
-        "PCFidelityFXResolution=%d\r\n"
-        "PCRaytracingAO=0\r\n"
-        "[Display]\r\n"
-        "HDRmode=0\r\n",
-        sw, sh, "VARIABLE",
-        res_idx, fr, rmethod, tex, samp, mesh, aa, shd, ao, flare, vol, refl, ssss, dof, lens, cshd, part, fsr);
-    fclose(f);
-    mf = fopen(mp, "wb");
-    if (mf) { fputs(want_sig, mf); fclose(mf); }
-    w64_log("[android] wrote rottr_config.ini (DX11 Borderless %dx%d, preset=%s, %d fps, rmethod=%d, fsr=%d, tex=%d, low_ram=%d)",
-            sw, sh, preset ? preset : "balanced", fps_cap, rmethod, fsr, tex, low_ram);
-}
-
 __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 {
     env_from_property();
@@ -958,7 +827,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     setenv("W64_SCREEN", scr, 1);
     { extern void w64_reg_dump_game(const char *); w64_reg_dump_game("boot"); }
     { extern void rottr_purge_forced_gfx(void); rottr_purge_forced_gfx(); }
-    seed_rottr_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
+    { extern void rottr_apply_gfx_preset(const char *, int, int); rottr_apply_gfx_preset(preset, g_sw, g_sh); } /* gfx-real-v1 */
     { extern void w64_seed_profile(void); w64_seed_profile(); }
     /* Continue/New Game freeze fix: scan the FUSE saves dir for Steam
      * RemoteStorage NOW, on a worker thread, long before the menu can be

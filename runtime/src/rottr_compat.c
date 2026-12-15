@@ -51,6 +51,80 @@ void rottr_purge_forced_gfx(void)
     w64_log_error("[core] core-only-v1: purged %d previously forced graphics registry values", n);
 }
 
+/* gfx-real-v1: launcher preset -> the game's REAL registry.
+ *
+ * Evidence, no exe analysis: the launcher used to seed an RE Engine INI
+ * with no proven ROTTR consumer, while device logs show the game reading
+ * these exact DWORDs. The game's own in-game preset writes in the
+ * 2026-12-15 device log prove the direction and 0-based low end
+ * (Low writes Texture/Filtering/DOF/Motion/Vignette/Foliage/SSR/TressFX
+ * 0, LOD 1; the next step writes 1s and LOD 2; the game default was
+ * Texture 2, Filtering 2, Shadow 2, SoftShadow 1, Tessellation 1).
+ * Menu lists (PC Gamer / Custom PC Review / NVIDIA guide): Texture
+ * Low/Medium/High/Very High, Filtering Trilinear/2x/4x/8x/16x, LOD
+ * Low/Medium/High/Very High, Foliage Low/Medium/High, AA one selector
+ * Off/FXAA/SMAA/SSAA. Every value below is inside those menu ranges.
+ * No public Rise registry export proves the top indices, so the device
+ * log/screenshot is the proof step; SSAA, AO above the game's own 1,
+ * Specular, HighPrecisionRT and ResolutionModifier != 1000 are NOT
+ * guessed. FilmGrain/VignetteBlur are clarity-hurting post effects and
+ * are off in every preset; MotionBlur/DOF stay as the game had them
+ * (cinematic, not static blur). SMAA is sharper than FXAA but can
+ * shimmer more on foliage, so Low keeps FXAA as the comparison.
+ *
+ * Applied only when the launcher preset (or this table version)
+ * changes, so in-game changes persist until the preset is switched.
+ * Fullscreen size + ResolutionModifier=1000 sync every launch so the
+ * launcher resolution is unambiguous (registry had stale 800x600). */
+void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
+{
+    const char *k = "hkcu\\software\\crystal dynamics\\rise of the tomb raider\\graphics";
+    if (!preset || (strcmp(preset, "low") && strcmp(preset, "high"))) preset = "balanced";
+    int low = !strcmp(preset, "low"), high = !strcmp(preset, "high");
+    /*              low balanced high */
+    struct { const char *n; uint32_t v[3]; } t[] = {
+        { "TextureQuality",         { 1, 2, 3 } }, /* Medium / High / Very High */
+        { "TextureFiltering",       { 2, 4, 4 } }, /* 4x / 16x / 16x */
+        { "LevelOfDetail",          { 1, 2, 3 } },
+        { "ShadowQuality",          { 1, 2, 2 } }, /* game default 2 kept; 3 unproven cost */
+        { "SoftShadowQuality",      { 0, 1, 1 } },
+        { "DynamicFoliage",         { 0, 1, 2 } },
+        { "Tessellation",           { 0, 1, 1 } },
+        { "ScreenSpaceReflections", { 0, 1, 1 } },
+        { "TressFX",                { 0, 1, 1 } },
+        { "FXAA",                   { 1, 0, 0 } },
+        { "SMAA",                   { 0, 1, 1 } },
+        { "SSAAQuality",            { 0, 0, 0 } },
+        { "FilmGrain",              { 0, 0, 0 } },
+        { "VignetteBlur",           { 0, 0, 0 } },
+    };
+    int col = low ? 0 : high ? 2 : 1;
+    char marker[1400], want[64], have[64] = "";
+    snprintf(marker, sizeof marker, "%s/.gfx_real_v1", w64_userdir);
+    snprintf(want, sizeof want, "gfx-real-v1:%s\n", preset);
+    FILE *mf = fopen(marker, "rb");
+    if (mf) { size_t n = fread(have, 1, sizeof have - 1, mf); have[n] = 0; fclose(mf); }
+    int applied = strcmp(have, want) != 0;
+    if (applied) {
+        for (size_t i = 0; i < sizeof t / sizeof *t; i++)
+            w64_reg_force(k, t[i].n, 4, &t[i].v[col], 4);
+        mf = fopen(marker, "wb");
+        if (mf) { fputs(want, mf); fclose(mf); }
+    }
+    uint32_t w = (uint32_t)sw, h = (uint32_t)sh, mod = 1000;
+    w64_reg_force(k, "FullscreenWidth", 4, &w, 4);
+    w64_reg_force(k, "FullscreenHeight", 4, &h, 4);
+    w64_reg_force(k, "ResolutionModifier", 4, &mod, 4);
+    /* stale fake RE Engine INI from older builds: remove once, keep the
+     * generic overlay mechanism itself */
+    char stale[1500];
+    snprintf(stale, sizeof stale, "%s/game_overlay/rottr_config.ini", w64_userdir); unlink(stale);
+    snprintf(stale, sizeof stale, "%s/.cfg_rottr_v9", w64_userdir); unlink(stale);
+    w64_log_always("[gfx] gfx-real-v1 preset=%s applied=%d render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u fxaa=%u smaa=%u grain=0 vignette=0 resmod=1000",
+                   preset, applied, sw, sh, t[0].v[col], t[1].v[col], t[2].v[col],
+                   t[3].v[col], t[4].v[col], t[5].v[col], t[6].v[col], t[9].v[col], t[10].v[col]);
+}
+
 static void ret_zero_(CPU *c) { RET(0); }
 static void ret_null_(CPU *c) { RET(0); }
 static void ret_void_(CPU *c) { RETV(); }

@@ -92,6 +92,16 @@ void w64_log(const char *fmt, ...)
 
 int w64_log_enabled(void) { return g_log_force || log_verbose(); }
 
+/* One-line boot identity/settings proof under loggers-off-v1. Callers
+ * must keep this to a single launch line, never per-frame. */
+void w64_log_always(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    log_emit(fmt, ap);
+    va_end(ap);
+}
+
 void w64_log_error(const char *fmt, ...)
 {
     if (!g_log_force && !log_verbose()) return; /* loggers-off-v1; fatal/crash set force first */

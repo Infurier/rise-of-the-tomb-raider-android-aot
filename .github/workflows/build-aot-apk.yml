@@ -234,6 +234,10 @@ jobs:
           grep -m1 -F 'dual-dxvk-v1 backend=dxvk-native-1.9' /tmp/libmain19.strings
           grep -m1 -F 'loggers-off-v1' /tmp/libmain.strings
           grep -m1 -F 'loggers-off-v1' /tmp/libmain19.strings
+          grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain.strings
+          grep -m1 -F '[gfx] gfx-real-v1 preset=' /tmp/libmain19.strings
+          ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain.strings
+          ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain19.strings
           grep -m1 -F 'stretch-off-v1-opt-in' /tmp/libmain19.strings
           ! readelf -d android/app/src/main/jniLibs/arm64-v8a/libmain19.so | grep -q 'libdxvk_'
           grep -m1 -F 'dual-dxvk-v1 backend=' /tmp/dex.strings

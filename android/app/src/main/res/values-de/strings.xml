@@ -13,9 +13,9 @@
     <string name="btn_copy_log">Runtime-Log kopieren</string>
     <string name="btn_export_log">Log in Download exportieren</string>
     <string name="setting_preset">Preset: %1$s</string>
-    <string name="preset_low">Niedrig · Interlaced</string>
-    <string name="preset_balanced">Ausgewogen · 1–3 GB</string>
-    <string name="preset_high">Hoch · 2–4 GB</string>
+    <string name="preset_low">Niedrig · FXAA</string>
+    <string name="preset_balanced">Ausgewogen · SMAA 16x</string>
+    <string name="preset_high">Hoch · SMAA 16x</string>
     <string name="setting_res">Auflösung: %1$s</string>
     <string name="res_540p">540p · 960 px</string>
     <string name="res_720p">720p · 1280 px</string>

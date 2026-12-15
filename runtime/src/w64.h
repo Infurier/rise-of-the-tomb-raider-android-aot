@@ -116,6 +116,7 @@ int w64_vformat(char *out, size_t cap, const char *fmt, w64_va *v);   /* returns
 extern int w64_trace;                /* W64_TRACE: 1 = imports, 2 = + SDL/GL */
 void w64_log(const char *fmt, ...) __attribute__((format(printf, 1, 2))); /* errors-only unless W64_LOG=1 */
 void w64_log_error(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void w64_log_always(const char *fmt, ...) __attribute__((format(printf, 1, 2))); /* single boot line only */
 void w64_log_set_force(int on);
 int  w64_log_enabled(void); /* loggers-off-v1: 0 unless W64_LOG=1 or crash/fatal force */
 void w64_fatal(CPU *c, const char *fmt, ...) __attribute__((format(printf, 2, 3), noreturn));
