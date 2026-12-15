@@ -4,6 +4,12 @@ Unofficial native Android ARM64 port of **Rise of the Tomb Raider** (PC Steam, A
 
 **Early release (v0.1.0).** It boots and plays on the author's phone, but performance is low and several things below are honestly unproven. Not affiliated with or endorsed by Square Enix, Crystal Dynamics, Eidos Montréal, or Nixxes.
 
+## Gameplay evidence
+
+![ROTTR PC AOT gameplay on Adreno 825](docs/screenshots/rottr-gameplay-ci33-adreno825.jpg)
+
+Real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **12 FPS, CPU 29%, GPU 71%, battery 37°C**, native touch controls visible. Honest caption: this is the earlier **main-branch CI #33 old-DXVK build**, not proof of the dual/modern DXVK branch, and touch did not hide for the connected Switch Pro in that build (fixed later, CI #34/#35).
+
 ## How it works
 - **CPU: on-device precompiled AOT only.** At first launch the clean-room Cranelift engine precompiles every harvested x86-64 function of *your* `ROTTR.exe` to ARM64 into a persistent cache on your phone, then **locks**. Gameplay runs pure native code; no JIT during gameplay. First launch therefore takes a while.
 - **Graphics: dual DXVK, chosen by the launcher driver setting.** System / Auto / bundled Turnip use DXVK-Native 1.9; only an imported custom driver gets modern DXVK 3.2.1. Reason, from device tests: DXVK 3.2.1 renders on imported Turnip 27 but the 3D scene stays black on the System Qualcomm driver (see `docs/DXVK_MODERN.md`).
