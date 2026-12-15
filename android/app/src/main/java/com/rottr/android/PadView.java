@@ -54,12 +54,16 @@ import android.view.View;
  * mirrors (LB=Shift, Y=Tab, RB=F, Back=M, B=C, ...) are gone, and
  * aim/fire send no mouse buttons (that could flip the game to
  * keyboard/mouse prompts and double-send the trigger).
- * skip-v1: device screenshot 2026-12-15 proves the game's own
+ * skip-v2: device screenshot 2026-12-15 proves the game's own
  * cutscene prompt is the Xbox Back/View icon + SKIP (hidden under
- * the move stick). SKIP is a real NAV button holding exactly that
- * View/Back bit while touched, with none of MAP's state-switch
- * side effects. No auto-show: no stable at-start movie signal is
- * proven (pixel bars onset late and flap), so no fake detection.
+ * the move stick). SKIP is HIDDEN by default in menu, gameplay and
+ * NAV (CI44's always-on NAV button was rejected on device). It
+ * appears only while MovieBarDetector sees the movie's symmetric
+ * pure-black pillarbox bars on the clean game surface, in the free
+ * bottom-right corner, in either touch state, and holds exactly
+ * the View/Back bit while touched, with none of MAP's state-switch
+ * side effects. Stretch stays off: a button arriving a fraction
+ * of a second into a movie is fine, a visible stretch was not.
  *
  * touch-gamepad-hide-v1: no top-of-screen toggle and no Auto/Off
  * setting. Touch is on from the start unless a real EXTERNAL
@@ -103,7 +107,7 @@ public class PadView extends View {
         "instinct", "sprint", "fire", "reload", "special", "zoom",
         "nav", "heal", "map", "pause", "up", "down", "left", "right",
         "confirm", "back", "chip", "weapon0", "weapon1", "weapon2",
-        "weapon3", "play", "skip",
+        "weapon3", "play", "skip_movie",
     };
     // Editor tabs, in launcher button order.
     static final int EDIT_GAME = 0, EDIT_AIM = 1, EDIT_WEAPON = 2, EDIT_NAV = 3;
@@ -150,7 +154,7 @@ public class PadView extends View {
         new Ctrl("right", "", "right", DPAD_RIGHT, 0),
         new Ctrl("confirm", "CONFIRM", "check", A, 0x0D), // + Enter
         new Ctrl("back", "BACK", "back", B, 0x1B),        // + Esc
-        new Ctrl("skip", "SKIP", "skip", BACK, 0), // hold = game SKIP prompt
+        new Ctrl("skip_movie", "SKIP", "skip", BACK, 0), // hold = game SKIP prompt
     };
     private static final String[] WEAPONS = {"BOW", "PISTOL", "SHOTGUN", "RIFLE"};
     private static final int[] WEAPON_BITS = {DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT};
@@ -160,6 +164,7 @@ public class PadView extends View {
             text = new Paint(Paint.ANTI_ALIAS_FLAG),
             line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean editMode, firstTouchLogged, hiddenForGamepad;
+    private boolean movieDetected; // skip-v2, main thread only
     private int editTab = EDIT_GAME;
     // Moved centres only, normalized {x, y}; empty = all defaults.
     // In the editor this is the unsaved working copy: Cancel/Back
@@ -527,7 +532,9 @@ public class PadView extends View {
         place(C_LEFT, ax - ad, ay, ar); place(C_RIGHT, ax + ad, ay, ar);
         place(C_CONFIRM, w - u * 1.50f, h - u * 3.85f, u * 0.92f);
         place(C_BACK,    w - u * 1.30f, h - u * 5.80f, u * 0.70f);
-        place(C_SKIP,    w / 2f, h - u * 3.05f, u * 0.72f);
+        // skip-v2: free bottom-right corner (camera stick ends at
+        // w-2.3u, JUMP/CONFIRM bottom at h-2.93u, HUD is top-right).
+        place(C_SKIP,    w - u * 1.20f, h - u * 1.20f, u * 0.72f);
         play.set(w / 2f - u * 1.45f, h - u * 1.55f, w / 2f + u * 1.45f, h - u * 0.55f);
         // Weapon chip beside the move stick; bar grows from the same spot.
         chip.set(u * 4.30f, moveCy - u * 0.52f, u * 7.05f, moveCy + u * 0.52f);
@@ -654,7 +661,21 @@ public class PadView extends View {
         return false;
     }
 
+    /** skip-v2: detector state from RottrActivity, main thread.
+     *  Turning off drops a finger still holding SKIP, so the
+     *  View/Back bit can never stick after the movie ends. */
+    void setMovieDetected(boolean on) {
+        if (movieDetected == on) return;
+        movieDetected = on;
+        if (!on) pruneHidden();
+        recompute();
+        invalidate();
+    }
+
     private boolean visible(int i) {
+        // SKIP is never part of a touch state: movie only (the
+        // editor NAV tab still shows it so it can be dragged).
+        if (i == C_SKIP) return editMode ? editTab == EDIT_NAV : movieDetected;
         if (editMode) {
             // Each tab mirrors the real state below it, so what the
             // user drags is what the game shows.

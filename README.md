@@ -49,7 +49,7 @@ Earlier real device capture, 2026-12-15: Redmi Turbo 4 Pro / Adreno 825, HUD **1
 - The driver-path switch is **not fully device-proven** yet on other phones; if an imported custom driver fails its probe and falls back to System after the newer backend is loaded, the scene can be black — switch back to System and relaunch.
 - Cutscene stretch is **off deliberately on both graphics paths**: pixel-bar detection only onsets after a movie starts and can toggle in dark shots, so no stretch ships until a proven at-start movie signal exists. Black sides stay, stable.
 - Late texture pop-in after loading is known and deferred; the launcher Low preset has no proven in-game consumer, so internal graphics are not proven lowered.
-- No frame generation (ZeroFG was removed/deferred). There is a **SKIP button in NAV touch state** (hold it during a movie; the game's own Back/View SKIP prompt, device-screenshot proven — no auto-show detection). A later locked AOT miss on an untested path is possible.
+- No frame generation (ZeroFG was removed/deferred). A **SKIP button appears only while a movie is detected** (bottom-right corner, hold it; the game's own Back/View SKIP prompt, device-screenshot proven). It is hidden in menus and gameplay, and needs the movie's black side bars, so it may not appear on 16:9-class screens or non-pillarboxed scenes. A later locked AOT miss on an untested path is possible.
 
 ## Install
 1. Install the release APK (ARM64 Android).

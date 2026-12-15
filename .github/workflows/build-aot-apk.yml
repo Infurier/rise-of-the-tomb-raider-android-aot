@@ -20,6 +20,11 @@ jobs:
           fetch-depth: 0
       - name: Audit clean tree (zero game files)
         run: python3 tools/audit_clean_tree.py
+      - name: Movie bar detector tests (skip-v2)
+        run: |
+          rm -rf /tmp/mbt
+          javac -d /tmp/mbt android/app/src/main/java/com/rottr/android/MovieBarDetector.java tests/TestMovieBarDetector.java
+          java -cp /tmp/mbt com.rottr.android.TestMovieBarDetector
       # ---- Builder image from GHCR (built once, reused) ----
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -169,7 +174,8 @@ jobs:
           ! grep -q -F "profile dialog YES" /tmp/libmain.strings
           grep -m1 -F 'ice-launcher-v2 pad-nav=1 aot-cache-clear=1' /tmp/dex.strings
           grep -m1 -F 'native-touch-v2 always-on=1 ice-hud=1 ice-popup=1 ice-tap=1 states=nav,game,weapon,aim' /tmp/dex.strings
-          grep -m1 -F 'skip-v1 nav-hold-back=1 stretch=off-deliberate' /tmp/dex.strings
+          grep -m1 -F 'skip-v2 movie-only=1 corner-hold-back=1 stretch=off-deliberate' /tmp/dex.strings
+          ! grep -q -F 'skip-v1 nav-hold-back' /tmp/dex.strings
           grep -m1 -F 'native-touch-v2 always-on=1 touch pad active' /tmp/libmain.strings
           grep -q -F 'assets/audio/ice_tap.wav' /tmp/apk-list.txt
           ! grep -q -F 'hideForGamepad' /tmp/dex.strings

@@ -1,10 +1,13 @@
 package com.rottr.android;
 
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import android.os.Build;
@@ -19,6 +22,8 @@ import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -106,6 +111,9 @@ public class RottrActivity extends SDLActivity {
         padPopupView.setText(text);
         padPopupView.setVisibility(View.VISIBLE);
         padPopupView.bringToFront();
+        movieResumed = false;
+        if (movieHandler != null) movieHandler.removeCallbacks(moviePoll);
+        if (movieThread != null) movieThread.quitSafely();
         padHandler.removeCallbacks(hidePadPopup);
         padHandler.postDelayed(hidePadPopup, 4000);
     }
@@ -358,6 +366,132 @@ public class RottrActivity extends SDLActivity {
         }
     }
 
+
+    /* ---- skip-v2: movie-only SKIP ----------------------------------
+     * CI44 shipped SKIP always visible in NAV and the user rejected
+     * it on device. Now the clean game SurfaceView (PixelCopy of the
+     * SurfaceView copies only its own buffer; PadView/HUD are sibling
+     * views and never pollute it) is sampled about every 200 ms on a
+     * background thread, one copy in flight, capped at 960 px wide,
+     * and MovieBarDetector looks for the movie's symmetric pure-black
+     * pillarbox bars. Same Java code on both graphics backends, no
+     * native present-path changes, stretch stays off. Any copy error
+     * skips that sample and never shows SKIP. Transitions (and frame
+     * class changes) go to runtime.log so a returned log proves what
+     * the detector saw; no per-sample logger spam. */
+    private static final long MOVIE_POLL_MS = 200;
+    private HandlerThread movieThread;
+    private Handler movieHandler;
+    private volatile boolean movieResumed;
+    private volatile int movieGeneration;
+    private boolean movieCopyInFlight, movieErrorLogged, movieFirstLogged;
+    private long movieLastPresents = -1;
+    private Bitmap movieBitmap;
+    private int[] moviePixels;
+    private final MovieBarDetector.Latch movieLatch = new MovieBarDetector.Latch();
+    private MovieBarDetector.Frame movieLastFrame;
+    private final Runnable moviePoll = new Runnable() {
+        @Override public void run() {
+            movieTick();
+            if (movieResumed && movieHandler != null)
+                movieHandler.postDelayed(this, MOVIE_POLL_MS);
+        }
+    };
+
+    private void initMovieDetector() {
+        movieThread = new HandlerThread("rottr-movie-detector");
+        movieThread.start();
+        movieHandler = new Handler(movieThread.getLooper());
+        // Second callback beside SDL's own: a destroyed surface
+        // invalidates any copy still in flight and hides SKIP.
+        mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder h) { }
+            @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { }
+            @Override public void surfaceDestroyed(SurfaceHolder h) {
+                movieGeneration++;
+                clearMovieState("surface-destroyed");
+            }
+        });
+    }
+
+    private void clearMovieState(String why) {
+        if (movieHandler != null) movieHandler.post(() -> {
+            movieLatch.reset();
+            movieLastFrame = null;
+            movieLastPresents = -1;
+        });
+        padHandler.post(() -> { if (padView != null) padView.setMovieDetected(false); });
+        touchLog("[skip] skip-v2 movie-only=1 hidden (" + why + ")");
+    }
+
+    private void movieTick() {
+        if (!movieResumed || !rumbleFocused || movieCopyInFlight) return;
+        if (mSurface == null || !mSurface.mIsSurfaceReady) return;
+        SurfaceHolder holder = mSurface.getHolder();
+        if (holder == null || holder.getSurface() == null || !holder.getSurface().isValid()) return;
+        // No new presented frame = boot/AOT precompile/static: skip.
+        long presents;
+        try {
+            long[] st = nativeBootStats();
+            if (st == null || st.length < 3) return;
+            presents = st[2];
+        } catch (Throwable t) { return; }
+        if (presents <= 0 || presents == movieLastPresents) return;
+        Rect frame = holder.getSurfaceFrame();
+        int sw = frame != null ? frame.width() : 0, sh = frame != null ? frame.height() : 0;
+        if (sw < 320 || sh < 160 || sw <= sh) return;
+        int w = Math.min(960, sw);
+        int h = Math.max(64, Math.round((float) sh * w / sw));
+        if (movieBitmap == null || movieBitmap.getWidth() != w || movieBitmap.getHeight() != h) {
+            movieBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            moviePixels = new int[w * h];
+        }
+        final int gen = movieGeneration;
+        final Bitmap bmp = movieBitmap;
+        final int bw = w, bh = h, fsw = sw, fsh = sh;
+        movieLastPresents = presents;
+        movieCopyInFlight = true;
+        try {
+            PixelCopy.request(mSurface, bmp, result -> {
+                movieCopyInFlight = false;
+                if (gen != movieGeneration || !movieResumed) return;
+                if (result != PixelCopy.SUCCESS) {
+                    if (!movieErrorLogged) {
+                        movieErrorLogged = true;
+                        touchLog("[skip] skip-v2 PixelCopy failed result=" + result
+                                + " (sample skipped, SKIP stays hidden)");
+                    }
+                    return;
+                }
+                try {
+                    bmp.getPixels(moviePixels, 0, bw, 0, 0, bw, bh);
+                } catch (Throwable t) { return; }
+                MovieBarDetector.Result d = MovieBarDetector.classify(
+                        MovieBarDetector.gridFromArgb(moviePixels, bw, bh));
+                if (!movieFirstLogged) {
+                    movieFirstLogged = true;
+                    touchLog("[skip] skip-v2 movie-only=1 first sample surface="
+                            + fsw + "x" + fsh + " copy=" + bw + "x" + bh + " " + d);
+                }
+                if (d.frame != movieLastFrame) {
+                    movieLastFrame = d.frame;
+                    touchLog("[skip] skip-v2 frame " + d);
+                }
+                if (movieLatch.feed(d.frame)) {
+                    final boolean on = movieLatch.isOn();
+                    touchLog("[skip] skip-v2 SKIP " + (on ? "shown" : "hidden") + " " + d);
+                    padHandler.post(() -> { if (padView != null) padView.setMovieDetected(on); });
+                }
+            }, movieHandler);
+        } catch (Throwable t) {
+            movieCopyInFlight = false;
+            if (!movieErrorLogged) {
+                movieErrorLogged = true;
+                touchLog("[skip] skip-v2 PixelCopy request failed: " + t);
+            }
+        }
+    }
+
     /* driver-cache-v1: cache namespace for an explicitly selected
      * non-System driver, or null for the legacy Auto/System location.
      * A custom import lives in filesDir/drivers/drv_<import time>/, so
@@ -379,6 +513,7 @@ public class RottrActivity extends SDLActivity {
         super.onCreate(b);
         if (mSurface == null) return;
         initRumble();   // rumble-v3; polling starts in onResume
+        initMovieDetector(); // skip-v2; polling starts in onResume
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
         padPopup = (in != null && in.hasExtra("pad_popup")) ? in.getBooleanExtra("pad_popup", true)
@@ -650,6 +785,11 @@ public class RottrActivity extends SDLActivity {
         rumbleResumed = true;
         rumbleHandler.removeCallbacks(rumblePoll);
         rumbleHandler.post(rumblePoll);
+        movieResumed = true;
+        if (movieHandler != null) {
+            movieHandler.removeCallbacks(moviePoll);
+            movieHandler.post(moviePoll);
+        }
         refreshTouchVisibility("resume");
     }
 
@@ -661,6 +801,9 @@ public class RottrActivity extends SDLActivity {
         rumbleResumed = false;
         rumbleHandler.removeCallbacks(rumblePoll);
         stopRumble();
+        movieResumed = false;
+        if (movieHandler != null) movieHandler.removeCallbacks(moviePoll);
+        clearMovieState("pause");
         super.onPause();
     }
 
@@ -677,6 +820,9 @@ public class RottrActivity extends SDLActivity {
         rumbleResumed = false;             // rumble-v3
         rumbleHandler.removeCallbacks(rumblePoll);
         stopRumble();
+        movieResumed = false;
+        if (movieHandler != null) movieHandler.removeCallbacks(moviePoll);
+        if (movieThread != null) movieThread.quitSafely();
         padHandler.removeCallbacks(hidePadPopup);
         padHandler.removeCallbacks(touchStartupConfirm);
         if (inputManager != null) inputManager.unregisterInputDeviceListener(gamepadListener);
