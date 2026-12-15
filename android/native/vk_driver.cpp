@@ -32,7 +32,7 @@ extern "C" const char* rottrGetDetectedGpu(void) { return g_vk_gpu; }
 
 static void setSummary(const char* fmt, const char* a, const char* b = "", const char* c = "") {
     std::snprintf(g_vk_summary, sizeof(g_vk_summary), fmt, a ? a : "", b ? b : "", c ? c : "");
-    __android_log_print(ANDROID_LOG_INFO, "ROTTRRecomp", "%s", g_vk_summary);
+    /* loggers-off-v1 */
 }
 
 #ifdef ROTTR_ADRENOTOOLS

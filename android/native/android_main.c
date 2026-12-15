@@ -143,7 +143,7 @@ static void env_from_property(void)
         if (!eq) continue;
         *eq = 0;
         setenv(t, eq + 1, 1);
-        __android_log_print(ANDROID_LOG_INFO, "ROTTRRecomp", "env %s=%s", t, eq + 1);
+        /* loggers-off-v1: debug env echo removed */
     }
 }
 
@@ -842,13 +842,13 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 #ifdef ROTTR_DXVK19
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
-    setenv("DXVK_LOG_LEVEL", "warn", 0);
-    setenv("HP_GPU_PROF", "1", 0);
+    setenv("DXVK_LOG_LEVEL", "none", 0); /* loggers-off-v1 */
+    /* loggers-off-v1: no HP_GPU_PROF default (opt-in only) */
     setenv("HP_DXVK_IMPLICIT_FLUSH", "0", 0);
 #else
     setenv("DXVK_SHADER_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
-    setenv("DXVK_LOG_LEVEL", "info", 0);
+    setenv("DXVK_LOG_LEVEL", "none", 0); /* loggers-off-v1 */
     setenv("ROTTR_DXVK_EXE_PATH", "ROTTR/ROTTR.exe", 0);
 #endif
     {
@@ -872,7 +872,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
          * log: two launches, only the second one's marker survived). */
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
-    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 hang-v2 fix=fix-v1 session=%s (invalid semaphore rejected like Windows, full harvest)\n", g_session);
+    fprintf(stderr, "===== launch =====\n[core] core-only-v1 load-v1 hang-v2 fix=fix-v1 loggers-off-v1 session=%s (invalid semaphore rejected like Windows, full harvest)\n", g_session);
     fflush(stderr);
     /* Boot verbose until first Present (core.c); freeze watchdog stays armed after. */
     {

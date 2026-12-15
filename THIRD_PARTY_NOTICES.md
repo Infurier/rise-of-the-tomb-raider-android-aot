@@ -7,7 +7,7 @@ Building the Android APK fetches and links the following open-source third-party
 ## Cranelift (`cranelift-codegen`, `cranelift-frontend`)
 - **Project**: Bytecode Alliance / Wasmtime — <https://github.com/bytecodealliance/wasmtime>
 - **License**: Apache License 2.0 with LLVM Exception
-- **Usage**: On-device x86-64 → ARM64 / x86-64 code generation in the clean-room Lazy JIT (`jit/`).
+- **Usage**: On-device x86-64 → ARM64 / x86-64 code generation in the clean-room on-device AOT engine (`jit/`, legacy directory name; no JIT during gameplay).
 
 ## `iced-x86`
 - **Project**: <https://github.com/icedland/iced>
@@ -17,7 +17,7 @@ Building the Android APK fetches and links the following open-source third-party
 ## DXVK 3.2.1
 - **Project**: <https://github.com/doitsujin/dxvk>, pinned v3.2.1 commit `83247ae03db742faee609d31619a86dcdbfe0a3e`, fetched at build time with its pinned submodules, never committed
 - **License**: zlib/libpng License (Copyright (c) 2017 Philip Rebohle, 2019 Joshua Ashton, 2019 Robin Kertels, 2023 Jeffrey Ellison)
-- **Usage**: Direct3D 11, D3D10 and DXGI translation layer over Vulkan, Meson cross-build with this project's Android WSI backend (`gfx/dxvk_modern/`, `tools/build_dxvk_android.sh`). The DXVK-Native 1.9.2b tree under `gfx/dxvk/` is the previous build's source and is not compiled on this branch.
+- **Usage**: Direct3D 11, D3D10 and DXGI translation layer over Vulkan, Meson cross-build with this project's Android WSI backend (`gfx/dxvk_modern/`, `tools/build_dxvk_android.sh`). On this branch DXVK 3.2.1 is used only for an imported custom driver; DXVK-Native 1.9.2b (`gfx/dxvk/`, same zlib/libpng DXVK license) is also compiled as `libmain19.so` for System/Auto/bundled drivers (dual-dxvk-v1).
 
 ## dxbc-spirv (DXVK submodule)
 - **License**: MIT License (Copyright (c) 2025 Philip Rebohle)
@@ -55,17 +55,12 @@ Building the Android APK fetches and links the following open-source third-party
 - **License**: MIT / Public Domain (Unlicense)
 - **Usage**: Optional runtime utility headers.
 
-## ZeroFG
-- **Project**: hy300leosquizz-ctrl — <https://github.com/hy300leosquizz-ctrl/ZeroFG>
-- **License**: Apache License 2.0 OR GPL-2.0-or-later (used here under Apache-2.0)
-- **Usage**: Optional Vulkan frame generation (x2/x3/x4, off by default) in the DXVK presenter hook (`gfx/dxvk/zerofg_presenter.cpp`); fetched pinned at build time into `third_party/ZeroFG`, never committed. Verified generating frames on device (v1.0.2, 2026-12-13, log `rottr-log-20261213-153015`: `ZeroFG ready 960x448 format 37 x2`, 1201 generated frames).
-
 ## Game Trademarks & Copyright
 *Rise of the Tomb Raider*, *Tomb Raider*, and *Lara Croft* are trademarks of Square Enix Limited. This is an independent, unofficial open-source compatibility project and is not affiliated with or endorsed by Square Enix, Eidos Montréal, Crystal Dynamics, or Nixxes. You must own a legal PC copy of the game to supply the game files.
 
 ## Screenshots & Test Device
 
-The screenshots in `docs/screenshots/` are the project author's own device captures (2026-12-12) showing the port running on a **Redmi Turbo 4 Pro · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12/256 GB · Android 17**, included as proof of the port working. They depict the game for identification/documentation purposes only; no game assets are distributed in this repository.
+Gameplay screenshots in this repository are the project author's own device captures showing the port running on a **Redmi Turbo 4 Pro · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12/256 GB · Android 17**, included as proof of the port working. They depict the game for identification/documentation purposes only; no game assets are distributed in this repository.
 
 ## Noto Sans
 - **Project**: Google Noto Fonts — <https://github.com/notofonts>

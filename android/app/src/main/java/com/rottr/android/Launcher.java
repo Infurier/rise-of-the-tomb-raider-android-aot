@@ -57,6 +57,7 @@ import java.util.Locale;
 public class Launcher extends Activity {
     private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4;
     static final String PREFS = "rottrrecomp";
+    static final boolean LOG = "1".equals(System.getenv("W64_LOG")); // loggers-off-v1
     static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | native
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 60 | 90 | 120
@@ -1305,7 +1306,7 @@ public class Launcher extends Activity {
         String report = "saves=private-v1 copied=" + counts[0] + " kept-newer=" + counts[1]
                 + " failed=" + counts[2] + " took=" + (System.currentTimeMillis() - t0)
                 + "ms dst=" + dst.getAbsolutePath() + " (originals untouched)";
-        android.util.Log.i("ROTTRRecomp", "[saves] " + report);
+        if (LOG) android.util.Log.i("ROTTRRecomp", "[saves] " + report);
         try {
             java.nio.file.Files.write(new File(a.getFilesDir(), ".saves_private_v1_report").toPath(),
                     report.getBytes(StandardCharsets.UTF_8));
@@ -1396,7 +1397,7 @@ public class Launcher extends Activity {
             fontLauncher = new Typeface.Builder(getAssets(), "fonts/Teko-wght.ttf")
                     .setFontVariationSettings("'wght' 600").build();
             if (fontLauncher == null) throw new IllegalStateException("Builder returned null");
-            android.util.Log.i("ROTTR", "launcher-font=teko-600 loaded=1");
+            if (LOG) android.util.Log.i("ROTTR", "launcher-font=teko-600 loaded=1");
         } catch (Throwable t) {
             // Loud, safe fallback: concept label/header sprites, same layout.
             fontLauncher = null;

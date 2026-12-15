@@ -182,7 +182,7 @@ public class PadView extends View {
     };
     private final Runnable pulseClear = () -> { pulseBits = 0; recompute(); };
 
-    private static void log(String s) { Log.i("ROTTRRecomp", "[touch] " + MARKER + " " + s); }
+    private static void log(String s) { if (!Launcher.LOG) return; Log.i("ROTTRRecomp", "[touch] " + MARKER + " " + s); }
 
     static boolean isRealGamepad(InputDevice d) {
         if (d == null || d.isVirtual()) return false;

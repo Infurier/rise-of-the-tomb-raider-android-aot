@@ -76,7 +76,7 @@ public class RottrActivity extends SDLActivity {
     private final Runnable touchStartupConfirm = () -> refreshTouchVisibility("startup-confirm");
 
     private void touchLog(String s) {
-        Log.i("ROTTRRecomp", s);
+        if (Launcher.LOG) Log.i("ROTTRRecomp", s);
         try { nativeTouchLog(s); } catch (Throwable ignored) { }
     }
 
@@ -152,7 +152,7 @@ public class RottrActivity extends SDLActivity {
             modernDxvk = vkMode != null ? "custom".equals(vkMode)
                     : VulkanDriverManager.findSelected(this,
                             getSharedPreferences(Launcher.PREFS, MODE_PRIVATE)) != null;
-            Log.i("ROTTRRecomp", "[driver] dual-dxvk-v1 backend="
+            if (Launcher.LOG) Log.i("ROTTRRecomp", "[driver] dual-dxvk-v1 backend="
                     + (modernDxvk ? "dxvk-3.2.1" : "dxvk-native-1.9"));
         }
         return modernDxvk;
@@ -287,7 +287,7 @@ public class RottrActivity extends SDLActivity {
             vibrator = null;
             Log.w("ROTTRRecomp", "[rumble] rumble-v3 vibrator lookup failed: " + t);
         }
-        Log.i("ROTTRRecomp", "[rumble] rumble-v3 vibrator=" + (vibrator != null ? 1 : 0)
+        if (Launcher.LOG) Log.i("ROTTRRecomp", "[rumble] rumble-v3 vibrator=" + (vibrator != null ? 1 : 0)
                 + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
                 + " heavy-only threshold=128");
         try {
@@ -330,7 +330,7 @@ public class RottrActivity extends SDLActivity {
         if (amp > 0 && !rumbleAmplitude) amp = 255;
         if (nativeAmp > 0 && !rumbleFirstLogged) {
             rumbleFirstLogged = true;
-            Log.i("ROTTRRecomp", "[rumble] rumble-v3 first nonzero native-amplitude="
+            if (Launcher.LOG) Log.i("ROTTRRecomp", "[rumble] rumble-v3 first nonzero native-amplitude="
                     + nativeAmp + " phone-amplitude=" + amp
                     + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
                     + " (raw motors in runtime.log first nonzero line)");
@@ -385,7 +385,7 @@ public class RottrActivity extends SDLActivity {
                 : prefs.getBoolean(Launcher.PREF_PAD_POPUP, true);
         if (mLayout != null) {
             padView = new PadView(this, 1f); // visible unless a real external pad is proven below
-            Log.i("ROTTRRecomp", "[touch] native-touch-v2 touch-gamepad-hide-v1 ice-hud=1 ice-popup=1");
+            if (Launcher.LOG) Log.i("ROTTRRecomp", "[touch] native-touch-v2 touch-gamepad-hide-v1 ice-hud=1 ice-popup=1");
             mLayout.addView(padView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -603,7 +603,7 @@ public class RottrActivity extends SDLActivity {
         dxvkCache.mkdirs();
         nativeSetenv(useModernDxvk() ? "DXVK_SHADER_CACHE_PATH" : "DXVK_STATE_CACHE_PATH",
                 dxvkCache.getAbsolutePath());
-        Log.i("ROTTRRecomp", "[driver] driver-cache-v1 dxvk-modern-v1 cache=dxvk321 mode=" + selectedMode
+        if (Launcher.LOG) Log.i("ROTTRRecomp", "[driver] driver-cache-v1 dxvk-modern-v1 cache=dxvk321 mode=" + selectedMode
                 + " modern=" + useModernDxvk()
                 + " key=" + (cacheKey != null ? cacheKey : "auto-system")
                 + " dxvk=" + dxvkCache.getAbsolutePath()

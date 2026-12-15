@@ -24,6 +24,7 @@ extern "C" {
 extern char w64_userdir[1024];
 void w64_log(const char* fmt, ...);
 void w64_log_error(const char* fmt, ...);
+int w64_log_enabled(void);
 void* hp_wsi_host_open(uint32_t w, uint32_t h);
 void* hp_wsi_window_handle(void);
 void hp_wsi_present_begin(void);
@@ -809,7 +810,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     uint64_t pf2 = mono_ns();
     if (!(flags & DXGI_PRESENT_TEST)) pace_frame_if_capped();
     uint64_t pf3 = mono_ns();
-    if (!(flags & DXGI_PRESENT_TEST)) {
+    if (w64_log_enabled() && !(flags & DXGI_PRESENT_TEST)) { /* loggers-off-v1: no perf aggregation */
         static uint64_t prev3, win0, s_int, s_gate, s_dxvk, s_pace, m_int, m_dxvk;
         static unsigned frames;
         static uint32_t ring[512];

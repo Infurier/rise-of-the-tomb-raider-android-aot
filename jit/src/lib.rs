@@ -18,6 +18,14 @@ use core::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 
+/// loggers-off-v1: AOT/Rust diagnostics off unless W64_LOG=1.
+pub(crate) fn log_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("W64_LOG").map(|v| v != "0" && !v.is_empty()).unwrap_or(false))
+}
+macro_rules! rlog { ($($t:tt)*) => { if $crate::log_enabled() { eprintln!($($t)*); } } }
+pub(crate) use rlog;
+
 struct JitEngine {
     images: RwLock<Vec<MappedPe>>,
     nt_table: CodeTable,
@@ -65,7 +73,7 @@ impl JitEngine {
             }
             let n = self.aot_miss_count.fetch_add(1, Ordering::Relaxed) + 1;
             if n <= 50 {
-                eprintln!("[aot] MISS unharvested target=0x{target:x} miss#{n} (AOT-only, no JIT fallback)");
+                rlog!("[aot] MISS unharvested target=0x{target:x} miss#{n} (AOT-only, no JIT fallback)");
             }
             return None;
         }
@@ -86,7 +94,7 @@ impl JitEngine {
         targets.dedup();
         let total = targets.len();
         let cached = self.cache_loaded_count.load(Ordering::Relaxed);
-        eprintln!("[aot] precompile start targets={total} (logical-function+leaf+jump-table+EH+data-ptr harvest closure + CHAININFO fragments+exports/TLS/reloc/loadcfg+EH-dtor/SEH+setjmp-resume+padding, cache v6) cache_loaded={cached} (AOT-only, no JIT during gameplay)");
+        rlog!("[aot] precompile start targets={total} (logical-function+leaf+jump-table+EH+data-ptr harvest closure + CHAININFO fragments+exports/TLS/reloc/loadcfg+EH-dtor/SEH+setjmp-resume+padding, cache v6) cache_loaded={cached} (AOT-only, no JIT during gameplay)");
         let next = AtomicUsize::new(0);
         let ok = AtomicUsize::new(0);
         let fail = AtomicUsize::new(0);
@@ -105,16 +113,16 @@ impl JitEngine {
                     }
                     let done = ok.load(Ordering::Relaxed) + fail.load(Ordering::Relaxed);
                     if done % 10240 < 256 {
-                        eprintln!("[aot] precompile {done}/{total}");
+                        rlog!("[aot] precompile {done}/{total}");
                     }
                 });
             }
         });
         self.aot_locked.store(true, Ordering::Release);
-        eprintln!("[aot] precompile done ok={} fail={} total={total} locked=1",
+        rlog!("[aot] precompile done ok={} fail={} total={total} locked=1",
             ok.load(Ordering::Relaxed), fail.load(Ordering::Relaxed));
         let (caps, tso, lrcpc, ldapr) = lower::cpu_perf_v2_stats();
-        eprintln!("[cpu] cpu-perf-v2 caps=c{caps} tso=t{tso} lrcpc={} ldar->ldapr={ldapr} (in-memory only, disk cache unchanged; 0 with lrcpc=1 means the rewrite did not match Cranelift output)",
+        rlog!("[cpu] cpu-perf-v2 caps=c{caps} tso=t{tso} lrcpc={} ldar->ldapr={ldapr} (in-memory only, disk cache unchanged; 0 with lrcpc=1 means the rewrite did not match Cranelift output)",
             lrcpc as u32);
     }
 
@@ -130,7 +138,7 @@ impl JitEngine {
         let decoded = match decoder::decode_function(pe, target, 0) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("[jit] decode_err target=0x{target:x} err={e}");
+                rlog!("[jit] decode_err target=0x{target:x} err={e}");
                 return None;
             }
         };
@@ -138,7 +146,7 @@ impl JitEngine {
         let compiled = match lower::compile_function(&decoded, 0, true) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("[jit] compile_err target=0x{target:x} err={e}");
+                rlog!("[jit] compile_err target=0x{target:x} err={e}");
                 return None;
             }
         };
@@ -153,7 +161,7 @@ impl JitEngine {
 
         let mut patched = compiled.bytes;
         if let Err(e) = lower::patch_relocs(&mut patched, &compiled.relocs) {
-            eprintln!("[jit] reloc_err target=0x{target:x} err={e}");
+            rlog!("[jit] reloc_err target=0x{target:x} err={e}");
             return None;
         }
 
@@ -161,7 +169,7 @@ impl JitEngine {
         let ptr = match self.arena.emit_live(&patched) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("[jit] arena_err target=0x{target:x} err={e}");
+                rlog!("[jit] arena_err target=0x{target:x} err={e}");
                 return None;
             }
         };
@@ -268,7 +276,7 @@ pub unsafe extern "C" fn w64_jit_init(
     if std::env::var("ROTTR_AOT_ONLY").map(|v| v != "0").unwrap_or(true) {
         eng.precompile_all_and_lock();
     } else {
-        eprintln!("[aot] WARNING ROTTR_AOT_ONLY=0: lazy compile fallback enabled (debug only)");
+        rlog!("[aot] WARNING ROTTR_AOT_ONLY=0: lazy compile fallback enabled (debug only)");
     }
     0
 }
@@ -293,7 +301,7 @@ pub unsafe extern "C" fn w64_jit_add_image(
         for t in &targets {
             if eng.nt_table.get_tagged(*t).is_some() || eng.compile_target(*t).is_some() { ok += 1; }
         }
-        eprintln!("[aot] add_image base=0x{image_base:x} precompiled {ok}/{}", targets.len());
+        rlog!("[aot] add_image base=0x{image_base:x} precompiled {ok}/{}", targets.len());
     }
     0
 }

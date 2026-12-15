@@ -22,22 +22,15 @@ int w64_trace;
 extern uint64_t es3_eh_image_base;
 
 /* ------------------------------------------------------------------ logging */
-/* Release builds are errors-only once the game is presenting: the verbose
- * runtime logger (341 call sites, several per frame) cost FPS and heat on
- * device. But ROTTR has not reached first Present yet, and errors-only
- * made the 2026-12-13 23:01 stuck boot undiagnosable: precompile done,
- * one crashpad error line, then silence while the guest waited somewhere
- * (CPU 5%, GPU 4%). So: verbose until first Present (boot phase, capped
- * at 10 min), errors-only after; W64_LOG=1 forces verbose always,
- * W64_LOG=0 forces errors-only always. The check runs on the format
- * literal before any formatting/mutex/file work, so suppressed calls are
- * near-free. w64_log_error() always emits. */
+/* loggers-off-v1 (release): ALL runtime loggers off by default, dropped
+ * before formatting/mutex/file work. W64_LOG=1 opts back in for debugging.
+ * Only crash/fatal paths emit (they set g_log_force first), plus the one
+ * launch identity line in android_main.c. Watchdog/profiler/DXVK logs off. */
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static FILE *g_logf;
-static int g_log_verbose = -1; /* -1 unset, 0 errors-only, 1 verbose, 2 boot-phase */
+static int g_log_verbose = -1; /* -1 unset, 0 off (default), 1 W64_LOG=1 */
 static int g_log_force; /* set by fatal/crash paths so backtraces survive */
 __attribute__((weak)) unsigned long hp_present_count(void);
-static int64_t g_boot_log_start_ns;
 
 /* fix-v1: dispatch() asked hp_present_count() (weak-symbol check + call +
  * atomic load) on EVERY import, forever. Latch it: once a Present happened
@@ -63,44 +56,9 @@ static int log_verbose(void)
 {
     if (g_log_verbose < 0) {
         const char *e = getenv("W64_LOG");
-        g_log_verbose = e && *e ? (strcmp(e, "0") != 0) : 2;
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        g_boot_log_start_ns = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
-    }
-    if (g_log_verbose == 2) {
-        if (w64_present_started()) { g_log_verbose = 0; return 0; }
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        int64_t now = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
-        if (now - g_boot_log_start_ns > 600ll * 1000000000ll) { g_log_verbose = 0; return 0; }
-        return 1;
+        g_log_verbose = e && *e && strcmp(e, "0") != 0 ? 1 : 0; /* loggers-off-v1: off unless W64_LOG=1 */
     }
     return g_log_verbose;
-}
-
-/* fix-v1: same 13 keywords, same substring semantics, but ONE pass over the
- * format literal instead of 13 strstr() scans on every suppressed w64_log
- * call after first Present (several call sites run per frame). strncmp only
- * runs where a keyword's first letter actually appears. */
-static int log_is_error(const char *fmt)
-{
-    for (const char *p = fmt; *p; p++) {
-        switch (*p) {
-        case 'F': if (!strncmp(p, "FATAL", 5) || !strncmp(p, "Fail", 4)) return 1; break;
-        case 'C': if (!strncmp(p, "CRASH", 5)) return 1; break;
-        case 'E': if (!strncmp(p, "Error", 5) || !strncmp(p, "ERROR", 5)) return 1; break;
-        case 'a': if (!strncmp(p, "abort", 5)) return 1; break;
-        case 'c': if (!strncmp(p, "cannot", 6)) return 1; break;
-        case 'd': if (!strncmp(p, "denied", 6)) return 1; break;
-        case 'e': if (!strncmp(p, "error", 5) || !strncmp(p, "exception", 9)) return 1; break;
-        case 'f': if (!strncmp(p, "fail", 4)) return 1; break;
-        case 'i': if (!strncmp(p, "invalid", 7)) return 1; break;
-        case 'u': if (!strncmp(p, "unable", 6)) return 1; break;
-        default: break;
-        }
-    }
-    return 0;
 }
 
 void w64_log_set_force(int on) { g_log_force = on; }
@@ -125,15 +83,18 @@ static void log_emit(const char *fmt, va_list ap)
 
 void w64_log(const char *fmt, ...)
 {
-    if (!g_log_force && !log_verbose() && !log_is_error(fmt)) return;
+    if (!g_log_force && !log_verbose()) return; /* before formatting */
     va_list ap;
     va_start(ap, fmt);
     log_emit(fmt, ap);
     va_end(ap);
 }
 
+int w64_log_enabled(void) { return g_log_force || log_verbose(); }
+
 void w64_log_error(const char *fmt, ...)
 {
+    if (!g_log_force && !log_verbose()) return; /* loggers-off-v1; fatal/crash set force first */
     va_list ap;
     va_start(ap, fmt);
     log_emit(fmt, ap);
@@ -1166,7 +1127,7 @@ int w64_run_entry(void)
 {
     if (getenv("W64_PROF")) { pthread_t th; pthread_create(&th, NULL, profiler, NULL); }
     { const char *w = getenv("W64_WATCH");
-      int secs = w ? atoi(w) : 5; /* 0 disables; dump after 5 s without a Present,
+      int secs = w ? atoi(w) : 0; /* loggers-off-v1: watchdog opt-in W64_WATCH=<s> */ /* 0 disables; dump after 5 s without a Present,
                                      boot or in game (see watchdog above). */
       if (secs > 0) { pthread_t th; int e = pthread_create(&th, NULL, watchdog, (void *)(intptr_t)secs);
                       w64_log_error("[watch] boot+freeze watchdog armed (dump at %ds without Present) (pthread_create=%d)", secs, e); } }
