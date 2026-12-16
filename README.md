@@ -1,5 +1,7 @@
 # Rise of the Tomb Raider — Android ARM64 (AOT, no JIT)
 
+**Player Wiki: https://github.com/Rinto02/rise-of-the-tomb-raider-android-aot/wiki** · Latest release: v0.2.0 (Native AOT Port, Win-FG x2, SGSR1/FSR1)
+
 Native Android ARM64 port-in-progress of **Rise of the Tomb Raider** (PC Steam, AppID `391220`, DirectX 11 forced, `-nolauncher`). No Wine, no Box64, no emulator, **zero game files** in this repo/APK — supply your own legally owned PC copy (ROTTR.exe + .tiger archives, ~25 GB).
 
 ## How it works
