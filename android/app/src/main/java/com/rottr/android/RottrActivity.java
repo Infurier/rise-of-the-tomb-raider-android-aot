@@ -552,7 +552,9 @@ public class RottrActivity extends SDLActivity {
                 File user0 = userExtra0 != null ? new File(userExtra0) : Launcher.userDir(this);
                 UserPrefs up0 = UserPrefs.fromIntent(in, UserPrefs.fileIn(user0));
                 padView.setCameraConfig("mouse_trackpad".equals(up0.cameraMode),
-                        up0.exploreSensitivity, up0.aimSensitivity);
+                        up0.exploreSensitivity, up0.aimSensitivity,
+                        up0.cameraSmooth, up0.cameraPitchScale,
+                        up0.cameraDeadzoneDp, up0.trackpadAccel);
             }
             if (Launcher.LOG) Log.i("ROTTRRecomp", "[touch] native-touch-v2 touch-gamepad-hide-v1 ice-hud=1 ice-popup=1");
             mLayout.addView(padView,
@@ -893,6 +895,7 @@ public class RottrActivity extends SDLActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (padView != null) padView.setHostPaused(false);
         // rumble-v3: poll only while resumed; tick() also gates on focus.
         rumbleResumed = true;
         rumbleHandler.removeCallbacks(rumblePoll);
@@ -906,6 +909,7 @@ public class RottrActivity extends SDLActivity {
     }
 
     @Override protected void onPause() {
+        if (padView != null) padView.setHostPaused(true);
         // native-touch-v2: backgrounding must never leave a stick,
         // trigger or button held in the game.
         if (padView != null) padView.clearInput("activity pause");

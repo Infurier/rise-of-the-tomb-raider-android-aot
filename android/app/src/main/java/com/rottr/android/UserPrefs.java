@@ -28,6 +28,10 @@ import java.nio.charset.StandardCharsets;
  *   CameraMode            = virtual_stick | mouse_trackpad     (default virtual_stick; always active)
  *   ExploreSensitivity    = 0.25..3.0                          (default 1.0)
  *   AimSensitivity        = 0.25..3.0                          (default 0.75)
+ *   CameraSmooth          = 0.0..1.0                           (default 0.35; 0.0 raw, 0.35 light, 0.65 smooth)
+ *   CameraPitchScale      = 0.5..1.0                           (default 0.80)
+ *   CameraDeadzoneDp      = 0.0..1.5                           (default 0.40)
+ *   TrackpadAccel         = 0.0..1.5                           (default 0.0; disabled while aiming)
  *
  * When ExperimentalEnabled=0, native ignores the manual overrides and applies
  * the safe RAM-auto baseline (1536 MB / 32 MB chunks on <=6.5 GiB, 2048 MB / 64 MB chunks on <=9 GiB).
@@ -44,6 +48,10 @@ final class UserPrefs {
     static final String[] CHUNK_OPTIONS = {"auto", "32", "64", "128"};
     static final String[] CAMERA_MODES = {"virtual_stick", "mouse_trackpad"};
     static final float[] SENS_OPTIONS = {0.25f, 0.50f, 0.75f, 1.00f, 1.25f, 1.50f, 2.00f, 2.50f, 3.00f};
+    static final float[] SMOOTH_OPTIONS = {0.0f, 0.35f, 0.65f};
+    static final float[] PITCH_OPTIONS = {0.50f, 0.65f, 0.80f, 0.90f, 1.00f};
+    static final float[] DEADZONE_OPTIONS = {0.0f, 0.25f, 0.40f, 0.75f, 1.00f, 1.50f};
+    static final float[] ACCEL_OPTIONS = {0.0f, 0.35f, 0.70f, 1.00f, 1.50f};
 
     boolean experimentalEnabled = false;
     String ramProfile = "auto";
@@ -60,6 +68,10 @@ final class UserPrefs {
     String cameraMode = "virtual_stick";
     float exploreSensitivity = 1.0f;
     float aimSensitivity = 0.75f;
+    float cameraSmooth = 0.35f;
+    float cameraPitchScale = 0.80f;
+    float cameraDeadzoneDp = 0.40f;
+    float trackpadAccel = 0.0f;
 
     static File fileIn(File userDir) {
         return new File(userDir, FILE_NAME);
@@ -201,6 +213,18 @@ final class UserPrefs {
             case "AimSensitivity":
                 aimSensitivity = parseFloatClamped(value, 0.25f, 3.0f, 0.75f);
                 break;
+            case "CameraSmooth":
+                cameraSmooth = parseFloatClamped(value, 0.0f, 1.0f, 0.35f);
+                break;
+            case "CameraPitchScale":
+                cameraPitchScale = parseFloatClamped(value, 0.5f, 1.0f, 0.80f);
+                break;
+            case "CameraDeadzoneDp":
+                cameraDeadzoneDp = parseFloatClamped(value, 0.0f, 1.5f, 0.40f);
+                break;
+            case "TrackpadAccel":
+                trackpadAccel = parseFloatClamped(value, 0.0f, 1.5f, 0.0f);
+                break;
             default:
                 break;
         }
@@ -241,7 +265,15 @@ final class UserPrefs {
              + "CameraMode=" + cameraMode + "\n\n"
              + "# Mouse trackpad sensitivity (0.25..3.0, linear zero-accel)\n"
              + "ExploreSensitivity=" + String.format(java.util.Locale.ROOT, "%.2f", exploreSensitivity) + "\n"
-             + "AimSensitivity=" + String.format(java.util.Locale.ROOT, "%.2f", aimSensitivity) + "\n";
+             + "AimSensitivity=" + String.format(java.util.Locale.ROOT, "%.2f", aimSensitivity) + "\n\n"
+             + "# Feral-style VSync adaptive camera smoothing (0.0 raw, 0.35 light default, 0.65 cinematic)\n"
+             + "CameraSmooth=" + String.format(java.util.Locale.ROOT, "%.2f", cameraSmooth) + "\n"
+             + "# Vertical-to-horizontal sensitivity ratio (0.50..1.00)\n"
+             + "CameraPitchScale=" + String.format(java.util.Locale.ROOT, "%.2f", cameraPitchScale) + "\n"
+             + "# Capacitive rest micro-deadzone in dp (0.0..1.5)\n"
+             + "CameraDeadzoneDp=" + String.format(java.util.Locale.ROOT, "%.2f", cameraDeadzoneDp) + "\n"
+             + "# Optional finger-speed acceleration multiplier (0.0 = linear fixed speed; disabled while aiming)\n"
+             + "TrackpadAccel=" + String.format(java.util.Locale.ROOT, "%.2f", trackpadAccel) + "\n";
     }
 
     boolean save(File file) {
@@ -280,6 +312,10 @@ final class UserPrefs {
         i.putExtra("touch_cam_mode", cameraMode);
         i.putExtra("touch_explore_sens", exploreSensitivity);
         i.putExtra("touch_aim_sens", aimSensitivity);
+        i.putExtra("touch_cam_smooth", cameraSmooth);
+        i.putExtra("touch_pitch_scale", cameraPitchScale);
+        i.putExtra("touch_deadzone_dp", cameraDeadzoneDp);
+        i.putExtra("touch_trackpad_accel", trackpadAccel);
     }
 
     static UserPrefs fromIntent(Intent in, File prefsFile) {
@@ -300,6 +336,10 @@ final class UserPrefs {
         if (in.hasExtra("touch_cam_mode")) p.cameraMode = pick(in.getStringExtra("touch_cam_mode"), CAMERA_MODES, p.cameraMode);
         if (in.hasExtra("touch_explore_sens")) p.exploreSensitivity = Math.max(0.25f, Math.min(3.0f, in.getFloatExtra("touch_explore_sens", p.exploreSensitivity)));
         if (in.hasExtra("touch_aim_sens")) p.aimSensitivity = Math.max(0.25f, Math.min(3.0f, in.getFloatExtra("touch_aim_sens", p.aimSensitivity)));
+        if (in.hasExtra("touch_cam_smooth")) p.cameraSmooth = Math.max(0.0f, Math.min(1.0f, in.getFloatExtra("touch_cam_smooth", p.cameraSmooth)));
+        if (in.hasExtra("touch_pitch_scale")) p.cameraPitchScale = Math.max(0.5f, Math.min(1.0f, in.getFloatExtra("touch_pitch_scale", p.cameraPitchScale)));
+        if (in.hasExtra("touch_deadzone_dp")) p.cameraDeadzoneDp = Math.max(0.0f, Math.min(1.5f, in.getFloatExtra("touch_deadzone_dp", p.cameraDeadzoneDp)));
+        if (in.hasExtra("touch_trackpad_accel")) p.trackpadAccel = Math.max(0.0f, Math.min(1.5f, in.getFloatExtra("touch_trackpad_accel", p.trackpadAccel)));
         return p;
     }
 
@@ -318,6 +358,10 @@ final class UserPrefs {
                 + ", chunk=" + dxvkChunkSizeMB
                 + ", cam=" + cameraMode
                 + ", expSens=" + exploreSensitivity
-                + ", aimSens=" + aimSensitivity + "}";
+                + ", aimSens=" + aimSensitivity
+                + ", smooth=" + cameraSmooth
+                + ", pitch=" + cameraPitchScale
+                + ", dz=" + cameraDeadzoneDp
+                + ", accel=" + trackpadAccel + "}";
     }
 }

@@ -39,6 +39,7 @@ void w64_user32_post_input(uint32_t msg, uint64_t wp, uint64_t lp);
 void w64_user32_key_state(int vk, int down);
 void w64_user32_mouse_pos(int x, int y);
 void w64_user32_raw_mouse(int dx, int dy, uint16_t buttons, int16_t wheel);
+void w64_user32_raw_mouse_coalesced(int dx, int dy);
 void w64_user32_key(int vk, int down);
 void w64_user32_mouse_button(int btn, int down);
 void w64_user32_mouse_move(int x, int y, int dx, int dy);
@@ -696,12 +697,12 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeKey(JNIEnv *en
     if (vk) w64_user32_key((int)vk, down ? 1 : 0);
 }
 
-/* Hybrid touch trackpad / future gyro: linear raw mouse deltas into WM_INPUT + DirectInput SysMouse.
- * w64_user32_raw_mouse() is mutex/atomic safe across Android UI and guest threads. */
+/* Hybrid touch trackpad / future gyro: coalesced raw mouse deltas into WM_INPUT + DirectInput SysMouse.
+ * w64_user32_raw_mouse_coalesced() is atomic/mutex safe across Android UI and guest threads. */
 JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeMouseDelta(JNIEnv *env, jclass cls, jint dx, jint dy)
 {
     (void)env; (void)cls;
-    if (dx || dy) w64_user32_raw_mouse((int)dx, (int)dy, 0, 0);
+    if (dx || dy) w64_user32_raw_mouse_coalesced((int)dx, (int)dy);
 }
 
 static int vk_from_scancode(int sc)

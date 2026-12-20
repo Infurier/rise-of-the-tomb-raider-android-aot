@@ -202,6 +202,13 @@
     <string name="cam_mode_trackpad">Mouse Trackpad</string>
     <string name="label_explore_sens">Explore Sensitivity</string>
     <string name="label_aim_sens">Aim Sensitivity</string>
+    <string name="label_cam_smooth">Camera Smoothing</string>
+    <string name="cam_smooth_raw">Raw (0.0)</string>
+    <string name="cam_smooth_light">Light (0.35)</string>
+    <string name="cam_smooth_cinematic">Smooth (0.65)</string>
+    <string name="label_pitch_scale">Pitch Scale</string>
+    <string name="label_cam_dz">Rest Deadzone</string>
+    <string name="label_tp_accel">Trackpad Accel</string>
     <string name="btn_exp_reset">Reset Experimental Defaults</string>
     <string name="exp_hint">Synced with %1$s\nWhen Experimental Overrides is Off, safe RAM-auto defaults are used (1536 MB on 6 GB, 2048 MB on 8 GB). External edits reload on resume.</string>
     <string name="exp_reset_done">Experimental preferences reset to safe defaults.</string>

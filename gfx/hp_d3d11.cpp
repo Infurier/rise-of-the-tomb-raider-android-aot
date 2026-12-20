@@ -342,6 +342,7 @@ extern "C" uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t* a) {
         if (rt_log_on < 0) {
             const char* e = getenv("ROTTR_LOG_RT");
             rt_log_on = (e && !strcmp(e, "1")) ? 1 : 0;
+            if (rt_log_on) w64_log_always("[rt-inv] hook active (ROTTR_LOG_RT=1)");
         }
         if (rt_log_on && d && (d->BindFlags & D3D11_BIND_RENDER_TARGET)) {
             unsigned fmt = unsigned(d->Format);
@@ -484,7 +485,8 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
     }
     int k;
     if ((k = probe<ID3D11DeviceContext>(self, fn, ctx, 3))) return k;
-    if (getenv("HP_TEXLOG") || getenv("HP_RESLOG")) {
+    const char* rtLogEnv = getenv("ROTTR_LOG_RT");
+    if (getenv("HP_TEXLOG") || getenv("HP_RESLOG") || (rtLogEnv && !strcmp(rtLogEnv, "1"))) {
         static const Slot dev[] = {
             { vidx(&ID3D11Device::CreateTexture2D), NK_TEX2D }, { vidx(&ID3D11Device::CreateTexture1D), NK_TEX1D },
             { vidx(&ID3D11Device::CreateTexture3D), NK_TEX3D }, { vidx(&ID3D11Device::CreateBuffer), NK_BUF },

@@ -637,10 +637,12 @@ static void put_msg(uint64_t p, const qmsg_t *m)
     wr64(p, m->hwnd); wr32(p + 8, m->msg); wr64(p + 16, m->wp); wr64(p + 24, m->lp); wr32(p + 32, m->time);
     wr32(p + 36, (uint32_t)m->mx); wr32(p + 40, (uint32_t)m->my);
 }
+void w64_user32_raw_mouse_flush(void);
 static void PeekMessageW_(CPU *c)
 {
     qmsg_t m;
     if (!A(0)) RET(0);
+    w64_user32_raw_mouse_flush();
     log_pump_filter("PeekMessage", A(1), AU(2), AU(3));
     drain_stale_input(c);
     if (!q_take(&m, A(1), AU(2), AU(3), (int)(w64_arg(c, 4) & 1))) RET(0);
@@ -1217,6 +1219,52 @@ void w64_user32_raw_mouse(int dx, int dy, uint16_t buttons, int16_t wheel)
     int32_t x = dx, y = dy; memcpy(m + 12, &x, 4); memcpy(m + 16, &y, 4);
     ri_push(0, m, sizeof m);
 }
+/* Coalesced raw mouse deltas for touch trackpad / gyro: accumulates dx/dy
+ * atomically and posts at most one combined WM_INPUT packet per ~6 ms
+ * (<= ~166 Hz; pending remainders flush on the next input poll or push).
+ * Prevents Foundation Engine queue stutter while leaving physical mouse
+ * buttons, wheel, and direct motion untouched. */
+static int g_coal_dx, g_coal_dy;
+static uint64_t g_coal_last_ns;
+static pthread_mutex_t g_coal_mu = PTHREAD_MUTEX_INITIALIZER;
+#define RI_COALESCE_NS 6000000ull
+void w64_user32_raw_mouse_flush(void)
+{
+    int dx = __atomic_exchange_n(&g_coal_dx, 0, __ATOMIC_RELAXED);
+    int dy = __atomic_exchange_n(&g_coal_dy, 0, __ATOMIC_RELAXED);
+    if (!dx && !dy) return;
+    pthread_mutex_lock(&g_coal_mu);
+    g_coal_last_ns = w64_now_ns();
+    pthread_mutex_unlock(&g_coal_mu);
+    uint8_t m[24] = { 0 };
+    int32_t x = dx, y = dy; memcpy(m + 12, &x, 4); memcpy(m + 16, &y, 4);
+    ri_push(0, m, sizeof m);
+}
+void w64_user32_raw_mouse_coalesced(int dx, int dy)
+{
+    if (!dx && !dy) return;
+    __atomic_fetch_add(&g_di_dx, dx, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_di_dy, dy, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_coal_dx, dx, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_coal_dy, dy, __ATOMIC_RELAXED);
+    uint64_t now = w64_now_ns();
+    int should_flush = 0;
+    pthread_mutex_lock(&g_coal_mu);
+    if (now - g_coal_last_ns >= RI_COALESCE_NS) {
+        g_coal_last_ns = now;
+        should_flush = 1;
+    }
+    pthread_mutex_unlock(&g_coal_mu);
+    if (should_flush) {
+        int fx = __atomic_exchange_n(&g_coal_dx, 0, __ATOMIC_RELAXED);
+        int fy = __atomic_exchange_n(&g_coal_dy, 0, __ATOMIC_RELAXED);
+        if (fx || fy) {
+            uint8_t m[24] = { 0 };
+            int32_t x = fx, y = fy; memcpy(m + 12, &x, 4); memcpy(m + 16, &y, 4);
+            ri_push(0, m, sizeof m);
+        }
+    }
+}
 void w64_user32_raw_key(int vk, int down)
 {
     uint16_t sc = vk_to_sc(vk), make = sc & 0xFF, flags = (down ? 0 : 1) | ((sc & 0xE000) ? 2 : 0), v = (uint16_t)vk;
@@ -1303,6 +1351,7 @@ static void q_drop_wm_input_upto(uint32_t seq_end)
 static void GetRawInputBuffer_(CPU *c)
 {
     if (!A(0)) { wr32(A(1), 48); RET(0); }
+    w64_user32_raw_mouse_flush();
     uint32_t cap = rd32(A(1)), off = 0, n = 0;
     pthread_mutex_lock(&g_rimu);
     while (g_ri_read != g_ri_seq) {

@@ -12,6 +12,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.SparseArray;
+import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
@@ -185,21 +186,76 @@ public class PadView extends View {
     private final SparseArray<Integer> owner = new SparseArray<>();
     private final SparseArray<float[]> emptyStart = new SparseArray<>(); // NAV tap tracking, per pointer
     // Hybrid mouse_trackpad mode (gameplay only; NAV keeps tap-to-click):
-    // Track last X/Y per pointerId so adding/lifting a finger in 3-finger claw never whips the camera.
-    private boolean trackpadMode;
+    // Track last X/Y per pointerId, normalize by density (dp), consume historical
+    // points losslessly, and pace through Choreographer adaptive smoothing.
+    private static final float DP_TO_COUNT = 2.0f;
+    private boolean trackpadMode, hostPaused, vsyncActive;
     private float exploreSens = 1.0f, aimSens = 0.75f;
-    private float trackRemX, trackRemY;
+    private float cameraSmooth = 0.35f, cameraPitchScale = 0.80f;
+    private float cameraDeadzoneDp = 0.40f, trackpadAccel = 0.0f;
+    private float pendingDpX, pendingDpY, trackRemX, trackRemY;
+    private long lastFrameNs;
     private final SparseArray<float[]> lastTrackPos = new SparseArray<>();
+    private final Choreographer.FrameCallback cameraTick = new Choreographer.FrameCallback() {
+        @Override public void doFrame(long frameTimeNanos) {
+            vsyncActive = false;
+            if (!canRunCameraTick()) { stopCameraTick(true); return; }
+            float dtSec = lastFrameNs > 0
+                    ? Math.max(0.004f, Math.min(0.05f, (frameTimeNanos - lastFrameNs) / 1e9f))
+                    : 1f / 60f;
+            lastFrameNs = frameTimeNanos;
+            flushCameraFrame(dtSec);
+            if (Math.abs(pendingDpX) > 0.001f || Math.abs(pendingDpY) > 0.001f) {
+                scheduleCameraTick();
+            } else {
+                pendingDpX = pendingDpY = 0f;
+                lastFrameNs = 0;
+            }
+        }
+    };
     private int held, pulseBits;
 
-    void setCameraConfig(boolean trackpad, float explore, float aim) {
+    void setCameraConfig(boolean trackpad, float explore, float aim,
+                         float smooth, float pitchScale, float deadzoneDp, float accel) {
         this.trackpadMode = trackpad;
         this.exploreSens = Math.max(0.25f, Math.min(3.0f, explore));
         this.aimSens = Math.max(0.25f, Math.min(3.0f, aim));
+        this.cameraSmooth = Math.max(0.0f, Math.min(1.0f, smooth));
+        this.cameraPitchScale = Math.max(0.5f, Math.min(1.0f, pitchScale));
+        this.cameraDeadzoneDp = Math.max(0.0f, Math.min(1.5f, deadzoneDp));
+        this.trackpadAccel = Math.max(0.0f, Math.min(1.5f, accel));
         if (trackpad) { rx = ry = 0; }
+        stopCameraTick(true);
         lastTrackPos.clear();
-        trackRemX = trackRemY = 0;
         invalidate();
+    }
+
+    void setHostPaused(boolean paused) {
+        this.hostPaused = paused;
+        if (paused) stopCameraTick(true);
+    }
+
+    private boolean canRunCameraTick() {
+        return trackpadMode && state == STATE_GAME && !editMode
+                && !hiddenForGamepad && !hostPaused && isAttachedToWindow();
+    }
+
+    private void scheduleCameraTick() {
+        if (vsyncActive || !canRunCameraTick()) return;
+        vsyncActive = true;
+        Choreographer.getInstance().postFrameCallback(cameraTick);
+    }
+
+    private void stopCameraTick(boolean resetPending) {
+        if (vsyncActive) {
+            vsyncActive = false;
+            Choreographer.getInstance().removeFrameCallback(cameraTick);
+        }
+        lastFrameNs = 0;
+        if (resetPending) {
+            pendingDpX = pendingDpY = 0f;
+            trackRemX = trackRemY = 0f;
+        }
     }
 
     private boolean canTrackPointer(int h, float x) {
@@ -372,6 +428,7 @@ public class PadView extends View {
     }
 
     @Override protected void onDetachedFromWindow() {
+        stopCameraTick(true);
         handler.removeCallbacks(weaponTimeout);
         handler.removeCallbacks(pulseClear);
         super.onDetachedFromWindow();
@@ -963,7 +1020,8 @@ public class PadView extends View {
         if (hiddenForGamepad && !editMode) return;
         if (editMode) cv.drawColor(Color.argb(190, 8, 18, 28));
         drawStick(cv, moveCx, moveCy, moveR, lx, ly, "MOVE");
-        drawStick(cv, camCx, camCy, camR, rx, ry, "CAMERA");
+        if (editMode || state != STATE_GAME || !trackpadMode)
+            drawStick(cv, camCx, camCy, camR, rx, ry, "CAMERA");
         for (int i = 0; i < ctrls.length; i++) {
             if (!visible(i)) continue;
             Ctrl c = ctrls[i];
@@ -1080,8 +1138,10 @@ public class PadView extends View {
         if (best != OWN_EMPTY) return best;
         float dx = x - moveCx, dy = y - moveCy;
         if (dx * dx + dy * dy < moveR * moveR * 1.21f) return OWN_MOVE;
-        dx = x - camCx; dy = y - camCy;
-        if (dx * dx + dy * dy < camR * camR * 1.21f) return OWN_CAMERA;
+        if (!trackpadMode || state != STATE_GAME) {
+            dx = x - camCx; dy = y - camCy;
+            if (dx * dx + dy * dy < camR * camR * 1.21f) return OWN_CAMERA;
+        }
         return OWN_EMPTY;
     }
 
@@ -1089,7 +1149,7 @@ public class PadView extends View {
         if (state == s) return;
         state = s; weaponOpen = false;
         handler.removeCallbacks(weaponTimeout);
-        owner.clear(); emptyStart.clear(); lastTrackPos.clear(); trackRemX = trackRemY = 0;
+        owner.clear(); emptyStart.clear(); lastTrackPos.clear(); stopCameraTick(true);
         lx = ly = rx = ry = 0; pulseBits = 0;
         log("state=" + (s == STATE_NAV ? "nav" : "game") + " (" + why + ")");
         recompute();
@@ -1109,7 +1169,7 @@ public class PadView extends View {
 
     public void clearInput(String why) {
         boolean was = held != 0 || owner.size() > 0;
-        owner.clear(); emptyStart.clear(); lastTrackPos.clear(); trackRemX = trackRemY = 0;
+        owner.clear(); emptyStart.clear(); lastTrackPos.clear(); stopCameraTick(true);
         lx = ly = rx = ry = 0; pulseBits = 0;
         weaponOpen = false;
         handler.removeCallbacks(weaponTimeout);
@@ -1284,23 +1344,63 @@ public class PadView extends View {
         return changed;
     }
 
-    /** Linear zero-accel raw mouse deltas across all active look pointers (per-pointerId tracking). */
+    /** Accumulate linear dp-normalized deltas across historical + current touch samples per pointerId. */
     private void emitTrackpadDeltas(MotionEvent e) {
-        float sumDx = 0f, sumDy = 0f;
+        float density = getResources().getDisplayMetrics().density;
+        if (density <= 0f) density = 1f;
+        float sumDpX = 0f, sumDpY = 0f;
+        int hist = e.getHistorySize();
         for (int i = 0; i < e.getPointerCount(); i++) {
             int pid = e.getPointerId(i);
             float[] prev = lastTrackPos.get(pid);
             if (prev == null) continue;
+            for (int h = 0; h < hist; h++) {
+                float hx = e.getHistoricalX(i, h), hy = e.getHistoricalY(i, h);
+                sumDpX += (hx - prev[0]) / density;
+                sumDpY += (hy - prev[1]) / density;
+                prev[0] = hx;
+                prev[1] = hy;
+            }
             float x = e.getX(i), y = e.getY(i);
-            sumDx += x - prev[0];
-            sumDy += y - prev[1];
+            sumDpX += (x - prev[0]) / density;
+            sumDpY += (y - prev[1]) / density;
             prev[0] = x;
             prev[1] = y;
         }
-        if (sumDx == 0f && sumDy == 0f) return;
-        float sens = aiming() ? aimSens : exploreSens;
-        trackRemX += sumDx * sens;
-        trackRemY += sumDy * sens;
+        if (sumDpX == 0f && sumDpY == 0f) return;
+        pendingDpX += sumDpX;
+        pendingDpY += sumDpY;
+        if (cameraSmooth <= 0.001f) {
+            flushCameraFrame(1f / 60f);
+        } else {
+            scheduleCameraTick();
+        }
+    }
+
+    /** VSync-paced adaptive low-pass smoothing + micro-deadzone + pitch damping + remainder preservation. */
+    private void flushCameraFrame(float dtSec) {
+        float mag = (float) Math.hypot(pendingDpX, pendingDpY);
+        if (mag <= 0.0001f) return;
+        float speedDp = mag / dtSec;
+        if (cameraDeadzoneDp > 0f && mag < cameraDeadzoneDp && speedDp < 30f) {
+            return; // hold tiny capacitive rest jitter without losing real movement once it breaks free
+        }
+        float blend = Math.max(0f, Math.min(1f, (speedDp - 80f) / 320f));
+        float tau = cameraSmooth * (0.045f * (1f - blend) + 0.008f * blend);
+        float alpha = (tau <= 0.0005f) ? 1f : (1f - (float) Math.exp(-dtSec / tau));
+        float sendDpX = pendingDpX * alpha;
+        float sendDpY = pendingDpY * alpha;
+        pendingDpX -= sendDpX;
+        pendingDpY -= sendDpY;
+
+        boolean aim = aiming();
+        float sens = (aim ? aimSens : exploreSens) * DP_TO_COUNT;
+        if (!aim && trackpadAccel > 0f) {
+            float accelBoost = Math.min(2.0f, 1f + trackpadAccel * Math.max(0f, (speedDp - 120f) / 480f));
+            sens *= accelBoost;
+        }
+        trackRemX += sendDpX * sens;
+        trackRemY += sendDpY * sens * cameraPitchScale;
         int ix = (int) trackRemX;
         int iy = (int) trackRemY;
         if (ix != 0 || iy != 0) {
