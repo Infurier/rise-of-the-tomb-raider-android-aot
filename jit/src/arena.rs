@@ -160,6 +160,44 @@ impl CodeTable {
         self.gen.fetch_add(1, Ordering::Release);
     }
 
+    pub fn freeze(&self) -> FrozenCodeTable {
+        let mut entries: Vec<(u64, usize)> = Vec::new();
+        for slot in self.slots.iter() {
+            let k = slot.target.load(Ordering::Acquire);
+            let p = slot.fn_ptr.load(Ordering::Acquire) as usize;
+            if k != 0 && p != 0 {
+                entries.push((k, p));
+            }
+        }
+        {
+            let fb = self.fallback.lock().unwrap();
+            for (&k, &p) in fb.iter() {
+                if k != 0 && p != 0 {
+                    entries.push((k, p));
+                }
+            }
+        }
+        // Load factor <= 25% (min 262,144 slots, normally capped at 2,097,152 slots = 32 MiB)
+        // while guaranteeing at least one empty sentinel slot so linear probing terminates.
+        let want = entries.len().saturating_mul(4).max(1 << 18);
+        let min_cap = entries.len().saturating_add(1).next_power_of_two();
+        let cap = want.next_power_of_two().min(1 << 21).max(min_cap);
+        let mask = cap - 1;
+        let mut slots = vec![FrozenSlot { target: 0, raw: 0 }; cap].into_boxed_slice();
+        let mut count = 0usize;
+        for (target, raw) in entries {
+            let mut idx = FrozenCodeTable::hash(target, mask);
+            while slots[idx].target != 0 && slots[idx].target != target {
+                idx = (idx + 1) & mask;
+            }
+            if slots[idx].target == 0 {
+                count += 1;
+            }
+            slots[idx] = FrozenSlot { target, raw };
+        }
+        FrozenCodeTable { slots, mask, count }
+    }
+
     /// Lock-free reverse lookup (signal-handler safe): finds the compiled guest
     /// function VA whose native code address is closest <= `host_pc`.
     pub fn lookup_host_pc(&self, host_pc: usize) -> (u64, usize) {
@@ -176,6 +214,65 @@ impl CodeTable {
             }
         }
         if best_va == 0 { (0, 0) } else { (best_va, best_off) }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FrozenSlot {
+    target: u64,
+    raw: usize, // (func as usize) | (has_eh as usize)
+}
+
+/// Immutable, lock-free snapshot built once after `precompile_all_and_lock()`.
+/// Eliminates OnceLock, generation checks, TLS L1 cache thrashing, and per-slot
+/// Acquire barriers on every locked AOT direct call / tail jump / guest entry.
+pub struct FrozenCodeTable {
+    slots: Box<[FrozenSlot]>,
+    mask: usize,
+    count: usize,
+}
+
+impl FrozenCodeTable {
+    #[inline(always)]
+    fn hash(target: u64, mask: usize) -> usize {
+        ((target.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 43) as usize & mask
+    }
+
+    #[inline(always)]
+    pub fn get_tagged(&self, target: u64) -> Option<(SeNtFn64, bool)> {
+        let idx = Self::hash(target, self.mask);
+        let s = unsafe { *self.slots.get_unchecked(idx) };
+        if s.target == target {
+            return Some(CodeTable::unpack(s.raw));
+        }
+        if s.target == 0 {
+            return None;
+        }
+        self.get_slow(target, idx)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_slow(&self, target: u64, mut idx: usize) -> Option<(SeNtFn64, bool)> {
+        loop {
+            idx = (idx + 1) & self.mask;
+            let s = unsafe { *self.slots.get_unchecked(idx) };
+            if s.target == target {
+                return Some(CodeTable::unpack(s.raw));
+            }
+            if s.target == 0 {
+                return None;
+            }
+        }
+    }
+
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.count
     }
 }
 

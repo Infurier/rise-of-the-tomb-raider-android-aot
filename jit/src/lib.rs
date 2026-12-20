@@ -17,7 +17,7 @@ use crate::cache::{DiskCache, FLAG_EH};
 use crate::cpu::*;
 use crate::decoder::MappedPe;
 use core::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 /// loggers-off-v1: AOT/Rust diagnostics off unless W64_LOG=1.
@@ -138,8 +138,14 @@ impl JitEngine {
             }
         });
         self.aot_locked.store(true, Ordering::Release);
+        let frozen = Box::leak(Box::new(self.nt_table.freeze()));
+        let f_entries = frozen.entry_count();
+        let f_slots = frozen.slot_count();
+        FROZEN_PTR.store(frozen, Ordering::Release);
         rlog!("[aot] precompile done ok={} fail={} total={total} locked=1",
             ok.load(Ordering::Relaxed), fail.load(Ordering::Relaxed));
+        rlog!("[cpu] cpu-perf-v4 frozen-table entries={} slots={} load={:.1}% (zero-TLS direct lookup)",
+            f_entries, f_slots, (f_entries as f64 * 100.0) / (f_slots.max(1) as f64));
         let (caps, tso, lrcpc, ldapr) = lower::cpu_perf_v2_stats();
         rlog!("[cpu] cpu-perf-v2 caps=c{caps} tso=t{tso} lrcpc={} ldar->ldapr={ldapr} (in-memory only, disk cache unchanged; 0 with lrcpc=1 means the rewrite did not match Cranelift output)",
             lrcpc as u32);
@@ -203,6 +209,7 @@ impl JitEngine {
 }
 
 static ENGINE: OnceLock<JitEngine> = OnceLock::new();
+static FROZEN_PTR: AtomicPtr<arena::FrozenCodeTable> = AtomicPtr::new(core::ptr::null_mut());
 
 fn engine() -> &'static JitEngine {
     ENGINE.get_or_init(JitEngine::new)
@@ -210,6 +217,12 @@ fn engine() -> &'static JitEngine {
 
 #[inline(always)]
 pub(crate) fn nt_fast_lookup_global(entry: u64) -> Option<(SeNtFn64, bool)> {
+    let fp = FROZEN_PTR.load(Ordering::Acquire);
+    if !fp.is_null() {
+        if let Some(hit) = unsafe { (*fp).get_tagged(entry) } {
+            return Some(hit);
+        }
+    }
     engine().nt_fast_lookup(entry)
 }
 
@@ -274,6 +287,7 @@ pub unsafe extern "C" fn w64_jit_init(
     }
     let pe_sha16 = sha256::sha256_hex_prefix(hash_slice, 8);
 
+    FROZEN_PTR.store(core::ptr::null_mut(), Ordering::Release);
     eng.nt_table.clear();
     let cache_dir_str = if !cache_dir.is_null() {
         CStr::from_ptr(cache_dir).to_str().unwrap_or("")
@@ -338,7 +352,7 @@ pub unsafe extern "C" fn w64_jit_call(c: *mut SeCpu, mut target: u64) -> i32 {
     }
     let eng = engine();
     loop {
-        let Some((func, has_eh)) = eng.nt_fast_lookup(target) else {
+        let Some((func, has_eh)) = nt_fast_lookup_global(target) else {
             if let Some(disp) = (*c).dispatch {
                 return disp(c, target);
             }
@@ -363,7 +377,7 @@ pub unsafe extern "C" fn w64_jit_call_raw(c: *mut SeCpu, mut target: u64) -> i32
         return SE_TARGET;
     }
     let eng = engine();
-    let Some((func, _)) = eng.nt_fast_lookup(target) else {
+    let Some((func, _)) = nt_fast_lookup_global(target) else {
         // EH/longjmp resume PC: guest code only, never an import thunk
         // or HLE sentinel, and dispatch() is not consulted here.
         eng.report_fatal_miss(target, "w64_jit_call_raw resume");
@@ -374,7 +388,7 @@ pub unsafe extern "C" fn w64_jit_call_raw(c: *mut SeCpu, mut target: u64) -> i32
     let mut rc = func(c);
     while rc == SE_TAIL_PENDING && (*c).error == SE_OK {
         target = (*c).rip;
-        let Some((f2, eh2)) = eng.nt_fast_lookup(target) else {
+        let Some((f2, eh2)) = nt_fast_lookup_global(target) else {
             if let Some(disp) = (*c).dispatch {
                 return disp(c, target);
             }

@@ -500,6 +500,8 @@ BUILD="$SRC/build-android-arm64"
 meson setup "$BUILD" "$SRC" \
     --cross-file "$CROSS" \
     --buildtype release \
+    -Db_lto=true \
+    -Db_lto_mode=thin \
     -Denable_dxgi=true \
     -Denable_d3d11=true \
     -Denable_d3d10=true \
