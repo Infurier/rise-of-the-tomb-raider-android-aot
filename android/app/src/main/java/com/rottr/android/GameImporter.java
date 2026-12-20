@@ -4,6 +4,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Environment;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
 
@@ -65,22 +66,72 @@ final class GameImporter {
             || l.equals("installscript.vdf");
     }
 
-    private static boolean hasFileCI(File dir, String want) {
-        if (dir == null || !dir.isDirectory()) return false;
-        if (new File(dir, want).isFile()) return true;
+    private static File findFileCI(File dir, String want) {
+        if (dir == null || !dir.isDirectory()) return null;
+        File exact = new File(dir, want);
+        if (exact.isFile()) return exact;
         File[] list = dir.listFiles();
-        if (list == null) return false;
+        if (list == null) return null;
         for (File f : list) {
-            if (f.isFile() && f.getName().equalsIgnoreCase(want)) return true;
+            if (f.isFile() && f.getName().equalsIgnoreCase(want)) return f;
         }
-        return false;
+        return null;
     }
 
     static boolean installed(File dir) {
-        if (!hasFileCI(dir, MAIN_EXE)) return false;
+        File exe = findFileCI(dir, MAIN_EXE);
+        if (exe == null || !exe.canRead()) return false;
         File[] list = dir.listFiles();
-        if (list != null) for (File f : list) if (f.isFile() && isDataFile(f.getName())) return true;
+        if (list != null) for (File f : list) if (f.isFile() && isDataFile(f.getName()) && f.canRead()) return true;
         return false;
+    }
+
+    /** Translates a SAF tree URI from ExternalStorageProvider into a real POSIX path.
+     *  Returns null for non-external-storage providers (e.g. Downloads, cloud, virtual docs). */
+    static String resolveTreeUriToPath(Uri treeUri) {
+        if (treeUri == null) return null;
+        if (!"com.android.externalstorage.documents".equals(treeUri.getAuthority())) return null;
+        String docId;
+        try {
+            docId = DocumentsContract.getTreeDocumentId(treeUri);
+        } catch (Exception e) {
+            return null;
+        }
+        if (docId == null || docId.isEmpty()) return null;
+        int colon = docId.indexOf(':');
+        String volume = colon >= 0 ? docId.substring(0, colon) : docId;
+        String rel = colon >= 0 ? docId.substring(colon + 1) : "";
+        while (rel.startsWith("/")) rel = rel.substring(1);
+        if (volume.isEmpty()) return null;
+        String base;
+        if ("primary".equalsIgnoreCase(volume)) {
+            base = Environment.getExternalStorageDirectory().getAbsolutePath();
+        } else if ("home".equalsIgnoreCase(volume)) {
+            base = new File(Environment.getExternalStorageDirectory(), "Documents").getAbsolutePath();
+        } else {
+            base = "/storage/" + volume;
+        }
+        return rel.isEmpty() ? base : base + "/" + rel;
+    }
+
+    /** Fast java.io.File depth-2 scan for a valid in-place ROTTR install (ROTTR.exe + .tiger, readable). */
+    static File findRootFile(File dir) {
+        return findRootFile(dir, 0);
+    }
+
+    private static File findRootFile(File dir, int depth) {
+        if (dir == null || !dir.isDirectory()) return null;
+        if (installed(dir)) return dir;
+        if (depth >= 2) return null;
+        File[] list = dir.listFiles();
+        if (list == null) return null;
+        for (File child : list) {
+            if (child.isDirectory() && !skipped(child.getName() + "/")) {
+                File found = findRootFile(child, depth + 1);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 
     static long freeBytes(File dir) {

@@ -317,6 +317,102 @@ static void mkdirs_for(const char *path)
         if (*p == '/') { *p = 0; mkdir(t, 0777); *p = '/'; }
 }
 
+/* ---- Read-only gamedir / game_overlay mutation guards ----
+ * In-place mode reads ROTTR assets straight from /storage/emulated/0 (or SD).
+ * Never create, modify, rename, link, or unlink anything inside w64_gamedir. */
+static int is_in_gamedir(const char *p)
+{
+    if (!p || !w64_gamedir[0]) return 0;
+    size_t gl = strlen(w64_gamedir);
+    while (gl > 1 && w64_gamedir[gl - 1] == '/') gl--;
+    return !strncmp(p, w64_gamedir, gl) && (p[gl] == '/' || p[gl] == 0);
+}
+
+static int overlay_path_for(const char *src, char *out, size_t cap)
+{
+    if (!w64_userdir[0] || !is_in_gamedir(src)) return 0;
+    size_t gl = strlen(w64_gamedir);
+    while (gl > 1 && w64_gamedir[gl - 1] == '/') gl--;
+    int n = snprintf(out, cap, "%s/game_overlay%s", w64_userdir, src + gl);
+    return n > 0 && (size_t)n < cap;
+}
+
+static const char *redirect_write_target(const char *p, char *ov_buf, size_t cap)
+{
+    if (overlay_path_for(p, ov_buf, cap)) return ov_buf;
+    return p;
+}
+
+static int copy_file_host(const char *src, const char *dst, int *out_errno)
+{
+    int in = open(src, O_RDONLY);
+    if (in < 0) { if (out_errno) *out_errno = errno; return -1; }
+    mkdirs_for(dst);
+    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (out < 0) { int e = errno; close(in); if (out_errno) *out_errno = e; return -1; }
+    char buf[65536];
+    ssize_t n;
+    int err = 0;
+    while ((n = read(in, buf, sizeof buf)) > 0) {
+        size_t off = 0;
+        while (off < (size_t)n) {
+            ssize_t w = write(out, buf + off, (size_t)n - off);
+            if (w <= 0) { err = errno ? errno : EIO; break; }
+            off += (size_t)w;
+        }
+        if (err) break;
+    }
+    if (n < 0 && !err) err = errno;
+    close(in);
+    if (close(out) != 0 && !err) err = errno;
+    if (err) { unlink(dst); if (out_errno) *out_errno = err; return -1; }
+    return 0;
+}
+
+static int move_file_safe(const char *src, const char *dst, int replace_existing,
+                          char *final_dst, size_t final_cap, int *out_errno)
+{
+    char ov_dst[1400];
+    const char *eff_dst = redirect_write_target(dst, ov_dst, sizeof ov_dst);
+    if (!replace_existing && access(eff_dst, F_OK) == 0) {
+        if (out_errno) *out_errno = EEXIST;
+        return -1;
+    }
+    mkdirs_for(eff_dst);
+    int rc;
+    if (is_in_gamedir(src)) {
+        /* Copy into game_overlay/ and leave the user's original game folder untouched. */
+        rc = copy_file_host(src, eff_dst, out_errno);
+    } else {
+        rc = rename(src, eff_dst);
+        if (rc != 0 && out_errno) *out_errno = errno;
+    }
+    if (rc == 0) {
+        w64_save_cache_invalidate_for(src, eff_dst);
+        if (final_dst && final_cap) snprintf(final_dst, final_cap, "%s", eff_dst);
+    }
+    return rc;
+}
+
+static int delete_file_safe(const char *p, int is_dir, int *out_errno)
+{
+    if (is_in_gamedir(p)) {
+        /* Never unlink/rmdir inside w64_gamedir; only remove an overlay copy if present. */
+        char ov[1400];
+        if (overlay_path_for(p, ov, sizeof ov) && access(ov, F_OK) == 0) {
+            int rc = is_dir ? rmdir(ov) : unlink(ov);
+            if (rc != 0 && out_errno) *out_errno = errno;
+            if (rc == 0) w64_save_cache_invalidate_for(ov, NULL);
+            return rc;
+        }
+        return 0;
+    }
+    int rc = is_dir ? rmdir(p) : unlink(p);
+    if (rc != 0 && out_errno) *out_errno = errno;
+    if (rc == 0) w64_save_cache_invalidate_for(p, NULL);
+    return rc;
+}
+
 static uint32_t errno_to_win(int e)
 {
     switch (e) {
@@ -379,24 +475,16 @@ static uint64_t open_file(const char *path, uint32_t access, uint32_t disp, uint
     }
     int wr = (access & 0x40000000) || (access & 0x10000000) || (access & 0x2) || (access & 0x4);
     int rd = (access & 0x80000000) || (access & 0x10000000) || (access & 0x1) || !wr;
+    int may_create = disp == 1 || disp == 2 || disp == 4;
     char ov_buf[1400];
-    if (wr && w64_userdir[0] && w64_gamedir[0]) {
-        size_t gl = strlen(w64_gamedir);
-        if (!strncmp(path, w64_gamedir, gl) && path[gl] == '/') {
-            snprintf(ov_buf, sizeof ov_buf, "%s/game_overlay%s", w64_userdir, path + gl);
-            mkdirs_for(ov_buf);
-            /* Copy-on-write if opening an existing read-only game file for in-place modification */
-            struct stat ovst;
-            if (exists && stat(ov_buf, &ovst) != 0 && disp != 2 && disp != 5) {
-                FILE *src = fopen(path, "rb");
-                FILE *dst = src ? fopen(ov_buf, "wb") : NULL;
-                if (src && dst) {
-                    char cbuf[8192]; size_t cn;
-                    while ((cn = fread(cbuf, 1, sizeof cbuf, src)) > 0) fwrite(cbuf, 1, cn, dst);
-                }
-                if (dst) fclose(dst);
-                if (src) fclose(src);
-            }
+    if ((wr || may_create) && overlay_path_for(path, ov_buf, sizeof ov_buf)) {
+        mkdirs_for(ov_buf);
+        /* Copy-on-write if opening an existing read-only game file for in-place modification */
+        struct stat ovst;
+        if (wr && exists && stat(ov_buf, &ovst) != 0 && disp != 2 && disp != 5) {
+            copy_file_host(path, ov_buf, NULL);
+        }
+        if (wr || !exists) {
             path = ov_buf;
             exists = stat(path, &st) == 0;
         }
@@ -644,19 +732,20 @@ static void SetFileInformationByHandle_(CPU *c)
     uint32_t cls = AU(1);
     uint8_t *b = AP(2);
     if (cls == 4 || cls == 21) {         /* FileDispositionInfo(Ex): delete */
-        if (b[0] & 1) { if (o->is_dir) rmdir(o->path); else unlink(o->path);
-                        w64_save_cache_invalidate_for(o->path, NULL); }
+        if (b[0] & 1) delete_file_safe(o->path, o->is_dir, NULL);
         RET(1);
     }
     if (cls == 3 || cls == 22) {         /* FileRenameInfo(Ex) */
         uint32_t len; memcpy(&len, b + 16, 4);
         char *u = w16_to_utf8((const uint16_t *)(b + 20), (int)(len / 2));
-        char np[1024];
+        char np[1024], final_np[1024];
         w64_host_path(u, np, sizeof np);
         free(u);
-        if (rename(o->path, np)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
-        w64_save_cache_invalidate_for(o->path, np);
-        snprintf(o->path, sizeof o->path, "%s", np);
+        int en = 0;
+        if (move_file_safe(o->path, np, (b[0] & 1) != 0, final_np, sizeof final_np, &en)) {
+            w64_set_last_error(errno_to_win(en)); RET(0);
+        }
+        snprintf(o->path, sizeof o->path, "%s", final_np);
         RET(1);
     }
     RET(1);
@@ -753,64 +842,61 @@ static void GetFileAttributesExW_(CPU *c)
 }
 static void CreateDirectoryW_(CPU *c)
 {
-    char p[1024];
+    char p[1024], ov[1400];
     host_path_w(AW(0), p, sizeof p);
     struct stat st;
-    /* first: on a read-only mount (the game folder on Android) mkdir says EACCES even when it exists */
+    /* first: report ERROR_ALREADY_EXISTS if it exists in w64_gamedir or overlay */
     if (stat(p, &st) == 0) { w64_set_last_error(ERROR_ALREADY_EXISTS); RET(0); }
-    mkdirs_for(p);
-    if (mkdir(p, 0777)) { w64_set_last_error(errno == EEXIST ? ERROR_ALREADY_EXISTS : errno_to_win(errno)); RET(0); }
-    w64_save_cache_invalidate_for(p, NULL);
+    const char *eff = redirect_write_target(p, ov, sizeof ov);
+    if (stat(eff, &st) == 0) { w64_set_last_error(ERROR_ALREADY_EXISTS); RET(0); }
+    mkdirs_for(eff);
+    if (mkdir(eff, 0777)) { w64_set_last_error(errno == EEXIST ? ERROR_ALREADY_EXISTS : errno_to_win(errno)); RET(0); }
+    w64_save_cache_invalidate_for(eff, NULL);
     RET(1);
 }
 static void RemoveDirectoryW_(CPU *c)
 {
     char p[1024];
+    int en = 0;
     host_path_w(AW(0), p, sizeof p);
-    if (rmdir(p)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
-    w64_save_cache_invalidate_for(p, NULL);
+    if (delete_file_safe(p, 1, &en)) { w64_set_last_error(errno_to_win(en)); RET(0); }
     RET(1);
 }
 static void DeleteFileW_(CPU *c)
 {
     char p[1024];
+    int en = 0;
     host_path_w(AW(0), p, sizeof p);
-    if (unlink(p)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
-    w64_save_cache_invalidate_for(p, NULL);
+    if (delete_file_safe(p, 0, &en)) { w64_set_last_error(errno_to_win(en)); RET(0); }
     RET(1);
 }
 static void DeleteFileA_(CPU *c)
 {
     char p[1024];
+    int en = 0;
     w64_host_path(AS(0), p, sizeof p);
-    if (unlink(p)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
-    w64_save_cache_invalidate_for(p, NULL);
+    if (delete_file_safe(p, 0, &en)) { w64_set_last_error(errno_to_win(en)); RET(0); }
     RET(1);
 }
 static void MoveFileExW_(CPU *c)
 {
     char a[1024], b[1024];
+    int en = 0;
     host_path_w(AW(0), a, sizeof a);
     host_path_w(AW(1), b, sizeof b);
-    if (!(AU(2) & 1) && access(b, F_OK) == 0) { w64_set_last_error(ERROR_ALREADY_EXISTS); RET(0); }
-    if (rename(a, b)) { w64_set_last_error(errno_to_win(errno)); RET(0); }
-    w64_save_cache_invalidate_for(a, b);
+    if (move_file_safe(a, b, (AU(2) & 1) != 0, NULL, 0, &en)) { w64_set_last_error(errno_to_win(en)); RET(0); }
     RET(1);
 }
 static void CopyFileExW_(CPU *c)
 {
-    char a[1024], b[1024];
+    char a[1024], b[1024], ov_b[1400];
     host_path_w(AW(0), a, sizeof a);
     host_path_w(AW(1), b, sizeof b);
-    int in = open(a, O_RDONLY);
-    if (in < 0) { w64_set_last_error(errno_to_win(errno)); RET(0); }
-    if ((AU(5) & 1) && access(b, F_OK) == 0) { close(in); w64_set_last_error(ERROR_FILE_EXISTS); RET(0); }
-    int out = open(b, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (out < 0) { close(in); w64_set_last_error(errno_to_win(errno)); RET(0); }
-    char buf[65536]; ssize_t n;
-    while ((n = read(in, buf, sizeof buf)) > 0) if (write(out, buf, (size_t)n) != n) break;
-    close(in); close(out);
-    w64_save_cache_invalidate_for(a, b);
+    const char *dst = redirect_write_target(b, ov_b, sizeof ov_b);
+    if ((AU(5) & 1) && access(dst, F_OK) == 0) { w64_set_last_error(ERROR_FILE_EXISTS); RET(0); }
+    int en = 0;
+    if (copy_file_host(a, dst, &en)) { w64_set_last_error(errno_to_win(en)); RET(0); }
+    w64_save_cache_invalidate_for(a, dst);
     RET(1);
 }
 
@@ -1111,20 +1197,27 @@ static void NtSetInformationFile_(CPU *c)
         if (len < 20) RET(nt_iosb(iosb, 0xC0000004u, 0));
         uint32_t nl; memcpy(&nl, b + 16, 4);
         char *u = w16_to_utf8((const uint16_t *)(b + 20), (int)(nl / 2));
-        char dst[1024];
+        char dst[1024], final_dst[1024], ov_dst[1400];
         uint64_t root; memcpy(&root, b + 8, 8);
         fobj_t *r = root ? fobj(root) : NULL;
         if (r) snprintf(dst, sizeof dst, "%s/%s", r->path, u);
         else w64_host_path(u, dst, sizeof dst);
         for (char *q = dst; *q; q++) if (*q == '\\') *q = '/';
-        int rc = cls == 10 ? rename(o->path, dst) : link(o->path, dst);
-        if (rc == 0) w64_save_cache_invalidate_for(o->path, dst);
-        if (rc == 0 && cls == 10) snprintf(o->path, sizeof o->path, "%s", dst);
+        int rc, en = 0;
+        if (cls == 10) {
+            rc = move_file_safe(o->path, dst, (b[0] & 1) != 0, final_dst, sizeof final_dst, &en);
+            if (rc == 0) snprintf(o->path, sizeof o->path, "%s", final_dst);
+        } else {
+            const char *eff_dst = redirect_write_target(dst, ov_dst, sizeof ov_dst);
+            mkdirs_for(eff_dst);
+            rc = is_in_gamedir(o->path) ? copy_file_host(o->path, eff_dst, &en) : link(o->path, eff_dst);
+            if (rc != 0 && !en) en = errno;
+            if (rc == 0) w64_save_cache_invalidate_for(o->path, eff_dst);
+        }
         free(u);
-        RET(nt_iosb(iosb, rc ? (errno == EEXIST ? 0xC0000035u : 0xC0000001u) : 0, 0)); }
+        RET(nt_iosb(iosb, rc ? (en == EEXIST ? 0xC0000035u : 0xC0000001u) : 0, 0)); }
     case 13:                                    /* FileDispositionInformation */
-        if (len >= 1 && b[0]) { if (o->is_dir) rmdir(o->path); else unlink(o->path);
-                                w64_save_cache_invalidate_for(o->path, NULL); }
+        if (len >= 1 && b[0]) delete_file_safe(o->path, o->is_dir, NULL);
         RET(nt_iosb(iosb, 0, 0));
     case 14: {                                  /* FilePositionInformation */
         if (len < 8) RET(nt_iosb(iosb, 0xC0000004u, 0));
@@ -1531,29 +1624,25 @@ static void CancelIo_(CPU *c) { RET(1); }
 /* CopyFileW(src, dst, failIfExists) -> CopyFileExW semantics */
 static void CopyFileW_(CPU *c)
 {
-    char a[1024], b[1024];
+    char a[1024], b[1024], ov_b[1400];
     host_path_w(AW(0), a, sizeof a);
     host_path_w(AW(1), b, sizeof b);
-    int in = open(a, O_RDONLY);
-    if (in < 0) { w64_set_last_error(errno_to_win(errno)); RET(0); }
-    if (AU(2) && access(b, F_OK) == 0) { close(in); w64_set_last_error(ERROR_FILE_EXISTS); RET(0); }
-    int out = open(b, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (out < 0) { close(in); w64_set_last_error(errno_to_win(errno)); RET(0); }
-    char buf[65536]; ssize_t n;
-    while ((n = read(in, buf, sizeof buf)) > 0) if (write(out, buf, (size_t)n) != n) break;
-    close(in); close(out);
-    w64_save_cache_invalidate_for(a, b);
+    const char *dst = redirect_write_target(b, ov_b, sizeof ov_b);
+    if (AU(2) && access(dst, F_OK) == 0) { w64_set_last_error(ERROR_FILE_EXISTS); RET(0); }
+    int en = 0;
+    if (copy_file_host(a, dst, &en)) { w64_set_last_error(errno_to_win(en)); RET(0); }
+    w64_save_cache_invalidate_for(a, dst);
     RET(1);
 }
 /* ReplaceFileW(replaced, replacement, backup, flags, ...): rename replacement over replaced */
 static void ReplaceFileW_(CPU *c)
 {
     char a[1024], b[1024];
+    int en = 0;
     host_path_w(AW(0), a, sizeof a);
     host_path_w(AW(1), b, sizeof b);
-    if (A(2)) { char k[1024]; host_path_w(AW(2), k, sizeof k); rename(a, k); }
-    if (rename(b, a)) { int en = errno; w64_save_cache_invalidate_for(a, b); w64_set_last_error(errno_to_win(en)); RET(0); }
-    w64_save_cache_invalidate_for(a, b);
+    if (A(2)) { char k[1024]; host_path_w(AW(2), k, sizeof k); move_file_safe(a, k, 1, NULL, 0, NULL); }
+    if (move_file_safe(b, a, 1, NULL, 0, &en)) { w64_save_cache_invalidate_for(a, b); w64_set_last_error(errno_to_win(en)); RET(0); }
     RET(1);
 }
 static void SetFileAttributesW_(CPU *c) { RET(1); }
@@ -1586,7 +1675,14 @@ static void GetTempFileNameW_(CPU *c)
     unsigned u = AU(2) ? AU(2) : ((unsigned)getpid() * 31u + ++ctr) & 0xFFFF;
     char win[1200];
     snprintf(win, sizeof win, "%s%s%.3s%X.tmp", d, (*d && d[strlen(d) - 1] == '\\') ? "" : "\\", p, u);
-    if (!AU(2)) { char hp[1200]; w64_host_path(win, hp, sizeof hp); int fd = open(hp, O_WRONLY | O_CREAT, 0666); if (fd >= 0) close(fd); }
+    if (!AU(2)) {
+        char hp[1200], ov[1400];
+        w64_host_path(win, hp, sizeof hp);
+        const char *eff = redirect_write_target(hp, ov, sizeof ov);
+        mkdirs_for(eff);
+        int fd = open(eff, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        if (fd >= 0) close(fd);
+    }
     utf8_to_w16(win, (uint16_t *)AP(3), 260);
     free(d); free(p);
     RET(u);

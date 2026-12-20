@@ -167,4 +167,20 @@
     <string name="label_popup">Gamepad Popup</string>
     <string name="label_clear_cache">Clear AOT Cache</string>
     <string name="label_repo">GitHub Repository</string>
+    <string name="btn_manual_folder">Enter Folder Path Manually</string>
+    <string name="btn_unlink_folder">Unlink External Folder</string>
+    <string name="manual_folder_title">Game Folder Path</string>
+    <string name="manual_folder_hint">/storage/emulated/0/Games/ROTTR</string>
+    <string name="manual_folder_msg">Enter the path to your Rise of the Tomb Raider PC folder (contains ROTTR.exe and .tiger archives). No files are copied.</string>
+    <string name="manual_folder_save">Use Folder</string>
+    <string name="status_source_external">External folder (in-place)</string>
+    <string name="status_perm_needed">All Files Access is required to read your game folder in-place without copying. Please grant permission.</string>
+    <string name="status_perm_revoked">All Files Access was revoked for your linked folder (%1$s). Re-grant permission to launch — your saved path was kept.</string>
+    <string name="status_perm_regrant_title">All Files Access Needed</string>
+    <string name="status_perm_regrant_msg">Permission to read your linked game folder was revoked:\n%1$s\n\nRe-grant All Files Access to continue. No game files were moved or deleted.</string>
+    <string name="status_perm_regrant_btn">Grant Access</string>
+    <string name="status_saf_unsupported">Could not resolve this folder to a real storage path. Pick a folder on internal storage/SD card, or use Enter Folder Path Manually.</string>
+    <string name="status_folder_linked">Linked in-place (zero files copied): %1$s</string>
+    <string name="status_folder_unlinked">External folder unlinked. No files were deleted from storage.</string>
+    <string name="status_folder_validating">Checking folder: %1$s …</string>
 </resources>

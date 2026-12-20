@@ -55,8 +55,9 @@ import java.util.Locale;
  * (Auto / Bundled Turnip / System / Custom .zip/.so), saves, presets, and launches the game.
  */
 public class Launcher extends Activity {
-    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4;
+    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4, REQ_STORAGE_PERM = 5;
     static final String PREFS = "rottrrecomp";
+    static final String PREF_GAME_DATA_DIR = "game_data_dir"; // in-place external folder path (zero copy)
     static final boolean LOG = "1".equals(System.getenv("W64_LOG")); // loggers-off-v1
     static final String PREF_RES = "res_mode";     // RenderRes modes; saved 900/1080 migrate
     static final String PREF_AA = "aa_mode";       // gfx-clarity-v1 off | fxaa | smaa, default smaa
@@ -107,8 +108,10 @@ public class Launcher extends Activity {
     private int openCat = -1;
     private ProgressBar bar;
     private IceRow play, graphicsBtn, controlsBtn, exitBtn, optionsBtn, repoBtn;
-    private IceRow importBtn, packBtn;
+    private IceRow importBtn, manualPathBtn, unlinkFolderBtn, packBtn;
     private Button cancelBtn;
+    private boolean pendingPickFolder, pendingManualPath, pendingStartGame;
+    private boolean permPromptedOnResume;
     // ice-launcher-v1 (was modern-launcher-v1): this screen is both the
     // Android launcher and the main menu -- one Start, ice-glass panel
     // from the approved concepts, full pad navigation.
@@ -194,8 +197,34 @@ public class Launcher extends Activity {
         return false;
     }
 
-    /** Locates installed game data across internal storage, removable SD card, and OBB dirs. */
+    /** True when the app can read real POSIX paths on shared storage (MANAGE_EXTERNAL_STORAGE on API 30+, READ_EXTERNAL_STORAGE on API 29). */
+    static boolean hasAllFilesAccess(Activity a) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return a.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Returns the user-linked in-place external folder path from SharedPreferences, or null. */
+    static File savedExternalGameDir(Activity a) {
+        String p = a.getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_GAME_DATA_DIR, null);
+        return (p != null && !p.trim().isEmpty()) ? new File(p.trim()) : null;
+    }
+
+    /** Returns true if dir is inside app-managed external/OBB dirs (never a user-owned external folder). */
+    private static boolean isExternalLinkedDir(Activity a, File dir) {
+        if (dir == null) return false;
+        File saved = savedExternalGameDir(a);
+        return saved != null && dir.getAbsolutePath().equals(saved.getAbsolutePath());
+    }
+
+    /** Locates installed game data: saved in-place external folder first, then legacy internal/SD/OBB fallbacks. */
     static File gameDir(Activity a) {
+        File saved = savedExternalGameDir(a);
+        if (saved != null && hasAllFilesAccess(a) && GameImporter.installed(saved)) {
+            return saved;
+        }
         for (File d : allImportDirs(a)) {
             if (GameImporter.installed(d)) return d;
         }
@@ -425,6 +454,9 @@ public class Launcher extends Activity {
             if (r != null) r.invalidate();
         }
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
+        if (unlinkFolderBtn != null) {
+            unlinkFolderBtn.setVisibility(savedExternalGameDir(this) != null ? View.VISIBLE : View.GONE);
+        }
         ensureValidFocus();
     }
 
@@ -1634,6 +1666,12 @@ public class Launcher extends Activity {
         play = menuButton.apply(R.string.menu_start);
         setupRow(play, "ic_play", "lbl_start", 0, MODE_NONE);
         play.setOnClickListener(v -> {
+            File saved = savedExternalGameDir(this);
+            if (saved != null && !hasAllFilesAccess(this)) {
+                pendingStartGame = true;
+                promptRegrantStorageAccess(saved);
+                return;
+            }
             if (GameImporter.installed(gameDir(this))) startGame();
             else { openCategory(CAT_OPTIONS); setFocused(importBtn, true); showStatus(R.string.status_no_data); }
         });
@@ -1655,6 +1693,8 @@ public class Launcher extends Activity {
 
         // Setting/action rows (same prefs and actions as before).
         importBtn = featureButton(R.string.btn_import_folder, v -> pickFolder());
+        manualPathBtn = featureButton(R.string.btn_manual_folder, v -> promptManualGamePath());
+        unlinkFolderBtn = featureButton(R.string.btn_unlink_folder, v -> unlinkExternalFolder());
         packBtn = featureButton(R.string.btn_import_pack, v -> pickPack());
         presetBtn = featureButton(0, v -> cyclePreset(1));
         resBtn = featureButton(0, v -> cycleRes(1));
@@ -1748,6 +1788,8 @@ public class Launcher extends Activity {
         setupRow(padPopupBtn, "ic_popup", "lbl_popup", R.string.label_popup, MODE_TOGGLE);
         setupRow(resetPadBtn, "ic_reset", "lbl_reset", 0, MODE_ARROW);
         setupRow(importBtn, "ic_folder", "lbl_folder", 0, MODE_NONE);
+        setupRow(manualPathBtn, "ic_folder", null, R.string.btn_manual_folder, MODE_ARROW);
+        setupRow(unlinkFolderBtn, "ic_trash", null, R.string.btn_unlink_folder, MODE_NONE);
         setupRow(packBtn, "ic_archive", "lbl_pack", 0, MODE_NONE);
         setupRow(importDrvBtn, "ic_chip", "lbl_importdrv", 0, MODE_NONE);
         setupRow(removeDrvBtn, "ic_trash", "lbl_removedrv", 0, MODE_NONE);
@@ -1805,6 +1847,8 @@ public class Launcher extends Activity {
         LinearLayout pageOptions = categoryPage();
         addFeature(pageOptions, langBtn, 100, 10);
         addFeature(pageOptions, importBtn, 100, 10);
+        addFeature(pageOptions, manualPathBtn, 100, 10);
+        addFeature(pageOptions, unlinkFolderBtn, 100, 10);
         addFeature(pageOptions, packBtn, 100, 10);
         addFeature(pageOptions, importDrvBtn, 100, 10);
         addFeature(pageOptions, removeDrvBtn, 100, 10);
@@ -1871,7 +1915,7 @@ public class Launcher extends Activity {
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
                 touchBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
-                langBtn, importBtn, packBtn, importDrvBtn, removeDrvBtn));
+                langBtn, importBtn, manualPathBtn, unlinkFolderBtn, packBtn, importDrvBtn, removeDrvBtn));
         if (clearJitBtn != null) optionRows.add(clearJitBtn);
         optionRows.add(exportLogBtn);
         optionRows.add(copyLogBtn);
@@ -2035,7 +2079,48 @@ public class Launcher extends Activity {
         super.onResume();
         updateJitCacheButton();
         updateSettingButtons();
+        if (hasAllFilesAccess(this)) {
+            if (pendingPickFolder) {
+                pendingPickFolder = false;
+                launchFolderPicker();
+            } else if (pendingManualPath) {
+                pendingManualPath = false;
+                promptManualGamePath();
+            } else if (pendingStartGame) {
+                pendingStartGame = false;
+                if (play != null && importer == null) refresh();
+                if (GameImporter.installed(gameDir(this))) { startGame(); return; }
+            }
+        } else {
+            File saved = savedExternalGameDir(this);
+            if (saved != null && !permPromptedOnResume) {
+                permPromptedOnResume = true;
+                promptRegrantStorageAccess(saved);
+            }
+        }
         if (play != null && importer == null) refresh();
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(req, perms, results);
+        if (req == REQ_STORAGE_PERM) {
+            if (hasAllFilesAccess(this)) {
+                if (pendingPickFolder) { pendingPickFolder = false; launchFolderPicker(); }
+                else if (pendingManualPath) { pendingManualPath = false; promptManualGamePath(); }
+                else if (pendingStartGame) {
+                    pendingStartGame = false;
+                    refresh();
+                    if (GameImporter.installed(gameDir(this))) startGame();
+                } else {
+                    refresh();
+                }
+            } else {
+                pendingPickFolder = false;
+                pendingManualPath = false;
+                pendingStartGame = false;
+                showStatus(R.string.status_perm_needed);
+            }
+        }
     }
 
     @Override protected void onPause() {
@@ -2082,20 +2167,26 @@ public class Launcher extends Activity {
                 saveDir(this).getAbsolutePath(),
                 userDir(this).getAbsolutePath()));
 
+        File saved = savedExternalGameDir(this);
+        boolean permMissing = saved != null && !hasAllFilesAccess(this);
         File found = gameDir(this);
         boolean ok = GameImporter.installed(found);
         List<File> packSearch = new ArrayList<>(allObbDirs(this));
         packSearch.add(GameImporter.HUB_FALLBACK);
-        File pack = ok ? null : GameImporter.findPack(packSearch);
+        File pack = (ok || permMissing) ? null : GameImporter.findPack(packSearch);
         if (pack != null && importer == null) { unpack(pack, pack::delete); return; }
         play.setEnabled(true);
         play.setAlpha(1f);
         play.setText(R.string.menu_start);
-        if (menuHint != null) menuHint.setVisibility(ok ? View.GONE : View.VISIBLE);
+        if (menuHint != null) menuHint.setVisibility((ok && !permMissing) ? View.GONE : View.VISIBLE);
+        if (unlinkFolderBtn != null) unlinkFolderBtn.setVisibility(saved != null ? View.VISIBLE : View.GONE);
         ensureValidFocus();
-        if (ok) {
+        if (permMissing) {
+            locationView.setText(getString(R.string.status_perm_revoked, saved.getAbsolutePath()));
+        } else if (ok) {
             String src;
-            if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);
+            if (isExternalLinkedDir(this, found)) src = getString(R.string.status_source_external);
+            else if (isSdCard(this, found)) src = getString(R.string.status_source_sdcard);
             else if (obb != null && found.getAbsolutePath().startsWith(obb.getAbsolutePath())) src = getString(R.string.status_source_hub);
             else src = getString(R.string.status_source_internal);
             locationView.setText(getString(R.string.status_data_found, src, found.getAbsolutePath()));
@@ -2109,6 +2200,8 @@ public class Launcher extends Activity {
         play.setEnabled(!busy);
         play.setAlpha(busy ? 0.45f : 1f);
         importBtn.setEnabled(!busy);
+        if (manualPathBtn != null) manualPathBtn.setEnabled(!busy);
+        if (unlinkFolderBtn != null) unlinkFolderBtn.setEnabled(!busy);
         packBtn.setEnabled(!busy);
         if (progressPanel != null) {
             progressPanel.setVisibility(busy ? View.VISIBLE : View.GONE);
@@ -2299,9 +2392,97 @@ public class Launcher extends Activity {
         });
     }
 
-    private void pickFolder() {
+    private boolean ensureAllFilesAccess() {
+        if (hasAllFilesAccess(this)) return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                } catch (Exception ignored) { }
+            }
+        } else {
+            requestPermissions(new String[]{ android.Manifest.permission.READ_EXTERNAL_STORAGE }, REQ_STORAGE_PERM);
+        }
+        showStatus(R.string.status_perm_needed);
+        return false;
+    }
+
+    private void promptRegrantStorageAccess(File saved) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.status_perm_regrant_title)
+                .setMessage(getString(R.string.status_perm_regrant_msg, saved.getAbsolutePath()))
+                .setPositiveButton(R.string.status_perm_regrant_btn, (d, w) -> ensureAllFilesAccess())
+                .setNegativeButton(R.string.btn_cancel, (d, w) -> { pendingStartGame = false; })
+                .show();
+    }
+
+    private void launchFolderPicker() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         startActivityForResult(i, PICK_FOLDER);
+    }
+
+    private void pickFolder() {
+        if (!ensureAllFilesAccess()) {
+            pendingPickFolder = true;
+            return;
+        }
+        launchFolderPicker();
+    }
+
+    private void promptManualGamePath() {
+        if (!ensureAllFilesAccess()) {
+            pendingManualPath = true;
+            return;
+        }
+        File saved = savedExternalGameDir(this);
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setHint(R.string.manual_folder_hint);
+        input.setText(saved != null ? saved.getAbsolutePath() : getString(R.string.manual_folder_hint));
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.manual_folder_title)
+                .setMessage(R.string.manual_folder_msg)
+                .setView(input)
+                .setPositiveButton(R.string.manual_folder_save, (d, w) -> {
+                    String raw = input.getText() != null ? input.getText().toString().trim() : "";
+                    if (!raw.isEmpty()) selectInPlaceFolder(new File(raw));
+                })
+                .setNegativeButton(R.string.btn_cancel, null)
+                .show();
+    }
+
+    /** SAFETY: Only clears the saved preference — NEVER deletes any files on disk. */
+    private void unlinkExternalFolder() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_GAME_DATA_DIR).apply();
+        permPromptedOnResume = false;
+        updateSettingButtons();
+        refresh();
+        showStatus(R.string.status_folder_unlinked);
+    }
+
+    /** Validates an existing PC game folder in-place (zero files copied). */
+    private void selectInPlaceFolder(File candidate) {
+        showStatus(getString(R.string.status_folder_validating, candidate.getAbsolutePath()));
+        new Thread(() -> {
+            File root = GameImporter.findRootFile(candidate);
+            ui.post(() -> {
+                if (root == null) {
+                    showStatus(R.string.imp_missing_files);
+                    return;
+                }
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(PREF_GAME_DATA_DIR, root.getAbsolutePath())
+                        .apply();
+                permPromptedOnResume = false;
+                updateSettingButtons();
+                refresh();
+                showStatus(getString(R.string.status_folder_linked, root.getAbsolutePath()));
+            });
+        }, "validate-folder").start();
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
@@ -2356,22 +2537,11 @@ public class Launcher extends Activity {
         }
         if (req != PICK_FOLDER || res != RESULT_OK || data == null || data.getData() == null) return;
         Uri tree = data.getData();
-        setBusy(true);
-        File dest = bestImportDir(this);
-        importer = new GameImporter(this, dest, (file, done, total, bps) -> ui.post(() -> {
-            bar.setProgress(total > 0 ? (int) (done * 1000 / total) : 0);
-            String rate = bps > 0 ? String.format(Locale.ROOT, " (%.0f MB/s)", bps / 1e6) : "";
-            showStatus(getString(R.string.progress_copying, file, done / 1e9, total / 1e9, rate));
-        }));
-        new Thread(() -> {
-            GameImporter.Result r = importer.importTree(tree);
-            ui.post(() -> {
-                importer = null;
-                setBusy(false);
-                refresh();
-                if (!r.ok || !GameImporter.installed(gameDir(this))) showStatus(r.message);
-                else showStatus(getString(R.string.status_ready_to_play, r.message));
-            });
-        }, "import").start();
+        String path = GameImporter.resolveTreeUriToPath(tree);
+        if (path == null) {
+            showStatus(R.string.status_saf_unsupported);
+            return;
+        }
+        selectInPlaceFolder(new File(path));
     }
 }
