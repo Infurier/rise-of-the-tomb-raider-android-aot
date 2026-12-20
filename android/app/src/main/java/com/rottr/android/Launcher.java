@@ -127,6 +127,7 @@ public class Launcher extends Activity {
     private long lastNavTime;
     private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private IceRow openExpBtn, expEnabledBtn, expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expResetBtn;
+    private IceRow camModeBtn, exploreSensBtn, aimSensBtn;
     private UserPrefs userPrefs;
     private TextView expHintView;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
@@ -557,6 +558,31 @@ public class Launcher extends Activity {
             r.invalidate();
         }
         expEnabledBtn.invalidate();
+        if (camModeBtn != null) {
+            boolean tp = "mouse_trackpad".equals(up.cameraMode);
+            String cmLbl = getString(tp ? R.string.cam_mode_trackpad : R.string.cam_mode_stick);
+            camModeBtn.valueText = cmLbl;
+            camModeBtn.valueSprite = null;
+            camModeBtn.liveValue = true;
+            camModeBtn.setText(getString(R.string.label_cam_mode) + ": " + cmLbl);
+            camModeBtn.invalidate();
+
+            String esLbl = String.format(Locale.ROOT, "%.2fx", up.exploreSensitivity);
+            exploreSensBtn.valueText = esLbl;
+            exploreSensBtn.valueSprite = null;
+            exploreSensBtn.liveValue = true;
+            exploreSensBtn.setText(getString(R.string.label_explore_sens) + ": " + esLbl);
+            exploreSensBtn.setAlpha(tp ? 1f : 0.55f);
+            exploreSensBtn.invalidate();
+
+            String asLbl = String.format(Locale.ROOT, "%.2fx", up.aimSensitivity);
+            aimSensBtn.valueText = asLbl;
+            aimSensBtn.valueSprite = null;
+            aimSensBtn.liveValue = true;
+            aimSensBtn.setText(getString(R.string.label_aim_sens) + ": " + asLbl);
+            aimSensBtn.setAlpha(tp ? 1f : 0.55f);
+            aimSensBtn.invalidate();
+        }
         if (expHintView != null) {
             expHintView.setText(getString(R.string.exp_hint, UserPrefs.fileIn(userDir(this)).getAbsolutePath()));
         }
@@ -1842,6 +1868,9 @@ public class Launcher extends Activity {
             }
         });
         touchBtn = featureButton(0, v -> showStatus(getString(R.string.setting_touch, getString(R.string.touch_on))));
+        camModeBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cameraMode = UserPrefs.cycle(u.cameraMode, UserPrefs.CAMERA_MODES, 1); saveUserPrefs(); });
+        exploreSensBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.exploreSensitivity = UserPrefs.cycleFloat(u.exploreSensitivity, UserPrefs.SENS_OPTIONS, 1); saveUserPrefs(); });
+        aimSensBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.aimSensitivity = UserPrefs.cycleFloat(u.aimSensitivity, UserPrefs.SENS_OPTIONS, 1); saveUserPrefs(); });
         gamepadBtn = featureButton(0, v -> {
             updateGamepadButton();
             List<InputDevice> pads = PadView.realGamepads();
@@ -1905,6 +1934,9 @@ public class Launcher extends Activity {
         setupRow(drvBtn, "ic_chip", "lbl_vulkan", R.string.label_vulkan, MODE_CHEV);
         setupRow(hudBtn, "ic_hud", "lbl_hud", R.string.label_hud, MODE_CHEV);
         setupRow(touchBtn, "ic_touch", "lbl_touch", R.string.label_touch, MODE_CHEV);
+        setupRow(camModeBtn, "ic_touch", null, R.string.label_cam_mode, MODE_CHEV);
+        setupRow(exploreSensBtn, "ic_sliders", null, R.string.label_explore_sens, MODE_CHEV);
+        setupRow(aimSensBtn, "ic_sliders", null, R.string.label_aim_sens, MODE_CHEV);
         setupRow(gamepadBtn, "ic_pad2", "lbl_gamepad", R.string.label_gamepad, MODE_RIGHT);
         setupRow(padCustomizeBtn, "ic_wrench", "lbl_customize", 0, MODE_ARROW);
         setupRow(padPopupBtn, "ic_popup", "lbl_popup", R.string.label_popup, MODE_TOGGLE);
@@ -1967,6 +1999,9 @@ public class Launcher extends Activity {
         // Controls: existing real gamepad/touch layout customization.
         LinearLayout pageControls = categoryPage();
         addFeature(pageControls, touchBtn, 96, 10);
+        addFeature(pageControls, camModeBtn, 96, 10);
+        addFeature(pageControls, exploreSensBtn, 96, 10);
+        addFeature(pageControls, aimSensBtn, 96, 10);
         // Dynamic only: real connected pad name(s) or none, never a fake pad.
         addFeature(pageControls, gamepadBtn, 96, 10);
         addFeature(pageControls, padCustomizeBtn, 96, 10);
@@ -2067,6 +2102,9 @@ public class Launcher extends Activity {
         cyclers.put(hudBtn, d -> togglePref(PREF_HUD, true));
         cyclers.put(drvBtn, this::cycleDriver);
         cyclers.put(padPopupBtn, d -> togglePref(PREF_PAD_POPUP, true));
+        cyclers.put(camModeBtn, d -> { UserPrefs u = prefsFile(); u.cameraMode = UserPrefs.cycle(u.cameraMode, UserPrefs.CAMERA_MODES, d); saveUserPrefs(); });
+        cyclers.put(exploreSensBtn, d -> { UserPrefs u = prefsFile(); u.exploreSensitivity = UserPrefs.cycleFloat(u.exploreSensitivity, UserPrefs.SENS_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(aimSensBtn, d -> { UserPrefs u = prefsFile(); u.aimSensitivity = UserPrefs.cycleFloat(u.aimSensitivity, UserPrefs.SENS_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(expEnabledBtn, d -> { UserPrefs u = prefsFile(); u.experimentalEnabled = !u.experimentalEnabled; saveUserPrefs(); });
         cyclers.put(expRamBtn, d -> { UserPrefs u = prefsFile(); u.ramProfile = UserPrefs.cycle(u.ramProfile, UserPrefs.RAM_PROFILES, d); saveUserPrefs(); });
         cyclers.put(expVramBtn, d -> { UserPrefs u = prefsFile(); u.maxDeviceMemoryMB = UserPrefs.cycle(u.maxDeviceMemoryMB, UserPrefs.VRAM_OPTIONS, d); saveUserPrefs(); });
@@ -2084,7 +2122,7 @@ public class Launcher extends Activity {
         // (empty cache, no custom driver) are skipped live.
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, drvBtn, hudBtn)));
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
-                touchBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
+                touchBtn, camModeBtn, exploreSensBtn, aimSensBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
                 langBtn, openExpBtn, importBtn, manualPathBtn, unlinkFolderBtn, packBtn, importDrvBtn, removeDrvBtn));
         if (clearJitBtn != null) optionRows.add(clearJitBtn);

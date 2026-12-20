@@ -62,6 +62,7 @@ static int log_verbose(void)
 }
 
 void w64_log_set_force(int on) { g_log_force = on; }
+void w64_log_refresh(void) { __atomic_store_n(&g_log_verbose, -1, __ATOMIC_RELAXED); }
 
 static void log_emit(const char *fmt, va_list ap)
 {

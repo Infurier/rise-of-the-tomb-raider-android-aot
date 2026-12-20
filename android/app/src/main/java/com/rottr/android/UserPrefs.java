@@ -25,6 +25,9 @@ import java.nio.charset.StandardCharsets;
  *   RelaxedGraphicsBarriers = 0 | 1                            (default 0 -> d3d11.relaxedGraphicsBarriers)
  *   MemoryDefrag          = auto | on | off                    (default auto -> dxvk.enableMemoryDefrag)
  *   DxvkChunkSizeMB       = auto | 32 | 64 | 128               (default auto -> HP_DXVK_CHUNK_MB)
+ *   CameraMode            = virtual_stick | mouse_trackpad     (default virtual_stick; always active)
+ *   ExploreSensitivity    = 0.25..3.0                          (default 1.0)
+ *   AimSensitivity        = 0.25..3.0                          (default 0.75)
  *
  * When ExperimentalEnabled=0, native ignores the manual overrides and applies
  * the safe RAM-auto baseline (1536 MB / 32 MB chunks on <=6.5 GiB, 2048 MB / 64 MB chunks on <=9 GiB).
@@ -39,6 +42,8 @@ final class UserPrefs {
     static final int[] MESA_CACHE_OPTIONS = {128, 256, 512};
     static final String[] TRI_OPTIONS = {"auto", "on", "off"};
     static final String[] CHUNK_OPTIONS = {"auto", "32", "64", "128"};
+    static final String[] CAMERA_MODES = {"virtual_stick", "mouse_trackpad"};
+    static final float[] SENS_OPTIONS = {0.25f, 0.50f, 0.75f, 1.00f, 1.25f, 1.50f, 2.00f, 2.50f, 3.00f};
 
     boolean experimentalEnabled = false;
     String ramProfile = "auto";
@@ -52,6 +57,9 @@ final class UserPrefs {
     boolean relaxedGraphicsBarriers = false;
     String memoryDefrag = "auto";
     String dxvkChunkSizeMB = "auto";
+    String cameraMode = "virtual_stick";
+    float exploreSensitivity = 1.0f;
+    float aimSensitivity = 0.75f;
 
     static File fileIn(File userDir) {
         return new File(userDir, FILE_NAME);
@@ -97,6 +105,28 @@ final class UserPrefs {
         for (int k = 0; k < opts.length; k++) if (opts[k] == cur) { i = k; break; }
         int n = opts.length;
         return opts[(i + dir + n) % n];
+    }
+
+    private static float parseFloatClamped(String raw, float min, float max, float fallback) {
+        if (raw == null) return fallback;
+        try {
+            float v = Float.parseFloat(raw.trim());
+            if (Float.isNaN(v) || Float.isInfinite(v)) return fallback;
+            return Math.max(min, Math.min(max, v));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    static float cycleFloat(float cur, float[] opts, int dir) {
+        int best = 0;
+        float bestD = Float.MAX_VALUE;
+        for (int k = 0; k < opts.length; k++) {
+            float d = Math.abs(opts[k] - cur);
+            if (d < bestD) { bestD = d; best = k; }
+        }
+        int n = opts.length;
+        return opts[(best + dir + n) % n];
     }
 
     static UserPrefs load(File file) {
@@ -162,6 +192,15 @@ final class UserPrefs {
             case "DxvkChunkSizeMB":
                 dxvkChunkSizeMB = pick(value, CHUNK_OPTIONS, "auto");
                 break;
+            case "CameraMode":
+                cameraMode = pick(value, CAMERA_MODES, "virtual_stick");
+                break;
+            case "ExploreSensitivity":
+                exploreSensitivity = parseFloatClamped(value, 0.25f, 3.0f, 1.0f);
+                break;
+            case "AimSensitivity":
+                aimSensitivity = parseFloatClamped(value, 0.25f, 3.0f, 0.75f);
+                break;
             default:
                 break;
         }
@@ -197,7 +236,12 @@ final class UserPrefs {
              + "# DXVK memory defragmentation: auto | on | off\n"
              + "MemoryDefrag=" + memoryDefrag + "\n\n"
              + "# DXVK max memory chunk size (MB): auto | 32 | 64 | 128 (auto: 32 on 6gb, 64 on 8gb)\n"
-             + "DxvkChunkSizeMB=" + dxvkChunkSizeMB + "\n";
+             + "DxvkChunkSizeMB=" + dxvkChunkSizeMB + "\n\n"
+             + "# Touch camera look mode (always active, independent of ExperimentalEnabled): virtual_stick | mouse_trackpad\n"
+             + "CameraMode=" + cameraMode + "\n\n"
+             + "# Mouse trackpad sensitivity (0.25..3.0, linear zero-accel)\n"
+             + "ExploreSensitivity=" + String.format(java.util.Locale.ROOT, "%.2f", exploreSensitivity) + "\n"
+             + "AimSensitivity=" + String.format(java.util.Locale.ROOT, "%.2f", aimSensitivity) + "\n";
     }
 
     boolean save(File file) {
@@ -233,6 +277,9 @@ final class UserPrefs {
         i.putExtra("exp_relaxed_barriers", relaxedGraphicsBarriers);
         i.putExtra("exp_mem_defrag", memoryDefrag);
         i.putExtra("exp_chunk_mb", dxvkChunkSizeMB);
+        i.putExtra("touch_cam_mode", cameraMode);
+        i.putExtra("touch_explore_sens", exploreSensitivity);
+        i.putExtra("touch_aim_sens", aimSensitivity);
     }
 
     static UserPrefs fromIntent(Intent in, File prefsFile) {
@@ -250,6 +297,9 @@ final class UserPrefs {
         if (in.hasExtra("exp_relaxed_barriers")) p.relaxedGraphicsBarriers = in.getBooleanExtra("exp_relaxed_barriers", p.relaxedGraphicsBarriers);
         if (in.hasExtra("exp_mem_defrag")) p.memoryDefrag = pick(in.getStringExtra("exp_mem_defrag"), TRI_OPTIONS, p.memoryDefrag);
         if (in.hasExtra("exp_chunk_mb")) p.dxvkChunkSizeMB = pick(in.getStringExtra("exp_chunk_mb"), CHUNK_OPTIONS, p.dxvkChunkSizeMB);
+        if (in.hasExtra("touch_cam_mode")) p.cameraMode = pick(in.getStringExtra("touch_cam_mode"), CAMERA_MODES, p.cameraMode);
+        if (in.hasExtra("touch_explore_sens")) p.exploreSensitivity = Math.max(0.25f, Math.min(3.0f, in.getFloatExtra("touch_explore_sens", p.exploreSensitivity)));
+        if (in.hasExtra("touch_aim_sens")) p.aimSensitivity = Math.max(0.25f, Math.min(3.0f, in.getFloatExtra("touch_aim_sens", p.aimSensitivity)));
         return p;
     }
 
@@ -265,6 +315,9 @@ final class UserPrefs {
                 + ", tiler=" + tilerMode
                 + ", relaxed=" + relaxedGraphicsBarriers
                 + ", defrag=" + memoryDefrag
-                + ", chunk=" + dxvkChunkSizeMB + "}";
+                + ", chunk=" + dxvkChunkSizeMB
+                + ", cam=" + cameraMode
+                + ", expSens=" + exploreSensitivity
+                + ", aimSens=" + aimSensitivity + "}";
     }
 }

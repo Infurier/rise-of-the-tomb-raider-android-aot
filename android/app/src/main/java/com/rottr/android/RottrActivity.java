@@ -258,6 +258,7 @@ public class RottrActivity extends SDLActivity {
     static native void nativeSetPad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
     static native void nativeTap(float x, float y);
     static native void nativeKey(int vk, boolean down);
+    static native void nativeMouseDelta(int dx, int dy);
     static native long[] nativeBootStats();
     static native long[] nativeHudStats();
     static native int nativeRumbleAmplitude();
@@ -546,6 +547,13 @@ public class RottrActivity extends SDLActivity {
                 : prefs.getBoolean(Launcher.PREF_PAD_POPUP, true);
         if (mLayout != null) {
             padView = new PadView(this, 1f); // visible unless a real external pad is proven below
+            {
+                String userExtra0 = in != null ? in.getStringExtra("user_dir") : null;
+                File user0 = userExtra0 != null ? new File(userExtra0) : Launcher.userDir(this);
+                UserPrefs up0 = UserPrefs.fromIntent(in, UserPrefs.fileIn(user0));
+                padView.setCameraConfig("mouse_trackpad".equals(up0.cameraMode),
+                        up0.exploreSensitivity, up0.aimSensitivity);
+            }
             if (Launcher.LOG) Log.i("ROTTRRecomp", "[touch] native-touch-v2 touch-gamepad-hide-v1 ice-hud=1 ice-popup=1");
             mLayout.addView(padView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

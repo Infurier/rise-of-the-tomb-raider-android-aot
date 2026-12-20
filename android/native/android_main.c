@@ -149,6 +149,8 @@ static void env_from_property(void)
         setenv(t, eq + 1, 1);
         /* loggers-off-v1: debug env echo removed */
     }
+    /* Re-evaluate W64_LOG in core.c: nativeTouchLog() may have latched it 0 before SDL_main. */
+    w64_log_refresh();
 }
 
 static int g_rc = -1;
@@ -692,6 +694,14 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeKey(JNIEnv *en
     (void)env; (void)cls;
     w64_log("[input] nativeKey vk=%#x down=%d", vk, down ? 1 : 0);
     if (vk) w64_user32_key((int)vk, down ? 1 : 0);
+}
+
+/* Hybrid touch trackpad / future gyro: linear raw mouse deltas into WM_INPUT + DirectInput SysMouse.
+ * w64_user32_raw_mouse() is mutex/atomic safe across Android UI and guest threads. */
+JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeMouseDelta(JNIEnv *env, jclass cls, jint dx, jint dy)
+{
+    (void)env; (void)cls;
+    if (dx || dy) w64_user32_raw_mouse((int)dx, (int)dy, 0, 0);
 }
 
 static int vk_from_scancode(int sc)

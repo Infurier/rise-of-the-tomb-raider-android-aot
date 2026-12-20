@@ -197,6 +197,11 @@
     <string name="label_exp_relaxed">Relaxed Barriers</string>
     <string name="label_exp_defrag">Memory Defrag</string>
     <string name="label_exp_chunk">DXVK Chunk Size</string>
+    <string name="label_cam_mode">Camera Look Mode</string>
+    <string name="cam_mode_stick">Virtual Stick</string>
+    <string name="cam_mode_trackpad">Mouse Trackpad</string>
+    <string name="label_explore_sens">Explore Sensitivity</string>
+    <string name="label_aim_sens">Aim Sensitivity</string>
     <string name="btn_exp_reset">Reset Experimental Defaults</string>
     <string name="exp_hint">Synced with %1$s\nWhen Experimental Overrides is Off, safe RAM-auto defaults are used (1536 MB on 6 GB, 2048 MB on 8 GB). External edits reload on resume.</string>
     <string name="exp_reset_done">Experimental preferences reset to safe defaults.</string>

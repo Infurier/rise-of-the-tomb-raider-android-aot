@@ -184,7 +184,29 @@ public class PadView extends View {
     private final RectF[] weaponCells = {new RectF(), new RectF(), new RectF(), new RectF()};
     private final SparseArray<Integer> owner = new SparseArray<>();
     private final SparseArray<float[]> emptyStart = new SparseArray<>(); // NAV tap tracking, per pointer
+    // Hybrid mouse_trackpad mode (gameplay only; NAV keeps tap-to-click):
+    // Track last X/Y per pointerId so adding/lifting a finger in 3-finger claw never whips the camera.
+    private boolean trackpadMode;
+    private float exploreSens = 1.0f, aimSens = 0.75f;
+    private float trackRemX, trackRemY;
+    private final SparseArray<float[]> lastTrackPos = new SparseArray<>();
     private int held, pulseBits;
+
+    void setCameraConfig(boolean trackpad, float explore, float aim) {
+        this.trackpadMode = trackpad;
+        this.exploreSens = Math.max(0.25f, Math.min(3.0f, explore));
+        this.aimSens = Math.max(0.25f, Math.min(3.0f, aim));
+        if (trackpad) { rx = ry = 0; }
+        lastTrackPos.clear();
+        trackRemX = trackRemY = 0;
+        invalidate();
+    }
+
+    private boolean canTrackPointer(int h, float x) {
+        if (!trackpadMode || state != STATE_GAME) return false;
+        if (h == OWN_CAMERA || h == C_AIM || h == C_FIRE) return true;
+        return h == OWN_EMPTY && getWidth() > 0 && x >= getWidth() * 0.45f;
+    }
     private final boolean[] vkDown = new boolean[256];
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable weaponTimeout = () -> {
@@ -1067,7 +1089,8 @@ public class PadView extends View {
         if (state == s) return;
         state = s; weaponOpen = false;
         handler.removeCallbacks(weaponTimeout);
-        owner.clear(); emptyStart.clear(); lx = ly = rx = ry = 0; pulseBits = 0;
+        owner.clear(); emptyStart.clear(); lastTrackPos.clear(); trackRemX = trackRemY = 0;
+        lx = ly = rx = ry = 0; pulseBits = 0;
         log("state=" + (s == STATE_NAV ? "nav" : "game") + " (" + why + ")");
         recompute();
     }
@@ -1076,13 +1099,18 @@ public class PadView extends View {
     private void pruneHidden() {
         for (int i = owner.size() - 1; i >= 0; i--) {
             Integer o = owner.valueAt(i);
-            if (o != null && o >= 0 && !visible(o)) owner.put(owner.keyAt(i), OWN_EMPTY);
+            if (o != null && o >= 0 && !visible(o)) {
+                int pid = owner.keyAt(i);
+                owner.put(pid, OWN_EMPTY);
+                lastTrackPos.remove(pid);
+            }
         }
     }
 
     public void clearInput(String why) {
         boolean was = held != 0 || owner.size() > 0;
-        owner.clear(); emptyStart.clear(); lx = ly = rx = ry = 0; pulseBits = 0;
+        owner.clear(); emptyStart.clear(); lastTrackPos.clear(); trackRemX = trackRemY = 0;
+        lx = ly = rx = ry = 0; pulseBits = 0;
         weaponOpen = false;
         handler.removeCallbacks(weaponTimeout);
         handler.removeCallbacks(pulseClear);
@@ -1177,6 +1205,7 @@ public class PadView extends View {
             if (h != OWN_EMPTY && owned(h)) h = OWN_EMPTY; // one pointer per control/stick
             if (h == OWN_EMPTY) emptyStart.put(id, new float[]{x, y, e.getEventTime()});
             owner.put(id, h);
+            if (canTrackPointer(h, x)) lastTrackPos.put(id, new float[]{x, y});
             if (h == OWN_CHIP) {
                 weaponOpen = true;
                 handler.removeCallbacks(weaponTimeout);
@@ -1203,7 +1232,9 @@ public class PadView extends View {
             return true;
         }
         case MotionEvent.ACTION_MOVE:
-            if (moveSticks(e)) recompute();
+            boolean stickChanged = moveSticks(e);
+            if (trackpadMode && state == STATE_GAME) emitTrackpadDeltas(e);
+            if (stickChanged) recompute();
             return true;
         case MotionEvent.ACTION_CANCEL:
             clearInput("touch cancel");
@@ -1211,7 +1242,7 @@ public class PadView extends View {
         case MotionEvent.ACTION_UP: case MotionEvent.ACTION_POINTER_UP: {
             Integer h = owner.get(id);
             float[] st = emptyStart.get(id);
-            owner.remove(id); emptyStart.remove(id);
+            owner.remove(id); emptyStart.remove(id); lastTrackPos.remove(id);
             if (h == null) { recompute(); return true; }
             if (h == OWN_MOVE) lx = ly = 0;
             else if (h == OWN_CAMERA) rx = ry = 0;
@@ -1241,6 +1272,7 @@ public class PadView extends View {
         for (int i = 0; i < e.getPointerCount(); i++) {
             Integer h = owner.get(e.getPointerId(i));
             if (h == null || (h != OWN_MOVE && h != OWN_CAMERA)) continue;
+            if (h == OWN_CAMERA && trackpadMode && state == STATE_GAME) continue;
             boolean mv = h == OWN_MOVE;
             float cx = mv ? moveCx : camCx, cy = mv ? moveCy : camCy, r = mv ? moveR : camR;
             float dx = (e.getX(i) - cx) / r, dy = (e.getY(i) - cy) / r;
@@ -1250,6 +1282,32 @@ public class PadView extends View {
             else if (dx != rx || -dy != ry) { rx = dx; ry = -dy; changed = true; }
         }
         return changed;
+    }
+
+    /** Linear zero-accel raw mouse deltas across all active look pointers (per-pointerId tracking). */
+    private void emitTrackpadDeltas(MotionEvent e) {
+        float sumDx = 0f, sumDy = 0f;
+        for (int i = 0; i < e.getPointerCount(); i++) {
+            int pid = e.getPointerId(i);
+            float[] prev = lastTrackPos.get(pid);
+            if (prev == null) continue;
+            float x = e.getX(i), y = e.getY(i);
+            sumDx += x - prev[0];
+            sumDy += y - prev[1];
+            prev[0] = x;
+            prev[1] = y;
+        }
+        if (sumDx == 0f && sumDy == 0f) return;
+        float sens = aiming() ? aimSens : exploreSens;
+        trackRemX += sumDx * sens;
+        trackRemY += sumDy * sens;
+        int ix = (int) trackRemX;
+        int iy = (int) trackRemY;
+        if (ix != 0 || iy != 0) {
+            trackRemX -= ix;
+            trackRemY -= iy;
+            try { RottrActivity.nativeMouseDelta(ix, iy); } catch (Throwable ignored) { }
+        }
     }
 
     private void recompute() {

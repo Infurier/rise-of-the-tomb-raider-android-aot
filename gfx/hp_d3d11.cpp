@@ -24,6 +24,7 @@ extern "C" {
 extern char w64_userdir[1024];
 void w64_log(const char* fmt, ...);
 void w64_log_error(const char* fmt, ...);
+void w64_log_always(const char* fmt, ...);
 int w64_log_enabled(void);
 void* hp_wsi_host_open(uint32_t w, uint32_t h);
 void* hp_wsi_window_handle(void);
@@ -336,11 +337,11 @@ extern "C" uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t* a) {
                 w64_log("[tex] #%lu %ux%u mips %u arr %u fmt %u bind %#x  (sum ~%lu MB of px)", n, d->Width, d->Height, d->MipLevels,
                         d->ArraySize, unsigned(d->Format), d->BindFlags, bytes / 1024);
         }
-        // Phase 1D opt-in RT precision inventory (active only when W64_LOG=1 AND ROTTR_LOG_RT=1).
+        // Phase 1D opt-in RT precision inventory (active when ROTTR_LOG_RT=1; no adb setprop needed).
         static int rt_log_on = -1;
         if (rt_log_on < 0) {
             const char* e = getenv("ROTTR_LOG_RT");
-            rt_log_on = (e && !strcmp(e, "1") && w64_log_enabled()) ? 1 : 0;
+            rt_log_on = (e && !strcmp(e, "1")) ? 1 : 0;
         }
         if (rt_log_on && d && (d->BindFlags & D3D11_BIND_RENDER_TARGET)) {
             unsigned fmt = unsigned(d->Format);
@@ -364,9 +365,9 @@ extern "C" uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t* a) {
                     if (!found && nseen < 256) { seen[nseen++] = key; fresh = true; }
                 }
                 if (fresh)
-                    w64_log("[rt-inv] %s %ux%u mips=%u arr=%u ms=%u bind=%#x misc=%#x",
-                            fname, d->Width, d->Height, d->MipLevels, d->ArraySize,
-                            d->SampleDesc.Count, d->BindFlags, d->MiscFlags);
+                    w64_log_always("[rt-inv] %s %ux%u mips=%u arr=%u ms=%u bind=%#x misc=%#x",
+                                   fname, d->Width, d->Height, d->MipLevels, d->ArraySize,
+                                   d->SampleDesc.Count, d->BindFlags, d->MiscFlags);
             }
         }
         uint64_t r = call();
