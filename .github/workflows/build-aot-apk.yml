@@ -247,8 +247,8 @@ jobs:
           grep -m1 -F 'loggers-off-v2' /tmp/libmain.strings
           grep -m1 -F 'loggers-off-v2' /tmp/libmain19.strings
           grep -m1 -F 'DXVK_LOG_LEVEL' /tmp/dex.strings
-          grep -m1 -F '[gfx] gfx-real-v2 preset=' /tmp/libmain.strings
-          grep -m1 -F '[gfx] gfx-real-v2 preset=' /tmp/libmain19.strings
+          grep -m1 -F '[gfx] gfx-real-v3 preset=' /tmp/libmain.strings
+          grep -m1 -F '[gfx] gfx-real-v3 preset=' /tmp/libmain19.strings
           ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain.strings
           ! grep -q -F 'wrote rottr_config.ini' /tmp/libmain19.strings
           grep -m1 -F 'stretch-off-v1-opt-in' /tmp/libmain19.strings

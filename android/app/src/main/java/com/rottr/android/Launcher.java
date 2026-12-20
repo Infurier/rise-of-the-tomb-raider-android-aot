@@ -63,7 +63,7 @@ public class Launcher extends Activity {
     static final String PREF_AA = "aa_mode";       // gfx-clarity-v1 off | fxaa | smaa, default smaa
     static final String PREF_MOTION_BLUR = "motion_blur"; // gfx-clarity-v1, default off
     static final String PREF_DOF = "depth_of_field";      // gfx-clarity-v1, default off
-    static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
+    static final String PREF_PRESET = "gfx_preset"; // perfplus | low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 40 | 60 | 90 | 120
     static final String PREF_TOUCH = "touch_mode"; // legacy only, deleted: touch is always on
     static final String PREF_HUD = "hud_on";       // boolean, default on
@@ -342,7 +342,8 @@ public class Launcher extends Activity {
 
         String preset = p.getString(PREF_PRESET, defaultPreset());
         int pStr = R.string.preset_low;
-        if ("balanced".equals(preset)) pStr = R.string.preset_balanced;
+        if ("perfplus".equals(preset)) pStr = R.string.preset_perfplus;
+        else if ("balanced".equals(preset)) pStr = R.string.preset_balanced;
         else if ("high".equals(preset)) pStr = R.string.preset_high;
         presetBtn.setText(getString(R.string.setting_preset, getString(pStr)));
         presetBtn.valueText = getString(pStr);
@@ -787,7 +788,7 @@ public class Launcher extends Activity {
     }
 
     private void cyclePreset(int dir) {
-        cycleStringPref(PREF_PRESET, defaultPreset(), new String[]{"low", "balanced", "high"}, dir);
+        cycleStringPref(PREF_PRESET, defaultPreset(), new String[]{"perfplus", "low", "balanced", "high"}, dir);
     }
 
     private void cycleRes(int dir) {

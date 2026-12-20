@@ -13,6 +13,7 @@
     <string name="btn_copy_log">Copy Runtime Log</string>
     <string name="btn_export_log">Export Log to Download</string>
     <string name="setting_preset">Preset: %1$s</string>
+    <string name="preset_perfplus">Performance+</string>
     <string name="preset_low">Low</string>
     <string name="preset_balanced">Balanced</string>
     <string name="preset_high">High</string>

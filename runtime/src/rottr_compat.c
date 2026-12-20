@@ -51,7 +51,7 @@ void rottr_purge_forced_gfx(void)
     w64_log_error("[core] core-only-v1: purged %d previously forced graphics registry values", n);
 }
 
-/* gfx-real-v1: launcher preset -> the game's REAL registry.
+/* gfx-real-v3: launcher preset -> the game's REAL registry.
  *
  * Evidence, no exe analysis: the launcher used to seed an RE Engine INI
  * with no proven ROTTR consumer, while device logs show the game reading
@@ -60,25 +60,30 @@ void rottr_purge_forced_gfx(void)
  * (Low writes Texture/Filtering/DOF/Motion/Vignette/Foliage/SSR/TressFX
  * 0, LOD 1; the next step writes 1s and LOD 2; the game default was
  * Texture 2, Filtering 2, Shadow 2, SoftShadow 1, Tessellation 1).
+ * The 2026-12-20 [gfxreg] live snapshot on Adreno 740 additionally
+ * verified AmbientOcclusionQuality (1/2), SpecularReflectionQuality (0),
+ * ScreenEffects (1), Bloom (0/1), LensFlares (1) and HighPrecisionRT (1).
+ * ScreenSpaceContactShadows was NOT queried by ROTTR.exe and is omitted.
+ *
  * Menu lists (PC Gamer / Custom PC Review / NVIDIA guide): Texture
  * Low/Medium/High/Very High, Filtering Trilinear/2x/4x/8x/16x, LOD
  * Low/Medium/High/Very High, Foliage Low/Medium/High, AA one selector
  * Off/FXAA/SMAA/SSAA. Every value below is inside those menu ranges.
- * No public Rise registry export proves the top indices, so the device
- * log/screenshot is the proof step; SSAA, AO above the game's own 1,
- * Specular, HighPrecisionRT and ResolutionModifier != 1000 are NOT
- * guessed. FilmGrain/VignetteBlur are clarity-hurting post effects and
- * are off in every preset.
+ * FilmGrain/VignetteBlur are clarity-hurting post effects and are off
+ * in every preset.
+ *
+ * perfplus (Feral-style Performance+): turns off AA, AO, SSR, specular
+ * reflections, screen effects, bloom, lens flares, DOF, motion blur,
+ * vignette, film grain, soft shadows, dynamic foliage, tessellation,
+ * PureHair, volumetric lighting and HighPrecisionRT, with LOD=0,
+ * TextureQuality=0 and ShadowQuality=1, while keeping TextureFiltering=4
+ * (16x AF is cheap on Adreno 740 and keeps ground/rock detail sharp).
  *
  * gfx-clarity-v1 (2026-12-15, shimmering+blurry is the blocker): AA,
  * MotionBlur and DOFQuality moved to their own authoritative launcher
  * rows, applied after the preset table below (whose FXAA/SMAA rows it
  * overwrites) whenever the clarity settings or the preset changed;
- * absent marker = defaults once. Proven values only: FXAA/SMAA 0/1,
- * SSAAQuality=0 (its nonzero enum is unproven and SSAA is a poor trade
- * against direct higher render resolution, so it is not offered),
- * MotionBlur/DOFQuality 0/1 (the game itself wrote both; the device
- * had both =1). ROTTR has no TAA, so shimmer can reduce, not vanish.
+ * absent marker = defaults once. On perfplus they are forced off.
  * In-game changes persist between launcher changes.
  *
  * Applied only when the launcher preset (or this table version)
@@ -88,37 +93,45 @@ void rottr_purge_forced_gfx(void)
 void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
 {
     const char *k = "hkcu\\software\\crystal dynamics\\rise of the tomb raider\\graphics";
-    if (!preset || (strcmp(preset, "low") && strcmp(preset, "high"))) preset = "balanced";
+    if (!preset || (strcmp(preset, "perfplus") && strcmp(preset, "low") && strcmp(preset, "high")))
+        preset = "balanced";
+    int perfplus = !strcmp(preset, "perfplus");
     int low = !strcmp(preset, "low"), high = !strcmp(preset, "high");
     int exp_on = getenv("ROTTR_EXP_ENABLED") && !strcmp(getenv("ROTTR_EXP_ENABLED"), "1");
     uint32_t tess = (exp_on && getenv("ROTTR_TESSELLATION") && !strcmp(getenv("ROTTR_TESSELLATION"), "1")) ? 1 : 0;
     uint32_t hair = (exp_on && getenv("ROTTR_PUREHAIR") && !strcmp(getenv("ROTTR_PUREHAIR"), "1")) ? 1 : 0;
-    /* GMEM-safe defaults across ALL presets (low / balanced / high):
+    /* GMEM-safe defaults across ALL presets (perfplus / low / balanced / high):
      * Tessellation=0, TressFX=0, VolumetricLighting=0 so Adreno 740 stays in
      * fast GMEM binning mode instead of falling back to slow direct mode.
      * Opt-in overrides (AllowTessellation / AllowPureHair) work via preferences.txt. */
-    /*              low balanced high */
-    struct { const char *n; uint32_t v[3]; } t[] = {
-        { "TextureQuality",         { 1, 2, 3 } }, /* Medium / High / Very High */
-        { "TextureFiltering",       { 2, 4, 4 } }, /* 4x / 16x / 16x */
-        { "LevelOfDetail",          { 1, 2, 3 } },
-        { "ShadowQuality",          { 1, 2, 2 } }, /* game default 2 kept; 3 unproven cost */
-        { "SoftShadowQuality",      { 0, 1, 1 } },
-        { "DynamicFoliage",         { 0, 1, 2 } },
-        { "Tessellation",           { tess, tess, tess } },
-        { "ScreenSpaceReflections", { 0, 1, 1 } },
-        { "TressFX",                { hair, hair, hair } },
-        { "VolumetricLighting",     { 0, 0, 0 } },
-        { "FXAA",                   { 1, 0, 0 } },
-        { "SMAA",                   { 0, 1, 1 } },
-        { "SSAAQuality",            { 0, 0, 0 } },
-        { "FilmGrain",              { 0, 0, 0 } },
-        { "VignetteBlur",           { 0, 0, 0 } },
+    /*                                  perfplus low balanced high */
+    struct { const char *n; uint32_t v[4]; } t[] = {
+        { "TextureQuality",            { 0,    1,    2,    3 } }, /* Low / Medium / High / Very High */
+        { "TextureFiltering",          { 4,    2,    4,    4 } }, /* 16x / 4x / 16x / 16x (never clamped in perfplus) */
+        { "LevelOfDetail",             { 0,    1,    2,    3 } },
+        { "ShadowQuality",             { 1,    1,    2,    2 } }, /* safe low 1 in perfplus & low; 3 unproven cost */
+        { "SoftShadowQuality",         { 0,    0,    1,    1 } },
+        { "DynamicFoliage",            { 0,    0,    1,    2 } },
+        { "Tessellation",              { tess, tess, tess, tess } },
+        { "ScreenSpaceReflections",    { 0,    0,    1,    1 } },
+        { "TressFX",                   { hair, hair, hair, hair } },
+        { "VolumetricLighting",        { 0,    0,    0,    0 } },
+        { "AmbientOcclusionQuality",   { 0,    0,    1,    1 } }, /* verified [gfxreg]: 0=Off, 1=On (2=HBAO+ left manual) */
+        { "SpecularReflectionQuality", { 0,    0,    0,    0 } }, /* verified [gfxreg]: 0 observed on device */
+        { "ScreenEffects",             { 0,    1,    1,    1 } }, /* verified [gfxreg]: 1 observed on device */
+        { "Bloom",                     { 0,    1,    1,    1 } }, /* verified [gfxreg]: 0/1 observed on device */
+        { "LensFlares",                { 0,    1,    1,    1 } }, /* verified [gfxreg]: 1 observed on device */
+        { "HighPrecisionRT",           { 0,    1,    1,    1 } }, /* verified [gfxreg]: 1; Feral keeps 1 except perfplus */
+        { "FXAA",                      { 0,    1,    0,    0 } },
+        { "SMAA",                      { 0,    0,    1,    1 } },
+        { "SSAAQuality",               { 0,    0,    0,    0 } },
+        { "FilmGrain",                 { 0,    0,    0,    0 } },
+        { "VignetteBlur",              { 0,    0,    0,    0 } },
     };
-    int col = low ? 0 : high ? 2 : 1;
+    int col = perfplus ? 0 : low ? 1 : high ? 3 : 2;
     char marker[1400], want[96], have[96] = "";
-    snprintf(marker, sizeof marker, "%s/.gfx_real_v2", w64_userdir);
-    snprintf(want, sizeof want, "gfx-real-v2:%s:t=%u:h=%u:v=0\n", preset, tess, hair);
+    snprintf(marker, sizeof marker, "%s/.gfx_real_v3", w64_userdir);
+    snprintf(want, sizeof want, "gfx-real-v3:%s:t=%u:h=%u:v=0\n", preset, tess, hair);
     FILE *mf = fopen(marker, "rb");
     if (mf) { size_t n = fread(have, 1, sizeof have - 1, mf); have[n] = 0; fclose(mf); }
     int applied = strcmp(have, want) != 0;
@@ -128,12 +141,14 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
         mf = fopen(marker, "wb");
         if (mf) { fputs(want, mf); fclose(mf); }
     }
-    /* gfx-clarity-v1: second marker, applied after the preset. */
+    /* gfx-clarity-v1: second marker, applied after the preset.
+     * perfplus forces AA, MotionBlur and DOF off regardless of launcher row. */
     const char *aa = getenv("W64_AA_MODE");
     if (!aa || (strcmp(aa, "off") && strcmp(aa, "fxaa"))) aa = "smaa";
     const char *mbe = getenv("W64_MOTION_BLUR"), *dofe = getenv("W64_DOF");
-    uint32_t mb = mbe && !strcmp(mbe, "1") ? 1 : 0;
-    uint32_t dof = dofe && !strcmp(dofe, "1") ? 1 : 0;
+    if (perfplus) aa = "off";
+    uint32_t mb = perfplus ? 0 : (mbe && !strcmp(mbe, "1") ? 1 : 0);
+    uint32_t dof = perfplus ? 0 : (dofe && !strcmp(dofe, "1") ? 1 : 0);
     char cmarker[1400], cwant[96], chave[96] = "";
     snprintf(cmarker, sizeof cmarker, "%s/.gfx_clarity_v1", w64_userdir);
     snprintf(cwant, sizeof cwant, "gfx-clarity-v1:aa=%s,mb=%u,dof=%u\n", aa, mb, dof);
@@ -161,10 +176,12 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     char stale[1500];
     snprintf(stale, sizeof stale, "%s/game_overlay/rottr_config.ini", w64_userdir); unlink(stale);
     snprintf(stale, sizeof stale, "%s/.cfg_rottr_v9", w64_userdir); unlink(stale);
-    w64_log_error("[gfx] gfx-real-v2 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u hair=%u vol=0 grain=0 vignette=0 resmod=1000",
+    w64_log_error("[gfx] gfx-real-v3 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u ao=%u ssr=%u spec=%u sfx=%u bloom=%u flare=%u hprt=%u tess=%u hair=%u vol=0 grain=0 vignette=0 resmod=1000",
                    preset, applied, clarity_applied, aa, mb, dof, sw, sh,
                    t[0].v[col], t[1].v[col], t[2].v[col], t[3].v[col],
-                   t[4].v[col], t[5].v[col], t[6].v[col], t[8].v[col]);
+                   t[4].v[col], t[5].v[col], t[10].v[col], t[7].v[col],
+                   t[11].v[col], t[12].v[col], t[13].v[col], t[14].v[col],
+                   t[15].v[col], t[6].v[col], t[8].v[col]);
 }
 
 static void ret_zero_(CPU *c) { RET(0); }
