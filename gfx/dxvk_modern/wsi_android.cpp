@@ -49,7 +49,7 @@ HMONITOR monitor() {
 uint32_t refresh() {
   const char* e = std::getenv("W64_FPS_CAP");
   int v = e ? std::atoi(e) : 60;
-  return (v == 30 || v == 60 || v == 90 || v == 120) ? uint32_t(v) : 60u;
+  return (v == 30 || v == 40 || v == 60 || v == 90 || v == 120) ? uint32_t(v) : 60u;
 }
 
 void screen(uint32_t* w, uint32_t* h) {

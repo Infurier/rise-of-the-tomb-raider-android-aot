@@ -25,6 +25,7 @@
     <string name="setting_dof">Depth of Field: %1$s</string>
     <string name="setting_fps">Frame Rate: %1$s</string>
     <string name="fps_30">30 FPS · Cooler</string>
+    <string name="fps_40">40 FPS · 120 Hz</string>
     <string name="fps_60">60 FPS</string>
     <string name="fps_90">90 FPS</string>
     <string name="fps_120">120 FPS</string>
@@ -207,6 +208,8 @@
     <string name="label_exp_tess">Tessellation Override</string>
     <string name="label_exp_hair">PureHair Override</string>
     <string name="label_exp_tso">AOT TSO Mode</string>
+    <string name="label_exp_cpu_gpu_sync">CPU/GPU Sync + ADPF</string>
+    <string name="label_exp_max_lat">Max Frame Latency</string>
     <string name="label_cam_mode">Camera Look Mode</string>
     <string name="cam_mode_stick">Virtual Stick</string>
     <string name="cam_mode_trackpad">Mouse Trackpad</string>

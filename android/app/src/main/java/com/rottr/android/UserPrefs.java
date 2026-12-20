@@ -35,6 +35,8 @@ import java.nio.charset.StandardCharsets;
  *   AllowTessellation     = 0 | 1                              (default 0 across ALL presets; opt-in test)
  *   AllowPureHair         = 0 | 1                              (default 0 across ALL presets; opt-in test)
  *   TsoMode               = 3 | 2 | 1                          (default 3 safe -> SE64_JIT_TSO; separate -t{n} cache)
+ *   CpuGpuSync            = 0 | 1                              (default 0 -> zero-spin sleep, setFrameRate, ADPF)
+ *   MaxFrameLatency       = auto | 1 | 2                       (default auto -> dxgi.maxFrameLatency)
  *   CameraMode            = virtual_stick | mouse_trackpad     (default virtual_stick; always active)
  *   ExploreSensitivity    = 0.25..3.0                          (default 1.0)
  *   AimSensitivity        = 0.25..3.0                          (default 0.75)
@@ -70,6 +72,7 @@ final class UserPrefs {
     static final String[] LOD_BIAS_OPTIONS = {"0.0", "-0.5", "0.5", "1.0"};
     static final String[] CACHED_DYN_OPTIONS = {"off", "c", "cv", "cvi"};
     static final String[] TSO_OPTIONS = {"3", "2", "1"};
+    static final String[] LATENCY_OPTIONS = {"auto", "1", "2"};
     static final String[] CAMERA_MODES = {"virtual_stick", "mouse_trackpad"};
     static final float[] SENS_OPTIONS = {0.25f, 0.50f, 0.75f, 1.00f, 1.25f, 1.50f, 2.00f, 2.50f, 3.00f};
     static final float[] SMOOTH_OPTIONS = {0.0f, 0.35f, 0.65f};
@@ -103,6 +106,8 @@ final class UserPrefs {
     boolean allowTessellation = false;
     boolean allowPureHair = false;
     String tsoMode = "3";
+    boolean cpuGpuSync = false;
+    String maxFrameLatency = "auto";
     String cameraMode = "virtual_stick";
     float exploreSensitivity = 1.0f;
     float aimSensitivity = 0.75f;
@@ -281,6 +286,12 @@ final class UserPrefs {
             case "TsoMode":
                 tsoMode = pick(value, TSO_OPTIONS, "3");
                 break;
+            case "CpuGpuSync":
+                cpuGpuSync = parseBool(value, false);
+                break;
+            case "MaxFrameLatency":
+                maxFrameLatency = pick(value, LATENCY_OPTIONS, "auto");
+                break;
             case "CameraMode":
                 cameraMode = pick(value, CAMERA_MODES, "virtual_stick");
                 break;
@@ -384,6 +395,10 @@ final class UserPrefs {
              + "AllowPureHair=" + (allowPureHair ? "1" : "0") + "\n"
              + "# AOT memory ordering (3 = full strict default, 2 = store-release only, 1 = smart TSO; separate -t{n} cache)\n"
              + "TsoMode=" + tsoMode + "\n\n"
+             + "# CPU/GPU clock sync: zero-spin sleep + ANativeWindow_setFrameRate + ADPF hint session (0 | 1)\n"
+             + "CpuGpuSync=" + (cpuGpuSync ? "1" : "0") + "\n"
+             + "# DXVK max queued frames: auto | 1 (lowest lag/coolest capped) | 2 (CPU/GPU overlap)\n"
+             + "MaxFrameLatency=" + maxFrameLatency + "\n\n"
              + "# Touch camera look mode (always active, independent of ExperimentalEnabled): virtual_stick | mouse_trackpad\n"
              + "CameraMode=" + cameraMode + "\n\n"
              + "# Mouse trackpad sensitivity (0.25..3.0, linear zero-accel)\n"
@@ -457,6 +472,8 @@ final class UserPrefs {
         i.putExtra("exp_allow_tess", allowTessellation);
         i.putExtra("exp_allow_hair", allowPureHair);
         i.putExtra("exp_tso_mode", tsoMode);
+        i.putExtra("exp_cpu_gpu_sync", cpuGpuSync);
+        i.putExtra("exp_max_latency", maxFrameLatency);
         i.putExtra("touch_cam_mode", cameraMode);
         i.putExtra("touch_explore_sens", exploreSensitivity);
         i.putExtra("touch_aim_sens", aimSensitivity);
@@ -500,6 +517,8 @@ final class UserPrefs {
         if (in.hasExtra("exp_allow_tess")) p.allowTessellation = in.getBooleanExtra("exp_allow_tess", p.allowTessellation);
         if (in.hasExtra("exp_allow_hair")) p.allowPureHair = in.getBooleanExtra("exp_allow_hair", p.allowPureHair);
         if (in.hasExtra("exp_tso_mode")) p.tsoMode = pick(in.getStringExtra("exp_tso_mode"), TSO_OPTIONS, p.tsoMode);
+        if (in.hasExtra("exp_cpu_gpu_sync")) p.cpuGpuSync = in.getBooleanExtra("exp_cpu_gpu_sync", p.cpuGpuSync);
+        if (in.hasExtra("exp_max_latency")) p.maxFrameLatency = pick(in.getStringExtra("exp_max_latency"), LATENCY_OPTIONS, p.maxFrameLatency);
         if (in.hasExtra("touch_cam_mode")) p.cameraMode = pick(in.getStringExtra("touch_cam_mode"), CAMERA_MODES, p.cameraMode);
         if (in.hasExtra("touch_explore_sens")) p.exploreSensitivity = Math.max(0.25f, Math.min(3.0f, in.getFloatExtra("touch_explore_sens", p.exploreSensitivity)));
         if (in.hasExtra("touch_aim_sens")) p.aimSensitivity = Math.max(0.25f, Math.min(3.0f, in.getFloatExtra("touch_aim_sens", p.aimSensitivity)));
@@ -538,6 +557,7 @@ final class UserPrefs {
                 + ", cdyn=" + cachedDynamicResources
                 + ", tess=" + allowTessellation + "/hair=" + allowPureHair
                 + ", tso=" + tsoMode
+                + ", sync=" + cpuGpuSync + "/lat=" + maxFrameLatency
                 + ", cam=" + cameraMode
                 + ", expSens=" + exploreSensitivity
                 + ", aimSens=" + aimSensitivity

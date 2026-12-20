@@ -90,6 +90,31 @@ void notify_gate() {
   std::lock_guard<std::mutex> l(g_gate_mu);
   g_gate_cv.notify_all();
 }
+// Opt-in SurfaceFlinger frame-rate hint (API 30+, dynamically resolved).
+// FIXED_SOURCE when capped (30/40/60/90/120), 0.0f / DEFAULT when uncapped.
+void apply_surface_frame_rate(ANativeWindow* win) {
+  if (!win) return;
+  const char* sync_e = std::getenv("ROTTR_CPU_GPU_SYNC");
+  if (!sync_e || std::atoi(sync_e) != 1) return;
+  using SetRateFn = int32_t (*)(ANativeWindow*, float, int8_t);
+  static SetRateFn fn = nullptr;
+  static bool looked_up = false;
+  if (!looked_up) {
+    looked_up = true;
+    fn = reinterpret_cast<SetRateFn>(dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate"));
+  }
+  if (!fn) return;
+  const char* e = std::getenv("W64_FPS_CAP");
+  int cap = (e && *e) ? std::atoi(e) : 0;
+  float rate = (cap == 30 || cap == 40 || cap == 60 || cap == 90 || cap == 120) ? float(cap) : 0.0f;
+  int8_t compat = (rate > 0.0f) ? 1 /* FIXED_SOURCE */ : 0 /* DEFAULT */;
+  int32_t rc = fn(win, rate, compat);
+  static bool logged = false;
+  if (!logged) {
+    logged = true;
+    w64_log_error("[adpf] ANativeWindow_setFrameRate(%.1f, compat=%d) -> %d", rate, int(compat), int(rc));
+  }
+}
 }  // namespace
 
 extern "C" {
@@ -140,6 +165,7 @@ void* hp_wsi_set_window(ANativeWindow* window) {
         g_screen_w = (uint32_t)ANativeWindow_getWidth(window);
         g_screen_h = (uint32_t)ANativeWindow_getHeight(window);
       }
+      apply_surface_frame_rate(window);
     }
     if (g_window) ANativeWindow_release(g_window);
     g_window = window;

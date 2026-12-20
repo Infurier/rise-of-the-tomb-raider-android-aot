@@ -12,6 +12,11 @@
 #include <ctime>
 #include <algorithm>
 #include <sys/stat.h>
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
@@ -770,7 +775,7 @@ static uint64_t mono_us() { return mono_ns() / 1000ull; }
 /* Precision monotonic frame pacer driven by W64_FPS_CAP (or HP_FPS_LIMIT override; 0 = uncapped).
  * Prevents 120 Hz MAILBOX displays from spinning menus/loading at 150-300 fps and heating the SoC,
  * and locks 30 FPS mode to exact 33.33 ms intervals (4x divider on 120 Hz, 2x on 60 Hz). */
-static void pace_frame_if_capped() {
+static int read_fps_cap() {
     static int cap = -2;
     if (cap == -2) {
         const char* ovr = getenv("HP_FPS_LIMIT");
@@ -782,6 +787,18 @@ static void pace_frame_if_capped() {
         }
         if (cap > 0) w64_log("[dxgi] frame pacer active: %d fps (%.2f ms)", cap, 1000.0 / cap);
     }
+    return cap;
+}
+static bool cpu_gpu_sync_enabled() {
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("ROTTR_CPU_GPU_SYNC");
+        on = (e && !strcmp(e, "1")) ? 1 : 0;
+    }
+    return on != 0;
+}
+static void pace_frame_if_capped() {
+    int cap = read_fps_cap();
     if (cap <= 0) return;
     static uint64_t next_ns = 0;
     const uint64_t period_ns = 1000000000ull / (uint64_t)cap;
@@ -791,8 +808,8 @@ static void pace_frame_if_capped() {
         return;
     }
     if (now < next_ns) {
-        if (cap <= 30) {
-            /* Zero-spin sleep at 30 FPS: avoids waking CPU cores into max-clock busy loops. */
+        if (cap <= 30 || cpu_gpu_sync_enabled()) {
+            /* Zero-spin sleep: avoids waking CPU cores into max-clock busy loops. */
             struct timespec ts;
             ts.tv_sec = (time_t)(next_ns / 1000000000ull);
             ts.tv_nsec = (long)(next_ns % 1000000000ull);
@@ -814,6 +831,106 @@ static void pace_frame_if_capped() {
     }
     next_ns += period_ns;
 }
+
+#ifdef __ANDROID__
+// Opt-in Android ADPF PerformanceHint session (ROTTR_CPU_GPU_SYNC=1).
+// Dynamically resolved from libandroid.so for API 29 minSdk compatibility.
+// Uses API 35 AWorkDuration / reportActualWorkDuration2 when available (with
+// full start-ts + total + cpu + gpu=0 fields to avoid EINVAL), falling back
+// automatically to API 33 reportActualWorkDuration if unavailable or rejected.
+struct AdpfState {
+    bool init_done = false;
+    bool use_v2 = false;
+    bool v2_checked = false;
+    void* lib = nullptr;
+    void* session = nullptr;
+    void* work_dur = nullptr;
+    int (*report_v1)(void*, int64_t) = nullptr;
+    int (*report_v2)(void*, void*) = nullptr;
+    void (*close_sess)(void*) = nullptr;
+    void (*wd_release)(void*) = nullptr;
+    void (*wd_set_start)(void*, int64_t) = nullptr;
+    void (*wd_set_total)(void*, int64_t) = nullptr;
+    void (*wd_set_cpu)(void*, int64_t) = nullptr;
+    void (*wd_set_gpu)(void*, int64_t) = nullptr;
+};
+static AdpfState g_adpf;
+static std::atomic<bool> g_adpf_closing{false};
+static std::mutex g_adpf_mu;
+static void adpf_teardown() {
+    g_adpf_closing.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(g_adpf_mu);
+    if (g_adpf.work_dur && g_adpf.wd_release) { g_adpf.wd_release(g_adpf.work_dur); g_adpf.work_dur = nullptr; }
+    if (g_adpf.session && g_adpf.close_sess) { g_adpf.close_sess(g_adpf.session); g_adpf.session = nullptr; }
+}
+static void adpf_report_frame(uint64_t start_ns, uint64_t total_ns, uint64_t active_ns) {
+    if (!cpu_gpu_sync_enabled() || g_adpf_closing.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lk(g_adpf_mu);
+    if (g_adpf_closing.load(std::memory_order_acquire)) return;
+    if (!g_adpf.init_done) {
+        g_adpf.init_done = true;
+        int cap = read_fps_cap();
+        if (cap != 30 && cap != 40 && cap != 60 && cap != 90 && cap != 120) {
+            w64_log_always("[adpf] session=skipped reason=uncapped cap=%d", cap);
+            return;
+        }
+        int64_t target_ns = 1000000000LL / (int64_t)cap;
+        int32_t tid = (int32_t)syscall(__NR_gettid);
+        g_adpf.lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+        if (!g_adpf.lib) { w64_log_always("[adpf] session=unavail reason=dlopen"); return; }
+        using GetMgrFn = void* (*)();
+        using CreateFn = void* (*)(void*, const int32_t*, size_t, int64_t);
+        auto get_mgr = reinterpret_cast<GetMgrFn>(dlsym(g_adpf.lib, "APerformanceHint_getManager"));
+        auto create_sess = reinterpret_cast<CreateFn>(dlsym(g_adpf.lib, "APerformanceHint_createSession"));
+        g_adpf.report_v1 = reinterpret_cast<int (*)(void*, int64_t)>(dlsym(g_adpf.lib, "APerformanceHint_reportActualWorkDuration"));
+        g_adpf.close_sess = reinterpret_cast<void (*)(void*)>(dlsym(g_adpf.lib, "APerformanceHint_closeSession"));
+        if (!get_mgr || !create_sess || !g_adpf.report_v1 || !g_adpf.close_sess) {
+            w64_log_always("[adpf] session=unavail reason=symbols-api33");
+            return;
+        }
+        void* mgr = get_mgr();
+        if (!mgr) { w64_log_always("[adpf] session=unavail reason=no-manager"); return; }
+        int32_t tids[1] = { tid };
+        g_adpf.session = create_sess(mgr, tids, 1, target_ns);
+        if (!g_adpf.session) { w64_log_always("[adpf] session=unavail reason=create-failed tid=%d", tid); return; }
+        using WdCreateFn = void* (*)();
+        auto wd_create = reinterpret_cast<WdCreateFn>(dlsym(g_adpf.lib, "AWorkDuration_create"));
+        g_adpf.wd_release = reinterpret_cast<void (*)(void*)>(dlsym(g_adpf.lib, "AWorkDuration_release"));
+        g_adpf.wd_set_start = reinterpret_cast<void (*)(void*, int64_t)>(dlsym(g_adpf.lib, "AWorkDuration_setWorkPeriodStartTimestampNanos"));
+        g_adpf.wd_set_total = reinterpret_cast<void (*)(void*, int64_t)>(dlsym(g_adpf.lib, "AWorkDuration_setActualTotalDurationNanos"));
+        g_adpf.wd_set_cpu = reinterpret_cast<void (*)(void*, int64_t)>(dlsym(g_adpf.lib, "AWorkDuration_setActualCpuDurationNanos"));
+        g_adpf.wd_set_gpu = reinterpret_cast<void (*)(void*, int64_t)>(dlsym(g_adpf.lib, "AWorkDuration_setActualGpuDurationNanos"));
+        g_adpf.report_v2 = reinterpret_cast<int (*)(void*, void*)>(dlsym(g_adpf.lib, "APerformanceHint_reportActualWorkDuration2"));
+        if (wd_create && g_adpf.wd_release && g_adpf.wd_set_start && g_adpf.wd_set_total
+                && g_adpf.wd_set_cpu && g_adpf.wd_set_gpu && g_adpf.report_v2) {
+            g_adpf.work_dur = wd_create();
+            if (g_adpf.work_dur) g_adpf.use_v2 = true;
+        }
+        std::atexit(adpf_teardown);
+        w64_log_always("[adpf] session=ok tid=%d cap=%d target-ns=%lld api=%d", tid, cap, (long long)target_ns, g_adpf.use_v2 ? 35 : 33);
+    }
+    if (!g_adpf.session || start_ns == 0 || active_ns == 0 || total_ns == 0) return;
+    if (g_adpf.use_v2 && g_adpf.work_dur) {
+        g_adpf.wd_set_start(g_adpf.work_dur, (int64_t)start_ns);
+        g_adpf.wd_set_total(g_adpf.work_dur, (int64_t)active_ns);
+        g_adpf.wd_set_cpu(g_adpf.work_dur, (int64_t)active_ns);
+        g_adpf.wd_set_gpu(g_adpf.work_dur, 0); // 0 = unmeasured (valid per NDK contract)
+        int rc = g_adpf.report_v2(g_adpf.session, g_adpf.work_dur);
+        if (!g_adpf.v2_checked) {
+            g_adpf.v2_checked = true;
+            if (rc != 0) {
+                w64_log_always("[adpf] reportActualWorkDuration2 rc=%d, falling back to API 33", rc);
+                g_adpf.use_v2 = false;
+                g_adpf.report_v1(g_adpf.session, (int64_t)active_ns);
+            }
+        }
+    } else if (g_adpf.report_v1) {
+        g_adpf.report_v1(g_adpf.session, (int64_t)active_ns);
+    }
+}
+#else
+static void adpf_report_frame(uint64_t, uint64_t, uint64_t) {}
+#endif
 extern "C" uint64_t hp_native_present_count(void) {
     return (uint64_t)__atomic_load_n(&g_frame, __ATOMIC_RELAXED);
 }
@@ -846,6 +963,18 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     uint64_t pf2 = mono_ns();
     if (!(flags & DXGI_PRESENT_TEST)) pace_frame_if_capped();
     uint64_t pf3 = mono_ns();
+    if (!(flags & DXGI_PRESENT_TEST)) {
+        static uint64_t adpf_prev3 = 0;
+        uint64_t gate_ns = pf1 - pf0;
+        uint64_t pace_ns = pf3 - pf2;
+        if (adpf_prev3 && pf3 > adpf_prev3 && gate_ns <= 50000000ull) {
+            uint64_t total_ns = pf3 - adpf_prev3;
+            if (total_ns <= 250000000ull && total_ns > gate_ns + pace_ns) {
+                adpf_report_frame(adpf_prev3, total_ns, total_ns - gate_ns - pace_ns);
+            }
+        }
+        adpf_prev3 = pf3;
+    }
     if (w64_log_enabled() && !(flags & DXGI_PRESENT_TEST)) { /* loggers-off-v1: no perf aggregation */
         static uint64_t prev3, win0, s_int, s_gate, s_dxvk, s_pace, m_int, m_dxvk;
         static unsigned frames;

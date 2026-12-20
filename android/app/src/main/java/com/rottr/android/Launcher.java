@@ -64,7 +64,7 @@ public class Launcher extends Activity {
     static final String PREF_MOTION_BLUR = "motion_blur"; // gfx-clarity-v1, default off
     static final String PREF_DOF = "depth_of_field";      // gfx-clarity-v1, default off
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
-    static final String PREF_FPS = "fps_cap";      // 30 | 60 | 90 | 120
+    static final String PREF_FPS = "fps_cap";      // 30 | 40 | 60 | 90 | 120
     static final String PREF_TOUCH = "touch_mode"; // legacy only, deleted: touch is always on
     static final String PREF_HUD = "hud_on";       // boolean, default on
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
@@ -127,7 +127,7 @@ public class Launcher extends Activity {
     private long lastNavTime;
     private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private IceRow openExpBtn, expEnabledBtn, expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expResetBtn;
-    private IceRow expTuAlgoBtn, expTuGmemBtn, expDxvkLogBtn, expGplBtn, expAfBtn, expLodBtn, expCdynBtn, expTessBtn, expHairBtn, expTsoBtn;
+    private IceRow expTuAlgoBtn, expTuGmemBtn, expDxvkLogBtn, expGplBtn, expAfBtn, expLodBtn, expCdynBtn, expTessBtn, expHairBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn;
     private IceRow camModeBtn, exploreSensBtn, aimSensBtn, camSmoothBtn, pitchScaleBtn, camDzBtn, tpAccelBtn;
     private IceRow gyroModeBtn, gyroSensXBtn, gyroSensYBtn, gyroDzBtn;
     private IceRow touchPresetBtn, alwaysWeaponsBtn, aimToggleBtn, hapticBtn, tapInteractBtn;
@@ -390,9 +390,9 @@ public class Launcher extends Activity {
 
         int fps = p.getInt(PREF_FPS, defaultFps());
         fpsBtn.setText(getString(R.string.setting_fps, getString(
-                fps == 30 ? R.string.fps_30 : fps == 90 ? R.string.fps_90
+                fps == 30 ? R.string.fps_30 : fps == 40 ? R.string.fps_40 : fps == 90 ? R.string.fps_90
                         : fps == 120 ? R.string.fps_120 : R.string.fps_60)));
-        fpsBtn.valueText = getString(fps == 30 ? R.string.fps_30 : fps == 90 ? R.string.fps_90
+        fpsBtn.valueText = getString(fps == 30 ? R.string.fps_30 : fps == 40 ? R.string.fps_40 : fps == 90 ? R.string.fps_90
                 : fps == 120 ? R.string.fps_120 : R.string.fps_60);
         fpsBtn.valueSprite = "val_fps_" + (fps == 30 || fps == 90 || fps == 120 ? fps : 60);
         if (winfgBtn != null) {
@@ -610,8 +610,19 @@ public class Launcher extends Activity {
         expTsoBtn.liveValue = true;
         expTsoBtn.setText(getString(R.string.label_exp_tso) + ": " + tsoLbl);
 
+        String csLbl = getString(up.cpuGpuSync ? R.string.hud_on : R.string.hud_off);
+        expCpuGpuSyncBtn.valueText = csLbl;
+        expCpuGpuSyncBtn.valueSprite = up.cpuGpuSync ? "val_on" : "val_off";
+        expCpuGpuSyncBtn.setText(getString(R.string.label_exp_cpu_gpu_sync) + ": " + csLbl);
+
+        String mlLbl = "auto".equals(up.maxFrameLatency) ? getString(R.string.exp_auto) : up.maxFrameLatency;
+        expMaxLatBtn.valueText = mlLbl;
+        expMaxLatBtn.valueSprite = null;
+        expMaxLatBtn.liveValue = true;
+        expMaxLatBtn.setText(getString(R.string.label_exp_max_lat) + ": " + mlLbl);
+
         float alpha = up.experimentalEnabled ? 1f : 0.55f;
-        for (IceRow r : new IceRow[]{expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expTuAlgoBtn, expTuGmemBtn, expDxvkLogBtn, expGplBtn, expAfBtn, expLodBtn, expCdynBtn, expTessBtn, expHairBtn, expTsoBtn}) {
+        for (IceRow r : new IceRow[]{expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expTuAlgoBtn, expTuGmemBtn, expDxvkLogBtn, expGplBtn, expAfBtn, expLodBtn, expCdynBtn, expTessBtn, expHairBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn}) {
             r.setAlpha(alpha);
             r.invalidate();
         }
@@ -810,7 +821,7 @@ public class Launcher extends Activity {
 
     private void cycleFps(int dir) {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-        int[] values = {30, 60, 90, 120};
+        int[] values = {30, 40, 60, 90, 120};
         int cur = p.getInt(PREF_FPS, defaultFps());
         int i = -1;
         for (int k = 0; k < values.length; k++) if (values[k] == cur) i = k;
@@ -2008,6 +2019,8 @@ public class Launcher extends Activity {
         expTessBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.allowTessellation = !u.allowTessellation; saveUserPrefs(); });
         expHairBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.allowPureHair = !u.allowPureHair; saveUserPrefs(); });
         expTsoBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tsoMode = UserPrefs.cycle(u.tsoMode, UserPrefs.TSO_OPTIONS, 1); saveUserPrefs(); });
+        expCpuGpuSyncBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cpuGpuSync = !u.cpuGpuSync; saveUserPrefs(); });
+        expMaxLatBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.maxFrameLatency = UserPrefs.cycle(u.maxFrameLatency, UserPrefs.LATENCY_OPTIONS, 1); saveUserPrefs(); });
         expResetBtn = featureButton(R.string.btn_exp_reset, v -> {
             userPrefs = UserPrefs.defaults();
             saveUserPrefs();
@@ -2171,6 +2184,8 @@ public class Launcher extends Activity {
         setupRow(expTessBtn, "ic_sliders", null, R.string.label_exp_tess, MODE_TOGGLE);
         setupRow(expHairBtn, "ic_sliders", null, R.string.label_exp_hair, MODE_TOGGLE);
         setupRow(expTsoBtn, "ic_gauge", null, R.string.label_exp_tso, MODE_CHEV);
+        setupRow(expCpuGpuSyncBtn, "ic_gauge", null, R.string.label_exp_cpu_gpu_sync, MODE_TOGGLE);
+        setupRow(expMaxLatBtn, "ic_chip", null, R.string.label_exp_max_lat, MODE_CHEV);
         setupRow(expResetBtn, "ic_reset", null, R.string.btn_exp_reset, MODE_ARROW);
         setupRow(packBtn, "ic_archive", "lbl_pack", 0, MODE_NONE);
         setupRow(importDrvBtn, "ic_chip", "lbl_importdrv", 0, MODE_NONE);
@@ -2316,6 +2331,8 @@ public class Launcher extends Activity {
         addFeature(pageExp, expTessBtn, 96, 10);
         addFeature(pageExp, expHairBtn, 96, 10);
         addFeature(pageExp, expTsoBtn, 96, 10);
+        addFeature(pageExp, expCpuGpuSyncBtn, 96, 10);
+        addFeature(pageExp, expMaxLatBtn, 96, 10);
         addFeature(pageExp, expResetBtn, 96, 10);
         expHintView = new TextView(this);
         expHintView.setTextColor(CREAM_DIM);

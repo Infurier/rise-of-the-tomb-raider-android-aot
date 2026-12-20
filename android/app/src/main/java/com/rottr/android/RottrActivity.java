@@ -741,11 +741,11 @@ public class RottrActivity extends SDLActivity {
                 + " cap=" + fpsCap);
         /* core-only-v1: no perf/gfx/ZeroFG env; DXVK and game defaults. */
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
-        /* Most 120 Hz OLED panels reject 30 Hz and fall back to 120 Hz; request 60 Hz (exact 2x divider) for 30 FPS. */
+        /* Most 120 Hz OLED panels reject 30/40 Hz; request 60 Hz for 30 FPS (2x) and 120 Hz for 40 FPS (3x). */
         /* FG on: the panel must show both frames, so request twice the
-         * real cap (30 -> 60 Hz, 60 -> 120 Hz), never over 120. */
-        lp.preferredRefreshRate = winfg ? (float) Math.min(120, fpsCap * 2)
-                : (fpsCap <= 30) ? 60f : (float) fpsCap;
+         * real cap (30 -> 60 Hz, 40 -> 80/120 Hz, 60 -> 120 Hz), never over 120. */
+        lp.preferredRefreshRate = winfg ? (fpsCap == 40 ? 120f : (float) Math.min(120, fpsCap * 2))
+                : (fpsCap <= 30) ? 60f : (fpsCap == 40) ? 120f : (float) fpsCap;
         getWindow().setAttributes(lp);
 
         /* Vulkan driver selection (Auto / Bundled Turnip / System / Custom .zip/.so) */
@@ -839,6 +839,9 @@ public class RottrActivity extends SDLActivity {
         nativeSetenv("TU_DEBUG", (up.experimentalEnabled && up.tuDebugGmem) ? "gmem" : "");
         /* CPU track: SE64_JIT_TSO defaults safely to 3; cache.rs isolates -t{tso} cache files. */
         nativeSetenv("SE64_JIT_TSO", up.experimentalEnabled ? up.tsoMode : "3");
+        /* CPU/GPU clock sync + ADPF + dxgi.maxFrameLatency (strictly opt-in under ExperimentalEnabled=1). */
+        nativeSetenv("ROTTR_CPU_GPU_SYNC", (up.experimentalEnabled && up.cpuGpuSync) ? "1" : "0");
+        nativeSetenv("ROTTR_MAX_FRAME_LATENCY", up.maxFrameLatency);
         /* dual-dxvk-v1: each backend keeps its own cache location and env
          * name; 1.9 uses the same paths as the main branch. */
         File dxvkCache;

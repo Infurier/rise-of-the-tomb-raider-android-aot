@@ -865,6 +865,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         const char *sampler_af = "auto";
         const char *sampler_lod = "0.0";
         const char *cached_dyn = "off";
+        const char *max_lat = "auto";
+        int cpu_gpu_sync = (exp_on && getenv("ROTTR_CPU_GPU_SYNC") && !strcmp(getenv("ROTTR_CPU_GPU_SYNC"), "1")) ? 1 : 0;
         const char *tu_algo = (exp_on && getenv("TU_AUTOTUNE_ALGO") && !strcmp(getenv("TU_AUTOTUNE_ALGO"), "profiled")) ? "profiled" : "bandwidth";
         int tu_gmem = (exp_on && getenv("TU_DEBUG") && !strcmp(getenv("TU_DEBUG"), "gmem")) ? 1 : 0;
         const char *tso_mode = (getenv("SE64_JIT_TSO") && (!strcmp(getenv("SE64_JIT_TSO"), "1") || !strcmp(getenv("SE64_JIT_TSO"), "2"))) ? getenv("SE64_JIT_TSO") : "3";
@@ -905,6 +907,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             if (ld && (!strcmp(ld, "-0.5") || !strcmp(ld, "0.5") || !strcmp(ld, "1.0"))) sampler_lod = ld;
             const char *cd = getenv("ROTTR_CACHED_DYN");
             if (cd && (!strcmp(cd, "c") || !strcmp(cd, "cv") || !strcmp(cd, "cvi"))) cached_dyn = cd;
+            const char *ml = getenv("ROTTR_MAX_FRAME_LATENCY");
+            if (ml && (!strcmp(ml, "1") || !strcmp(ml, "2"))) max_lat = ml;
         }
         if (chunk_mb > 0) {
             char cbuf[16];
@@ -937,12 +941,14 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                     fprintf(cf, "d3d11.samplerLodBias = %s\n", sampler_lod);
                 if (strcmp(cached_dyn, "off"))
                     fprintf(cf, "d3d11.cachedDynamicResources = %s\n", cached_dyn);
+                if (strcmp(max_lat, "auto"))
+                    fprintf(cf, "dxgi.maxFrameLatency = %s\n", max_lat);
                 fclose(cf);
                 setenv("DXVK_CONFIG_FILE", confp, 0);
             }
         }
-        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=%d log-rt=%d chunk-mb=%d tiler=%s relaxed-barriers=%d defrag=%s gpl=%s af=%s lod=%s cdyn=%s tu-algo=%s tu-gmem=%d tso=%s",
-                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, mesa_mb, log_rt, chunk_mb, tiler_mode, relaxed_barriers, mem_defrag, dxvk_gpl, sampler_af, sampler_lod, cached_dyn, tu_algo, tu_gmem, tso_mode);
+        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=%d log-rt=%d chunk-mb=%d tiler=%s relaxed-barriers=%d defrag=%s gpl=%s af=%s lod=%s cdyn=%s tu-algo=%s tu-gmem=%d tso=%s lat=%s adpf=%d",
+                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, mesa_mb, log_rt, chunk_mb, tiler_mode, relaxed_barriers, mem_defrag, dxvk_gpl, sampler_af, sampler_lod, cached_dyn, tu_algo, tu_gmem, tso_mode, max_lat, cpu_gpu_sync);
     }
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
@@ -955,7 +961,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     if (g_sw < g_sh) { int t = g_sw; g_sw = g_sh; g_sh = t; }
     const char *fps_env = getenv("W64_FPS_CAP");
     int fps_cap = fps_env ? atoi(fps_env) : 60;
-    if (fps_cap != 30 && fps_cap != 60 && fps_cap != 90 && fps_cap != 120) fps_cap = 60;
+    if (fps_cap != 30 && fps_cap != 40 && fps_cap != 60 && fps_cap != 90 && fps_cap != 120) fps_cap = 60;
     const char *preset = getenv("W64_GFX_PRESET");
     if (!preset || !*preset) preset = "balanced";
     w64_user32_set_screen(g_sw, g_sh);
