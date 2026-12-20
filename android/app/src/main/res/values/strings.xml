@@ -188,10 +188,17 @@
     <string name="menu_experimental">Experimental</string>
     <string name="btn_open_experimental">Experimental (Phase 1)</string>
     <string name="label_exp_enabled">Experimental Overrides</string>
+    <string name="desc_exp_enabled">Master switch. When Off, safe defaults run: RAM-auto VRAM/threads, 512 MB Mesa cache, bandwidth GMEM autotune, t3 strict AOT, and ADPF Off. Turning On applies the overrides below.</string>
+    <string name="label_exp_tu_algo">Turnip Autotune</string>
+    <string name="desc_exp_tu_algo">Adreno GMEM tile vs. SYSMEM mode (overrides custom Turnip drivers that default to prefer_sysmem). bandwidth (default): upstream transfer-cost estimator, zero query overhead. profiled: measures each pass dynamically (~5 s warmup). prefer_gmem: strongly favors on-chip tile memory even on heavier passes — test FPS and visuals.</string>
     <string name="label_exp_chunk">DXVK Chunk Size</string>
+    <string name="desc_exp_chunk">Max Vulkan memory slab size allocated per DXVK pool. Smaller slabs cut wasted RAM and zRAM swap pressure on 6/8 GB phones (Auto: 32 MB on ≤6.5 GB, 64 MB on 8 GB).</string>
     <string name="label_exp_tso">AOT TSO Mode</string>
+    <string name="desc_exp_tso">ARM64 memory ordering for recompiled x86-64 code. t3 (Strict): safest default with full acquire/release barriers. t2 (Store-Rel): drops acquire barriers on loads for faster CPU. t1 (Smart): relaxes ordering further for max CPU speed (may cause rare glitches). Each mode uses its own -t{n} AOT cache (first switch recompiles).</string>
     <string name="label_exp_cpu_gpu_sync">CPU/GPU Sync + ADPF</string>
+    <string name="desc_exp_cpu_gpu_sync">Enables zero-spin sleep for frame caps, ANativeWindow_setFrameRate display cadence hints, and Android ADPF (APerformanceHintSession) frame deadlines. Helps hold locked 30/40/60 FPS with cooler, steadier clocks.</string>
     <string name="label_exp_max_lat">Max Frame Latency</string>
+    <string name="desc_exp_max_lat">Sets dxgi.maxFrameLatency (frames queued ahead of the GPU). Auto: DXVK default. 1: lowest input lag and coolest at locked FPS caps. 2: overlaps CPU frame N+1 with GPU frame N for higher uncapped FPS.</string>
     <string name="label_cam_mode">Camera Look Mode</string>
     <string name="cam_mode_stick">Virtual Stick</string>
     <string name="cam_mode_trackpad">Mouse Trackpad</string>

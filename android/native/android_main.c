@@ -772,6 +772,16 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     setenv("ROTTR_DXVK_EXE_PATH", "ROTTR/ROTTR.exe", 0);
 #endif
     int exp_on = getenv("ROTTR_EXP_ENABLED") && !strcmp(getenv("ROTTR_EXP_ENABLED"), "1");
+    /* Override custom Turnip drivers that default to prefer_sysmem (which
+     * disabled GMEM on 31/31 passes in Adreno 740 u_trace). Leave unset if
+     * already overridden via debug.rottrrecomp.env (env_from_property runs first). */
+    const char *tu_algo = "bandwidth";
+    if (exp_on) {
+        const char *ta = getenv("ROTTR_TU_AUTOTUNE");
+        if (ta && (!strcmp(ta, "profiled") || !strcmp(ta, "prefer_gmem")))
+            tu_algo = ta;
+    }
+    setenv("TU_AUTOTUNE_ALGO", tu_algo, 0);
     {
         const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -880,8 +890,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 setenv("DXVK_CONFIG_FILE", confp, 0);
             }
         }
-        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=512 chunk-mb=%d tso=%s lat=%s adpf=%d",
-                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, chunk_mb, tso_mode, max_lat, cpu_gpu_sync);
+        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=512 tu-algo=%s chunk-mb=%d tso=%s lat=%s adpf=%d",
+                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, tu_algo, chunk_mb, tso_mode, max_lat, cpu_gpu_sync);
     }
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");

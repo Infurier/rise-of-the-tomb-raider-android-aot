@@ -98,8 +98,11 @@ static inline float hf_argf(uint8_t (*xmm)[16], int i)
 }
 static inline void hf_retf(uint8_t (*xmm)[16], float v)
 {
-    memset(xmm[0], 0, 16);                    /* RETF: f32[1] = 0, u64[1] = 0 */
-    memcpy(xmm[0], &v, 4);
+    uint32_t bits;
+    memcpy(&bits, &v, 4);
+    uint64_t lo = (uint64_t)bits, hi = 0;       /* RETF: f32[1] = 0, u64[1] = 0 */
+    memcpy(xmm[0], &lo, 8);
+    memcpy(xmm[0] + 8, &hi, 8);
 }
 
 /* CRT/math half of the fast path. Returns 1 when `f` was one of these
@@ -127,9 +130,9 @@ static inline int hle_fast_crt(uint8_t f, uint64_t *r, uint8_t (*xmm)[16])
     case HF_SINF:   hf_retf(xmm, sinf(hf_argf(xmm, 0))); break;
     case HF_COSF:   hf_retf(xmm, cosf(hf_argf(xmm, 0))); break;
     case HF_TANF:   hf_retf(xmm, tanf(hf_argf(xmm, 0))); break;
-    case HF_FLOORF: hf_retf(xmm, floorf(hf_argf(xmm, 0))); break;
-    case HF_CEILF:  hf_retf(xmm, ceilf(hf_argf(xmm, 0))); break;
-    case HF_SQRTF:  hf_retf(xmm, sqrtf(hf_argf(xmm, 0))); break;
+    case HF_FLOORF: hf_retf(xmm, __builtin_floorf(hf_argf(xmm, 0))); break;
+    case HF_CEILF:  hf_retf(xmm, __builtin_ceilf(hf_argf(xmm, 0))); break;
+    case HF_SQRTF:  hf_retf(xmm, __builtin_sqrtf(hf_argf(xmm, 0))); break;
     case HF_EXPF:   hf_retf(xmm, expf(hf_argf(xmm, 0))); break;
     case HF_LOGF:   hf_retf(xmm, logf(hf_argf(xmm, 0))); break;
     case HF_POWF:   hf_retf(xmm, powf(hf_argf(xmm, 0), hf_argf(xmm, 1))); break;

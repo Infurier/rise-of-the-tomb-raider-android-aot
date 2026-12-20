@@ -85,6 +85,7 @@ public class TestUserPrefs {
 
             UserPrefs p = UserPrefs.load(f);
             check(p.experimentalEnabled, "ExperimentalEnabled=1 loaded");
+            check("profiled".equals(p.tuAutotuneAlgo), "TuAutotuneAlgo=profiled loaded, got " + p.tuAutotuneAlgo);
             check("auto".equals(p.dxvkChunkSizeMB), "legacy DxvkChunkSizeMB=128 falls back to auto, got " + p.dxvkChunkSizeMB);
             check("1".equals(p.tsoMode), "TsoMode=1 loaded");
             check(p.cpuGpuSync, "CpuGpuSync=1 loaded");
@@ -113,7 +114,7 @@ public class TestUserPrefs {
             check(p.save(f), "save() succeeded");
             String saved = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             Set<String> expected = new LinkedHashSet<>(Arrays.asList(
-                    "ExperimentalEnabled", "DxvkChunkSizeMB", "TsoMode", "CpuGpuSync", "MaxFrameLatency",
+                    "ExperimentalEnabled", "TuAutotuneAlgo", "DxvkChunkSizeMB", "TsoMode", "CpuGpuSync", "MaxFrameLatency",
                     "CameraMode", "ExploreSensitivity", "AimSensitivity", "CameraSmooth",
                     "CameraPitchScale", "CameraDeadzoneDp", "TrackpadAccel",
                     "GyroMode", "GyroSensX", "GyroSensY", "GyroDeadzone",
@@ -126,6 +127,10 @@ public class TestUserPrefs {
             // 3. Reload saved file and check valid chunk size + invalid fallbacks.
             UserPrefs r = UserPrefs.load(f);
             check("32".equals(r.dxvkChunkSizeMB), "DxvkChunkSizeMB=32 round-tripped");
+            r.applyKey("TuAutotuneAlgo", "prefer_gmem");
+            check("prefer_gmem".equals(r.tuAutotuneAlgo), "TuAutotuneAlgo=prefer_gmem accepted");
+            r.applyKey("TuAutotuneAlgo", "prefer_sysmem");
+            check("bandwidth".equals(r.tuAutotuneAlgo), "prefer_sysmem rejected back to bandwidth");
             r.applyKey("DxvkChunkSizeMB", "64");
             check("64".equals(r.dxvkChunkSizeMB), "DxvkChunkSizeMB=64 accepted");
             r.applyKey("TsoMode", "9");
@@ -136,6 +141,7 @@ public class TestUserPrefs {
             // 4. Defaults check.
             UserPrefs d = UserPrefs.defaults();
             check(!d.experimentalEnabled, "default ExperimentalEnabled=false");
+            check("bandwidth".equals(d.tuAutotuneAlgo), "default TuAutotuneAlgo=bandwidth");
             check("auto".equals(d.dxvkChunkSizeMB), "default DxvkChunkSizeMB=auto");
             check("3".equals(d.tsoMode), "default TsoMode=3");
             check(!d.cpuGpuSync, "default CpuGpuSync=false");
@@ -148,6 +154,6 @@ public class TestUserPrefs {
             System.out.println(fails + " FAILURES");
             System.exit(1);
         }
-        System.out.println("UserPrefs OK (5 experimental + 16 control keys, 19 legacy keys stripped)");
+        System.out.println("UserPrefs OK (6 experimental + 16 control keys, 18 legacy keys stripped)");
     }
 }

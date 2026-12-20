@@ -2418,13 +2418,49 @@ static uint64_t filetime_now(void)
     clock_gettime(CLOCK_REALTIME, &ts);
     return EPOCH_DIFF_100NS + (uint64_t)ts.tv_sec * 10000000ull + (uint64_t)ts.tv_nsec / 100;
 }
-/* 10 MHz ticks since process start, offset by one hour like a freshly booted PC */
+/* 10 MHz ticks since process start, offset by one hour like a freshly booted PC.
+ * On ARM64, read cntvct_el0 directly with a precomputed cntfrq_el0 mul-shift to
+ * avoid a vDSO clock_gettime(CLOCK_MONOTONIC) call and /100 divide on ~6k+ QPC/frame. */
+static _Atomic int g_qpc_state; /* 0 = uninit, 1 = cntvct fast path, -1 = clock_gettime fallback */
+static uint64_t g_qpc_t0;
+static uint64_t g_qpc_mult;     /* ((10_000_000 << 32) / cntfrq_el0) */
+static pthread_once_t g_qpc_once = PTHREAD_ONCE_INIT;
+
+static void qpc_init_once(void)
+{
+#if defined(__aarch64__)
+    uint64_t freq = 0, cnt = 0;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+    if (freq >= 10000000ull) {
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(cnt));
+        g_qpc_t0 = cnt;
+        g_qpc_mult = (uint64_t)((((__uint128_t)10000000ull) << 32) / freq);
+        atomic_store_explicit(&g_qpc_state, 1, memory_order_release);
+        return;
+    }
+#endif
+    g_qpc_t0 = w64_now_ns();
+    atomic_store_explicit(&g_qpc_state, -1, memory_order_release);
+}
+
 uint64_t w64_qpc(void)
 {
-    static uint64_t t0;
+    int st = atomic_load_explicit(&g_qpc_state, memory_order_acquire);
+    if (__builtin_expect(st == 0, 0)) {
+        pthread_once(&g_qpc_once, qpc_init_once);
+        st = atomic_load_explicit(&g_qpc_state, memory_order_relaxed);
+    }
+#if defined(__aarch64__)
+    if (__builtin_expect(st > 0, 1)) {
+        uint64_t cnt;
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(cnt));
+        uint64_t delta = cnt > g_qpc_t0 ? cnt - g_qpc_t0 : 0;
+        return (uint64_t)((((__uint128_t)delta) * g_qpc_mult) >> 32) + 36000000000ull;
+    }
+#endif
     uint64_t n = w64_now_ns();
-    if (!t0) t0 = n;
-    return (n - t0) / 100 + 36000000000ull;
+    uint64_t d = n > g_qpc_t0 ? n - g_qpc_t0 : 0;
+    return d / 100 + 36000000000ull;
 }
 static void QueryPerformanceCounter_(CPU *c) { wr64(A(0), w64_qpc()); RET(1); }
 static void QueryPerformanceFrequency_(CPU *c) { wr64(A(0), 10000000ull); RET(1); }

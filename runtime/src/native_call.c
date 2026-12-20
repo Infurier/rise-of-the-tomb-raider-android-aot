@@ -197,18 +197,16 @@ typedef uint64_t (*ncall_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, ui
  * avoiding 768-byte SeCpu<->CPU + XMM copy on thousands of per-frame D3D11 calls. */
 int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
 {
-    /* dxvk-modern-v2: hot COM methods live in libdxvk_d3d11.so, not
-     * libmain; the range list is a handful of entries, ready flag
-     * first so an uninitialised bridge falls to the generic path
-     * (which initialises it) instead of racing dl_iterate_phdr. */
-    if (__builtin_expect(!__atomic_load_n(&g_ranges_ready, __ATOMIC_ACQUIRE) ||
-                         !w64_ranges_code(g_ranges, g_nranges, fn), 0))
-        return 0;
     uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 13)) & 511u;
     int kind = 0;
-    if (__builtin_expect(t_kcache[ci].fn == fn, 1)) {
+    if (__builtin_expect(fn && t_kcache[ci].fn == fn, 1)) {
         kind = t_kcache[ci].kind;
     } else {
+        /* Only miss path needs range validation; a t_kcache hit was already
+         * validated when inserted after g_ranges_ready == 1. */
+        if (__builtin_expect(!__atomic_load_n(&g_ranges_ready, __ATOMIC_ACQUIRE) ||
+                             !w64_ranges_code(g_ranges, g_nranges, fn), 0))
+            return 0;
         uint32_t h = (uint32_t)((fn * 0x9E3779B97F4A7C15ull) >> (64 - KBITS));
         for (uint32_t k = 0; k < (1u << KBITS); k++, h = (h + 1) & ((1u << KBITS) - 1)) {
             uint64_t key = __atomic_load_n(&g_kinds[h].key, __ATOMIC_ACQUIRE);

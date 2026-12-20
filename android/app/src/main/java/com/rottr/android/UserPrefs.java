@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
  *
  * Kept experimental keys (all other legacy keys are ignored on load and stripped on save):
  *   ExperimentalEnabled   = 0 | 1                              (default 0)
+ *   TuAutotuneAlgo        = bandwidth | profiled | prefer_gmem (default bandwidth -> TU_AUTOTUNE_ALGO)
  *   DxvkChunkSizeMB       = auto | 32 | 64                     (default auto -> HP_DXVK_CHUNK_MB)
  *   TsoMode               = 3 | 2 | 1                          (default 3 safe -> SE64_JIT_TSO; separate -t{n} cache)
  *   CpuGpuSync            = 0 | 1                              (default 0 -> zero-spin sleep, setFrameRate, ADPF)
@@ -43,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 final class UserPrefs {
     static final String FILE_NAME = "preferences.txt";
 
+    static final String[] TU_ALGO_OPTIONS = {"bandwidth", "profiled", "prefer_gmem"};
     static final String[] CHUNK_OPTIONS = {"auto", "32", "64"};
     static final String[] TSO_OPTIONS = {"3", "2", "1"};
     static final String[] LATENCY_OPTIONS = {"auto", "1", "2"};
@@ -58,6 +60,7 @@ final class UserPrefs {
     static final float[] HAPTIC_OPTIONS = {0.0f, 0.25f, 0.50f, 0.75f};
 
     boolean experimentalEnabled = false;
+    String tuAutotuneAlgo = "bandwidth";
     String dxvkChunkSizeMB = "auto";
     String tsoMode = "3";
     boolean cpuGpuSync = false;
@@ -161,6 +164,9 @@ final class UserPrefs {
             case "ExperimentalEnabled":
                 experimentalEnabled = parseBool(value, false);
                 break;
+            case "TuAutotuneAlgo":
+                tuAutotuneAlgo = pick(value, TU_ALGO_OPTIONS, "bandwidth");
+                break;
             case "DxvkChunkSizeMB":
                 dxvkChunkSizeMB = pick(value, CHUNK_OPTIONS, "auto");
                 break;
@@ -232,6 +238,8 @@ final class UserPrefs {
              + "# When ExperimentalEnabled=0, safe RAM-auto defaults are used.\n\n"
              + "# Master switch: 0 = safe RAM-auto baseline, 1 = apply overrides below\n"
              + "ExperimentalEnabled=" + (experimentalEnabled ? "1" : "0") + "\n\n"
+             + "# Turnip GMEM autotuner (overrides prefer_sysmem): bandwidth | profiled | prefer_gmem\n"
+             + "TuAutotuneAlgo=" + tuAutotuneAlgo + "\n\n"
              + "# DXVK max memory chunk size (MB): auto | 32 | 64 (auto: 32 on 6gb, 64 on 8gb)\n"
              + "DxvkChunkSizeMB=" + dxvkChunkSizeMB + "\n\n"
              + "# AOT memory ordering (3 = full strict default, 2 = store-release only, 1 = smart TSO; separate -t{n} cache)\n"
@@ -292,6 +300,7 @@ final class UserPrefs {
 
     void writeToIntent(Intent i) {
         i.putExtra("exp_enabled", experimentalEnabled);
+        i.putExtra("exp_tu_algo", tuAutotuneAlgo);
         i.putExtra("exp_chunk_mb", dxvkChunkSizeMB);
         i.putExtra("exp_tso_mode", tsoMode);
         i.putExtra("exp_cpu_gpu_sync", cpuGpuSync);
@@ -318,6 +327,7 @@ final class UserPrefs {
         UserPrefs p = load(prefsFile);
         if (in == null) return p;
         if (in.hasExtra("exp_enabled")) p.experimentalEnabled = in.getBooleanExtra("exp_enabled", p.experimentalEnabled);
+        if (in.hasExtra("exp_tu_algo")) p.tuAutotuneAlgo = pick(in.getStringExtra("exp_tu_algo"), TU_ALGO_OPTIONS, p.tuAutotuneAlgo);
         if (in.hasExtra("exp_chunk_mb")) p.dxvkChunkSizeMB = pick(in.getStringExtra("exp_chunk_mb"), CHUNK_OPTIONS, p.dxvkChunkSizeMB);
         if (in.hasExtra("exp_tso_mode")) p.tsoMode = pick(in.getStringExtra("exp_tso_mode"), TSO_OPTIONS, p.tsoMode);
         if (in.hasExtra("exp_cpu_gpu_sync")) p.cpuGpuSync = in.getBooleanExtra("exp_cpu_gpu_sync", p.cpuGpuSync);
@@ -343,6 +353,7 @@ final class UserPrefs {
 
     @Override public String toString() {
         return "UserPrefs{exp=" + experimentalEnabled
+                + ", tu=" + tuAutotuneAlgo
                 + ", chunk=" + dxvkChunkSizeMB
                 + ", tso=" + tsoMode
                 + ", sync=" + cpuGpuSync + "/lat=" + maxFrameLatency

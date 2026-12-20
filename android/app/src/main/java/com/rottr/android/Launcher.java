@@ -126,7 +126,7 @@ public class Launcher extends Activity {
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
     private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
-    private IceRow openExpBtn, expEnabledBtn, expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn, expResetBtn;
+    private IceRow openExpBtn, expEnabledBtn, expTuAlgoBtn, expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn, expResetBtn;
     private IceRow camModeBtn, exploreSensBtn, aimSensBtn, camSmoothBtn, pitchScaleBtn, camDzBtn, tpAccelBtn;
     private IceRow gyroModeBtn, gyroSensXBtn, gyroSensYBtn, gyroDzBtn;
     private IceRow touchPresetBtn, alwaysWeaponsBtn, aimToggleBtn, hapticBtn, tapInteractBtn;
@@ -482,6 +482,17 @@ public class Launcher extends Activity {
         updateExperimentalButtons();
     }
 
+    private void addExpDesc(LinearLayout page, int resId) {
+        TextView tv = new TextView(this);
+        tv.setText(resId);
+        tv.setTextColor(CREAM_DIM);
+        tv.setTypeface(font(false));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(26));
+        tv.setLineSpacing(px(3), 1.0f);
+        tv.setPadding(px(18), px(2), px(12), px(14));
+        page.addView(tv);
+    }
+
     private void updateExperimentalButtons() {
         if (expEnabledBtn == null) return;
         UserPrefs up = prefsFile();
@@ -489,6 +500,11 @@ public class Launcher extends Activity {
         expEnabledBtn.valueText = onOff;
         expEnabledBtn.valueSprite = up.experimentalEnabled ? "val_on" : "val_off";
         expEnabledBtn.setText(getString(R.string.label_exp_enabled) + ": " + onOff);
+
+        expTuAlgoBtn.valueText = up.tuAutotuneAlgo;
+        expTuAlgoBtn.valueSprite = null;
+        expTuAlgoBtn.liveValue = true;
+        expTuAlgoBtn.setText(getString(R.string.label_exp_tu_algo) + ": " + up.tuAutotuneAlgo);
 
         String chkLbl = "auto".equals(up.dxvkChunkSizeMB) ? getString(R.string.exp_auto) : up.dxvkChunkSizeMB + " MB";
         expChunkBtn.valueText = chkLbl;
@@ -514,7 +530,7 @@ public class Launcher extends Activity {
         expMaxLatBtn.setText(getString(R.string.label_exp_max_lat) + ": " + mlLbl);
 
         float alpha = up.experimentalEnabled ? 1f : 0.55f;
-        for (IceRow r : new IceRow[]{expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn}) {
+        for (IceRow r : new IceRow[]{expTuAlgoBtn, expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn}) {
             r.setAlpha(alpha);
             r.invalidate();
         }
@@ -1890,6 +1906,7 @@ public class Launcher extends Activity {
         unlinkFolderBtn = featureButton(R.string.btn_unlink_folder, v -> unlinkExternalFolder());
         openExpBtn = featureButton(R.string.btn_open_experimental, v -> openCategory(CAT_EXPERIMENTAL));
         expEnabledBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.experimentalEnabled = !u.experimentalEnabled; saveUserPrefs(); });
+        expTuAlgoBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tuAutotuneAlgo = UserPrefs.cycle(u.tuAutotuneAlgo, UserPrefs.TU_ALGO_OPTIONS, 1); saveUserPrefs(); });
         expChunkBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.dxvkChunkSizeMB = UserPrefs.cycle(u.dxvkChunkSizeMB, UserPrefs.CHUNK_OPTIONS, 1); saveUserPrefs(); });
         expTsoBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tsoMode = UserPrefs.cycle(u.tsoMode, UserPrefs.TSO_OPTIONS, 1); saveUserPrefs(); });
         expCpuGpuSyncBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cpuGpuSync = !u.cpuGpuSync; saveUserPrefs(); });
@@ -2036,6 +2053,7 @@ public class Launcher extends Activity {
         setupRow(unlinkFolderBtn, "ic_trash", null, R.string.btn_unlink_folder, MODE_NONE);
         setupRow(openExpBtn, "ic_sliders", null, R.string.btn_open_experimental, MODE_ARROW);
         setupRow(expEnabledBtn, "ic_sliders", null, R.string.label_exp_enabled, MODE_TOGGLE);
+        setupRow(expTuAlgoBtn, "ic_chip", null, R.string.label_exp_tu_algo, MODE_CHEV);
         setupRow(expChunkBtn, "ic_chip", null, R.string.label_exp_chunk, MODE_CHEV);
         setupRow(expTsoBtn, "ic_gauge", null, R.string.label_exp_tso, MODE_CHEV);
         setupRow(expCpuGpuSyncBtn, "ic_gauge", null, R.string.label_exp_cpu_gpu_sync, MODE_TOGGLE);
@@ -2163,11 +2181,18 @@ public class Launcher extends Activity {
 
         // Experimental (trimmed to high-ROI keys only — synced with <userDir>/preferences.txt).
         LinearLayout pageExp = categoryPage();
-        addFeature(pageExp, expEnabledBtn, 96, 10);
-        addFeature(pageExp, expChunkBtn, 96, 10);
-        addFeature(pageExp, expTsoBtn, 96, 10);
-        addFeature(pageExp, expCpuGpuSyncBtn, 96, 10);
-        addFeature(pageExp, expMaxLatBtn, 96, 10);
+        addFeature(pageExp, expEnabledBtn, 96, 4);
+        addExpDesc(pageExp, R.string.desc_exp_enabled);
+        addFeature(pageExp, expTuAlgoBtn, 96, 4);
+        addExpDesc(pageExp, R.string.desc_exp_tu_algo);
+        addFeature(pageExp, expChunkBtn, 96, 4);
+        addExpDesc(pageExp, R.string.desc_exp_chunk);
+        addFeature(pageExp, expTsoBtn, 96, 4);
+        addExpDesc(pageExp, R.string.desc_exp_tso);
+        addFeature(pageExp, expCpuGpuSyncBtn, 96, 4);
+        addExpDesc(pageExp, R.string.desc_exp_cpu_gpu_sync);
+        addFeature(pageExp, expMaxLatBtn, 96, 4);
+        addExpDesc(pageExp, R.string.desc_exp_max_lat);
         addFeature(pageExp, expResetBtn, 96, 10);
         expHintView = new TextView(this);
         expHintView.setTextColor(CREAM_DIM);
@@ -2199,6 +2224,7 @@ public class Launcher extends Activity {
         cyclers.put(camDzBtn, d -> { UserPrefs u = prefsFile(); u.cameraDeadzoneDp = UserPrefs.cycleFloat(u.cameraDeadzoneDp, UserPrefs.DEADZONE_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(tpAccelBtn, d -> { UserPrefs u = prefsFile(); u.trackpadAccel = UserPrefs.cycleFloat(u.trackpadAccel, UserPrefs.ACCEL_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(expEnabledBtn, d -> { UserPrefs u = prefsFile(); u.experimentalEnabled = !u.experimentalEnabled; saveUserPrefs(); });
+        cyclers.put(expTuAlgoBtn, d -> { UserPrefs u = prefsFile(); u.tuAutotuneAlgo = UserPrefs.cycle(u.tuAutotuneAlgo, UserPrefs.TU_ALGO_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(expChunkBtn, d -> { UserPrefs u = prefsFile(); u.dxvkChunkSizeMB = UserPrefs.cycle(u.dxvkChunkSizeMB, UserPrefs.CHUNK_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(expTsoBtn, d -> { UserPrefs u = prefsFile(); u.tsoMode = UserPrefs.cycle(u.tsoMode, UserPrefs.TSO_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(expCpuGpuSyncBtn, d -> { UserPrefs u = prefsFile(); u.cpuGpuSync = !u.cpuGpuSync; saveUserPrefs(); });
@@ -2218,7 +2244,7 @@ public class Launcher extends Activity {
         optionRows.add(repoBtn);
         pageButtons.add(optionRows);
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
-                expEnabledBtn, expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn, expResetBtn)));
+                expEnabledBtn, expTuAlgoBtn, expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn, expResetBtn)));
 
         // Settings panel: same ice-glass slot as the menu, cyan header +
         // touch close (the pad uses B). Hidden until a section is opened.
