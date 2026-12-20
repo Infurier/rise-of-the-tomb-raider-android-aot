@@ -51,19 +51,6 @@ git -C "$SRC" checkout -q -- .
 rm -rf "$SRC/src/wsi/android" "$SRC/build-android-arm64" \
        "$SRC/src/util/rottr_dxvk_host.h" "$SRC/src/util/rottr_dxvk_host.cpp"
 
-# --- Read-only Phase 1B inspection (for Commit 2 anchors) ------------
-echo "=== [dxvk-3.2.1 inspect] options ==="
-grep -nE "numCompilerThreads|trackPipelineLifetime|enableMemoryDefrag|relaxedGraphicsBarriers|tilerMode|maxDeviceMemory|maxSharedMemory" \
-    "$SRC/src/dxvk/dxvk_options.cpp" "$SRC/src/dxgi/dxgi_options.cpp" "$SRC/src/d3d11/d3d11_options.cpp" 2>/dev/null || true
-echo "=== [dxvk-3.2.1 inspect] memory chunk sizes ==="
-grep -nE "chunkSize|MaxChunk|<< 20|256|128|64" "$SRC/src/dxvk/dxvk_memory.cpp" 2>/dev/null | head -n 35 || true
-echo "=== [dxvk-3.2.1 inspect] dynamic rendering / load-store / discard ==="
-grep -nE "DYNAMIC_RENDERING|dynamicRenderingUnused|LOAD_OP_CLEAR|LOAD_OP_DONT_CARE|STORE_OP_DONT_CARE|vkCmdClear(Color|Depth)|discard" \
-    "$SRC/src/dxvk/dxvk_context.cpp" "$SRC/src/dxvk/dxvk_device.cpp" "$SRC/src/dxvk/dxvk_adapter.cpp" 2>/dev/null | head -n 45 || true
-echo "=== [dxvk-3.2.1 inspect] MUTABLE_FORMAT / USAGE_STORAGE ==="
-grep -nE "MUTABLE_FORMAT|USAGE_STORAGE" "$SRC/src/dxvk/dxvk_image.cpp" "$SRC/src/d3d11/d3d11_texture.cpp" 2>/dev/null | head -n 35 || true
-echo "=== [dxvk-3.2.1 inspect] end ==="
-
 # Meson is not in the builder image; a pip install inside the CI
 # container is far cheaper than rebuilding the GHCR builder (NDK
 # download) for one tool. Pinned; DXVK needs >=0.58, dxbc-spirv >=1.0.
@@ -450,6 +437,35 @@ patch("src/d3d11/d3d11_swapchain.cpp",
       "        return result;\n"
       "      }\n"
       "    }\n")
+
+# ---- Phase 1A: clamp max chunk size via HP_DXVK_CHUNK_MB -------------
+# On 6/8 GB unified-RAM phones, desktop DxvkMemoryPool::MaxChunkSize can
+# strand 128-256 MiB chunks. Clamping via HP_DXVK_CHUNK_MB (16..256 MiB)
+# mirrors our DXVK 1.9 patch without touching dxvk_context.cpp or
+# dxvk_image.cpp (3.2.1 already handles load/store folding and
+# VK_KHR_image_format_list natively).
+patch("src/dxvk/dxvk_memory.cpp",
+      "    // Always use at least the minimum chunk size\n"
+      "    return std::max(size, DxvkMemoryPool::MinChunkSize);\n"
+      "  }\n\n\n"
+      "  uint32_t DxvkMemoryAllocator::determineSparseMemoryTypes(",
+      "    // ROTTR Phase 1A: clamp max chunk size via HP_DXVK_CHUNK_MB (16..256 MiB)\n"
+      "    if (std::string rottrChunk = env::getEnvVar(\"HP_DXVK_CHUNK_MB\"); !rottrChunk.empty()) {\n"
+      "      int chunkMb = 0;\n"
+      "      for (char ch : rottrChunk) {\n"
+      "        if (ch < '0' || ch > '9') { chunkMb = 0; break; }\n"
+      "        chunkMb = chunkMb * 10 + (ch - '0');\n"
+      "        if (chunkMb > 1024) { chunkMb = 256; break; }\n"
+      "      }\n"
+      "      if (chunkMb > 0) {\n"
+      "        chunkMb = std::clamp(chunkMb, 16, 256);\n"
+      "        size = std::min<VkDeviceSize>(size, VkDeviceSize(chunkMb) << 20);\n"
+      "      }\n"
+      "    }\n\n"
+      "    // Always use at least the minimum chunk size\n"
+      "    return std::max(size, DxvkMemoryPool::MinChunkSize);\n"
+      "  }\n\n\n"
+      "  uint32_t DxvkMemoryAllocator::determineSparseMemoryTypes(")
 
 print("DXVK 3.2.1 Android patches applied")
 PY

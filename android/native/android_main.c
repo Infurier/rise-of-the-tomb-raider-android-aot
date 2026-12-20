@@ -846,6 +846,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         int shared_mb = vram_mb;
         int comp_threads = is_6gb ? 2 : is_8gb ? 3 : 0;
         int track_pipe = (is_6gb || is_8gb) ? 1 : 0;
+        int chunk_mb = is_6gb ? 32 : is_8gb ? 64 : 0;
+        const char *tiler_mode = "auto";
+        int relaxed_barriers = 0;
+        const char *mem_defrag = "auto";
         if (exp_on && !is_panvk) {
             const char *ve = getenv("ROTTR_MAX_VRAM_MB");
             if (ve && strcmp(ve, "auto")) {
@@ -864,6 +868,22 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             }
             const char *te = getenv("ROTTR_TRACK_PIPELINE_LIFETIME");
             if (te && (!strcmp(te, "0") || !strcmp(te, "1"))) track_pipe = atoi(te);
+            const char *ke = getenv("ROTTR_CHUNK_MB");
+            if (ke && strcmp(ke, "auto")) {
+                int v = atoi(ke);
+                if (v == 32 || v == 64 || v == 128) chunk_mb = v;
+            }
+            const char *tm = getenv("ROTTR_TILER_MODE");
+            if (tm && (!strcmp(tm, "on") || !strcmp(tm, "off"))) tiler_mode = tm;
+            const char *rb = getenv("ROTTR_RELAXED_BARRIERS");
+            if (rb && !strcmp(rb, "1")) relaxed_barriers = 1;
+            const char *md = getenv("ROTTR_MEM_DEFRAG");
+            if (md && (!strcmp(md, "on") || !strcmp(md, "off"))) mem_defrag = md;
+        }
+        if (chunk_mb > 0) {
+            char cbuf[16];
+            snprintf(cbuf, sizeof cbuf, "%d", chunk_mb);
+            setenv("HP_DXVK_CHUNK_MB", cbuf, 0); /* env-overridable; read by DXVK 1.9 & 3.2.1 */
         }
         int log_rt = (exp_on && getenv("ROTTR_LOG_RT") && !strcmp(getenv("ROTTR_LOG_RT"), "1")) ? 1 : 0;
         if (!getenv("DXVK_CONFIG_FILE")) {
@@ -871,18 +891,24 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             snprintf(confp, sizeof confp, "%s/dxvk.conf", w64_userdir);
             FILE *cf = fopen(confp, "w");
             if (cf) {
-                /* Phase 1A: RAM-tiered memory caps & compiler threads (both DXVK 1.9 & 3.2.1).
+                /* Phase 1A/1B: RAM-tiered memory caps, compiler threads & DXVK 3.2.1 options.
                  * Rewritten every launch so stale entries never linger. */
                 if (vram_mb > 0) fprintf(cf, "dxgi.maxDeviceMemory = %d\n", vram_mb);
                 if (shared_mb > 0) fprintf(cf, "dxgi.maxSharedMemory = %d\n", shared_mb);
                 if (comp_threads > 0) fprintf(cf, "dxvk.numCompilerThreads = %d\n", comp_threads);
                 if (track_pipe) fprintf(cf, "dxvk.trackPipelineLifetime = True\n");
+                if (strcmp(tiler_mode, "auto"))
+                    fprintf(cf, "dxvk.tilerMode = %s\n", !strcmp(tiler_mode, "on") ? "True" : "False");
+                if (relaxed_barriers)
+                    fprintf(cf, "d3d11.relaxedGraphicsBarriers = True\n");
+                if (strcmp(mem_defrag, "auto"))
+                    fprintf(cf, "dxvk.enableMemoryDefrag = %s\n", !strcmp(mem_defrag, "on") ? "True" : "False");
                 fclose(cf);
                 setenv("DXVK_CONFIG_FILE", confp, 0);
             }
         }
-        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=%d log-rt=%d",
-                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, mesa_mb, log_rt);
+        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=%d log-rt=%d chunk-mb=%d tiler=%s relaxed-barriers=%d defrag=%s",
+                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, mesa_mb, log_rt, chunk_mb, tiler_mode, relaxed_barriers, mem_defrag);
     }
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");

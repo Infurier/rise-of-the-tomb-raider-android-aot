@@ -193,6 +193,10 @@
     <string name="label_exp_pipe_life">Track Pipeline Lifetime</string>
     <string name="label_exp_mesa">Mesa Shader Cache</string>
     <string name="label_exp_log_rt">Log FP16/32 RTs</string>
+    <string name="label_exp_tiler">Tiler Mode</string>
+    <string name="label_exp_relaxed">Relaxed Barriers</string>
+    <string name="label_exp_defrag">Memory Defrag</string>
+    <string name="label_exp_chunk">DXVK Chunk Size</string>
     <string name="btn_exp_reset">Reset Experimental Defaults</string>
     <string name="exp_hint">Synced with %1$s\nWhen Experimental Overrides is Off, safe RAM-auto defaults are used (1536 MB on 6 GB, 2048 MB on 8 GB). External edits reload on resume.</string>
     <string name="exp_reset_done">Experimental preferences reset to safe defaults.</string>

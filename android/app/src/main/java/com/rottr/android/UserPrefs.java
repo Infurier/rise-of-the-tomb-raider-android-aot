@@ -21,9 +21,13 @@ import java.nio.charset.StandardCharsets;
  *   TrackPipelineLifetime = 0 | 1                              (default 1)
  *   MesaShaderCacheMB     = 128 | 256 | 512                    (default 256)
  *   LogRenderTargets      = 0 | 1                              (default 0; requires W64_LOG=1)
+ *   TilerMode             = auto | on | off                    (default auto -> dxvk.tilerMode)
+ *   RelaxedGraphicsBarriers = 0 | 1                            (default 0 -> d3d11.relaxedGraphicsBarriers)
+ *   MemoryDefrag          = auto | on | off                    (default auto -> dxvk.enableMemoryDefrag)
+ *   DxvkChunkSizeMB       = auto | 32 | 64 | 128               (default auto -> HP_DXVK_CHUNK_MB)
  *
  * When ExperimentalEnabled=0, native ignores the manual overrides and applies
- * the safe RAM-auto baseline (1536 MB on <=6.5 GiB, 2048 MB on <=9 GiB).
+ * the safe RAM-auto baseline (1536 MB / 32 MB chunks on <=6.5 GiB, 2048 MB / 64 MB chunks on <=9 GiB).
  */
 final class UserPrefs {
     static final String FILE_NAME = "preferences.txt";
@@ -33,6 +37,8 @@ final class UserPrefs {
     static final String[] SHARED_OPTIONS = {"auto", "1536", "2048", "2304"};
     static final String[] COMPILER_OPTIONS = {"auto", "2", "3", "4"};
     static final int[] MESA_CACHE_OPTIONS = {128, 256, 512};
+    static final String[] TRI_OPTIONS = {"auto", "on", "off"};
+    static final String[] CHUNK_OPTIONS = {"auto", "32", "64", "128"};
 
     boolean experimentalEnabled = false;
     String ramProfile = "auto";
@@ -42,6 +48,10 @@ final class UserPrefs {
     boolean trackPipelineLifetime = true;
     int mesaShaderCacheMB = 256;
     boolean logRenderTargets = false;
+    String tilerMode = "auto";
+    boolean relaxedGraphicsBarriers = false;
+    String memoryDefrag = "auto";
+    String dxvkChunkSizeMB = "auto";
 
     static File fileIn(File userDir) {
         return new File(userDir, FILE_NAME);
@@ -140,6 +150,18 @@ final class UserPrefs {
             case "LogRenderTargets":
                 logRenderTargets = parseBool(value, false);
                 break;
+            case "TilerMode":
+                tilerMode = pick(value, TRI_OPTIONS, "auto");
+                break;
+            case "RelaxedGraphicsBarriers":
+                relaxedGraphicsBarriers = parseBool(value, false);
+                break;
+            case "MemoryDefrag":
+                memoryDefrag = pick(value, TRI_OPTIONS, "auto");
+                break;
+            case "DxvkChunkSizeMB":
+                dxvkChunkSizeMB = pick(value, CHUNK_OPTIONS, "auto");
+                break;
             default:
                 break;
         }
@@ -167,7 +189,15 @@ final class UserPrefs {
              + "# Mesa/Turnip shader cache limit (MB): 128 | 256 | 512\n"
              + "MesaShaderCacheMB=" + mesaShaderCacheMB + "\n\n"
              + "# Log unique FP16/FP32 render targets at CreateTexture2D (requires W64_LOG=1)\n"
-             + "LogRenderTargets=" + (logRenderTargets ? "1" : "0") + "\n";
+             + "LogRenderTargets=" + (logRenderTargets ? "1" : "0") + "\n\n"
+             + "# DXVK 3.2.1 tiler flush heuristics: auto | on | off\n"
+             + "TilerMode=" + tilerMode + "\n\n"
+             + "# Relaxed graphics barriers (opt-in visual test): 0 | 1\n"
+             + "RelaxedGraphicsBarriers=" + (relaxedGraphicsBarriers ? "1" : "0") + "\n\n"
+             + "# DXVK memory defragmentation: auto | on | off\n"
+             + "MemoryDefrag=" + memoryDefrag + "\n\n"
+             + "# DXVK max memory chunk size (MB): auto | 32 | 64 | 128 (auto: 32 on 6gb, 64 on 8gb)\n"
+             + "DxvkChunkSizeMB=" + dxvkChunkSizeMB + "\n";
     }
 
     boolean save(File file) {
@@ -199,6 +229,10 @@ final class UserPrefs {
         i.putExtra("exp_track_pipe_life", trackPipelineLifetime);
         i.putExtra("exp_mesa_cache_mb", mesaShaderCacheMB);
         i.putExtra("exp_log_rt", logRenderTargets);
+        i.putExtra("exp_tiler_mode", tilerMode);
+        i.putExtra("exp_relaxed_barriers", relaxedGraphicsBarriers);
+        i.putExtra("exp_mem_defrag", memoryDefrag);
+        i.putExtra("exp_chunk_mb", dxvkChunkSizeMB);
     }
 
     static UserPrefs fromIntent(Intent in, File prefsFile) {
@@ -212,6 +246,10 @@ final class UserPrefs {
         if (in.hasExtra("exp_track_pipe_life")) p.trackPipelineLifetime = in.getBooleanExtra("exp_track_pipe_life", p.trackPipelineLifetime);
         if (in.hasExtra("exp_mesa_cache_mb")) p.mesaShaderCacheMB = pickInt(String.valueOf(in.getIntExtra("exp_mesa_cache_mb", p.mesaShaderCacheMB)), MESA_CACHE_OPTIONS, p.mesaShaderCacheMB);
         if (in.hasExtra("exp_log_rt")) p.logRenderTargets = in.getBooleanExtra("exp_log_rt", p.logRenderTargets);
+        if (in.hasExtra("exp_tiler_mode")) p.tilerMode = pick(in.getStringExtra("exp_tiler_mode"), TRI_OPTIONS, p.tilerMode);
+        if (in.hasExtra("exp_relaxed_barriers")) p.relaxedGraphicsBarriers = in.getBooleanExtra("exp_relaxed_barriers", p.relaxedGraphicsBarriers);
+        if (in.hasExtra("exp_mem_defrag")) p.memoryDefrag = pick(in.getStringExtra("exp_mem_defrag"), TRI_OPTIONS, p.memoryDefrag);
+        if (in.hasExtra("exp_chunk_mb")) p.dxvkChunkSizeMB = pick(in.getStringExtra("exp_chunk_mb"), CHUNK_OPTIONS, p.dxvkChunkSizeMB);
         return p;
     }
 
@@ -223,6 +261,10 @@ final class UserPrefs {
                 + ", ct=" + compilerThreads
                 + ", tpl=" + trackPipelineLifetime
                 + ", mesa=" + mesaShaderCacheMB
-                + ", logRt=" + logRenderTargets + "}";
+                + ", logRt=" + logRenderTargets
+                + ", tiler=" + tilerMode
+                + ", relaxed=" + relaxedGraphicsBarriers
+                + ", defrag=" + memoryDefrag
+                + ", chunk=" + dxvkChunkSizeMB + "}";
     }
 }

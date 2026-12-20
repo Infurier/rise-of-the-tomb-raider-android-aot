@@ -803,6 +803,10 @@ public class RottrActivity extends SDLActivity {
         nativeSetenv("ROTTR_TRACK_PIPELINE_LIFETIME", up.trackPipelineLifetime ? "1" : "0");
         nativeSetenv("ROTTR_MESA_CACHE_MB", String.valueOf(up.mesaShaderCacheMB));
         nativeSetenv("ROTTR_LOG_RT", (up.experimentalEnabled && up.logRenderTargets) ? "1" : "0");
+        nativeSetenv("ROTTR_TILER_MODE", up.tilerMode);
+        nativeSetenv("ROTTR_RELAXED_BARRIERS", up.relaxedGraphicsBarriers ? "1" : "0");
+        nativeSetenv("ROTTR_MEM_DEFRAG", up.memoryDefrag);
+        nativeSetenv("ROTTR_CHUNK_MB", up.dxvkChunkSizeMB);
         /* dual-dxvk-v1: each backend keeps its own cache location and env
          * name; 1.9 uses the same paths as the main branch. */
         File dxvkCache;

@@ -126,7 +126,7 @@ public class Launcher extends Activity {
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
     private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
-    private IceRow openExpBtn, expEnabledBtn, expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expResetBtn;
+    private IceRow openExpBtn, expEnabledBtn, expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expResetBtn;
     private UserPrefs userPrefs;
     private TextView expHintView;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
@@ -526,8 +526,33 @@ public class Launcher extends Activity {
         expLogRtBtn.valueSprite = up.logRenderTargets ? "val_on" : "val_off";
         expLogRtBtn.setText(getString(R.string.label_exp_log_rt) + ": " + rtLbl);
 
+        String tilLbl = "auto".equals(up.tilerMode) ? getString(R.string.exp_auto)
+                : getString("on".equals(up.tilerMode) ? R.string.hud_on : R.string.hud_off);
+        expTilerBtn.valueText = tilLbl;
+        expTilerBtn.valueSprite = null;
+        expTilerBtn.liveValue = true;
+        expTilerBtn.setText(getString(R.string.label_exp_tiler) + ": " + tilLbl);
+
+        String relLbl = getString(up.relaxedGraphicsBarriers ? R.string.hud_on : R.string.hud_off);
+        expRelaxedBtn.valueText = relLbl;
+        expRelaxedBtn.valueSprite = up.relaxedGraphicsBarriers ? "val_on" : "val_off";
+        expRelaxedBtn.setText(getString(R.string.label_exp_relaxed) + ": " + relLbl);
+
+        String defLbl = "auto".equals(up.memoryDefrag) ? getString(R.string.exp_auto)
+                : getString("on".equals(up.memoryDefrag) ? R.string.hud_on : R.string.hud_off);
+        expDefragBtn.valueText = defLbl;
+        expDefragBtn.valueSprite = null;
+        expDefragBtn.liveValue = true;
+        expDefragBtn.setText(getString(R.string.label_exp_defrag) + ": " + defLbl);
+
+        String chkLbl = "auto".equals(up.dxvkChunkSizeMB) ? getString(R.string.exp_auto) : up.dxvkChunkSizeMB + " MB";
+        expChunkBtn.valueText = chkLbl;
+        expChunkBtn.valueSprite = null;
+        expChunkBtn.liveValue = true;
+        expChunkBtn.setText(getString(R.string.label_exp_chunk) + ": " + chkLbl);
+
         float alpha = up.experimentalEnabled ? 1f : 0.55f;
-        for (IceRow r : new IceRow[]{expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn}) {
+        for (IceRow r : new IceRow[]{expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn}) {
             r.setAlpha(alpha);
             r.invalidate();
         }
@@ -1783,6 +1808,10 @@ public class Launcher extends Activity {
         expPipeLifeBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.trackPipelineLifetime = !u.trackPipelineLifetime; saveUserPrefs(); });
         expMesaBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.mesaShaderCacheMB = UserPrefs.cycleInt(u.mesaShaderCacheMB, UserPrefs.MESA_CACHE_OPTIONS, 1); saveUserPrefs(); });
         expLogRtBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.logRenderTargets = !u.logRenderTargets; saveUserPrefs(); });
+        expTilerBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tilerMode = UserPrefs.cycle(u.tilerMode, UserPrefs.TRI_OPTIONS, 1); saveUserPrefs(); });
+        expRelaxedBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.relaxedGraphicsBarriers = !u.relaxedGraphicsBarriers; saveUserPrefs(); });
+        expDefragBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.memoryDefrag = UserPrefs.cycle(u.memoryDefrag, UserPrefs.TRI_OPTIONS, 1); saveUserPrefs(); });
+        expChunkBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.dxvkChunkSizeMB = UserPrefs.cycle(u.dxvkChunkSizeMB, UserPrefs.CHUNK_OPTIONS, 1); saveUserPrefs(); });
         expResetBtn = featureButton(R.string.btn_exp_reset, v -> {
             userPrefs = UserPrefs.defaults();
             saveUserPrefs();
@@ -1892,6 +1921,10 @@ public class Launcher extends Activity {
         setupRow(expPipeLifeBtn, "ic_gear", null, R.string.label_exp_pipe_life, MODE_TOGGLE);
         setupRow(expMesaBtn, "ic_archive", null, R.string.label_exp_mesa, MODE_CHEV);
         setupRow(expLogRtBtn, "ic_info", null, R.string.label_exp_log_rt, MODE_TOGGLE);
+        setupRow(expTilerBtn, "ic_chip", null, R.string.label_exp_tiler, MODE_CHEV);
+        setupRow(expRelaxedBtn, "ic_gauge", null, R.string.label_exp_relaxed, MODE_TOGGLE);
+        setupRow(expDefragBtn, "ic_archive", null, R.string.label_exp_defrag, MODE_CHEV);
+        setupRow(expChunkBtn, "ic_chip", null, R.string.label_exp_chunk, MODE_CHEV);
         setupRow(expResetBtn, "ic_reset", null, R.string.btn_exp_reset, MODE_ARROW);
         setupRow(packBtn, "ic_archive", "lbl_pack", 0, MODE_NONE);
         setupRow(importDrvBtn, "ic_chip", "lbl_importdrv", 0, MODE_NONE);
@@ -2007,6 +2040,10 @@ public class Launcher extends Activity {
         addFeature(pageExp, expPipeLifeBtn, 96, 10);
         addFeature(pageExp, expMesaBtn, 96, 10);
         addFeature(pageExp, expLogRtBtn, 96, 10);
+        addFeature(pageExp, expTilerBtn, 96, 10);
+        addFeature(pageExp, expRelaxedBtn, 96, 10);
+        addFeature(pageExp, expDefragBtn, 96, 10);
+        addFeature(pageExp, expChunkBtn, 96, 10);
         addFeature(pageExp, expResetBtn, 96, 10);
         expHintView = new TextView(this);
         expHintView.setTextColor(CREAM_DIM);
@@ -2038,6 +2075,10 @@ public class Launcher extends Activity {
         cyclers.put(expPipeLifeBtn, d -> { UserPrefs u = prefsFile(); u.trackPipelineLifetime = !u.trackPipelineLifetime; saveUserPrefs(); });
         cyclers.put(expMesaBtn, d -> { UserPrefs u = prefsFile(); u.mesaShaderCacheMB = UserPrefs.cycleInt(u.mesaShaderCacheMB, UserPrefs.MESA_CACHE_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(expLogRtBtn, d -> { UserPrefs u = prefsFile(); u.logRenderTargets = !u.logRenderTargets; saveUserPrefs(); });
+        cyclers.put(expTilerBtn, d -> { UserPrefs u = prefsFile(); u.tilerMode = UserPrefs.cycle(u.tilerMode, UserPrefs.TRI_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(expRelaxedBtn, d -> { UserPrefs u = prefsFile(); u.relaxedGraphicsBarriers = !u.relaxedGraphicsBarriers; saveUserPrefs(); });
+        cyclers.put(expDefragBtn, d -> { UserPrefs u = prefsFile(); u.memoryDefrag = UserPrefs.cycle(u.memoryDefrag, UserPrefs.TRI_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(expChunkBtn, d -> { UserPrefs u = prefsFile(); u.dxvkChunkSizeMB = UserPrefs.cycle(u.dxvkChunkSizeMB, UserPrefs.CHUNK_OPTIONS, d); saveUserPrefs(); });
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
@@ -2053,7 +2094,8 @@ public class Launcher extends Activity {
         pageButtons.add(optionRows);
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
                 expEnabledBtn, expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn,
-                expPipeLifeBtn, expMesaBtn, expLogRtBtn, expResetBtn)));
+                expPipeLifeBtn, expMesaBtn, expLogRtBtn,
+                expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expResetBtn)));
 
         // Settings panel: same ice-glass slot as the menu, cyan header +
         // touch close (the pad uses B). Hidden until a section is opened.

@@ -146,7 +146,7 @@ jobs:
             exit 0
           fi
           mkdir -p work
-          printf '%s' "$ROTTR_KEYSTORE_BASE64" | base64 -d > work/release.keystore
+          printf '%s' "$ROTTR_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > work/release.keystore
           test -s work/release.keystore
           echo "keystore=/w/work/release.keystore" >> "$GITHUB_OUTPUT"
           echo "Stable signing keystore restored ($(stat -c%s work/release.keystore) bytes)."
