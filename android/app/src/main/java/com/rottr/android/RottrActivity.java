@@ -45,6 +45,7 @@ import java.io.InputStream;
  */
 public class RottrActivity extends SDLActivity {
     private PadView padView;
+    private GyroAim gyroAim;
     private HudView hudView;
     private boolean padPopup = true;
     private TextView padPopupView;
@@ -100,6 +101,7 @@ public class RottrActivity extends SDLActivity {
                     + " reason=" + why);
         }
         padView.setHiddenForGamepad(externalPads > 0, why);
+        if (gyroAim != null) gyroAim.setHiddenForGamepad(externalPads > 0);
         touchLog("[touch] touch-gamepad-hide-v1 decision reason=" + why
                 + " external-pads=" + externalPads
                 + " touch=" + (externalPads > 0 ? "hidden" : "visible")
@@ -176,7 +178,12 @@ public class RottrActivity extends SDLActivity {
          * before loading anything, so set the level here, both
          * backends. W64_LOG=1 debugging keeps info. */
         try {
-            android.system.Os.setenv("DXVK_LOG_LEVEL", Launcher.LOG ? "info" : "none", true);
+            android.content.Intent inLib = getIntent();
+            String uLib = inLib != null ? inLib.getStringExtra("user_dir") : null;
+            File userDirLib = uLib != null ? new File(uLib) : Launcher.userDir(this);
+            UserPrefs upLib = UserPrefs.fromIntent(inLib, UserPrefs.fileIn(userDirLib));
+            boolean dxvkInfo = Launcher.LOG || (upLib.experimentalEnabled && upLib.dxvkLogInfo);
+            android.system.Os.setenv("DXVK_LOG_LEVEL", dxvkInfo ? "info" : "none", true);
         } catch (Throwable ignored) { }
         return new String[] { "SDL3", useModernDxvk() ? "main" : "main19" };
     }
@@ -555,6 +562,10 @@ public class RottrActivity extends SDLActivity {
                         up0.exploreSensitivity, up0.aimSensitivity,
                         up0.cameraSmooth, up0.cameraPitchScale,
                         up0.cameraDeadzoneDp, up0.trackpadAccel);
+                padView.setErgonomicsConfig(up0.touchPreset, up0.alwaysShowWeapons,
+                        up0.aimToggle, up0.touchHapticStrength, up0.tapAnywhereInteract);
+                gyroAim = new GyroAim(this, padView);
+                gyroAim.setConfig(up0.gyroMode, up0.gyroSensX, up0.gyroSensY, up0.gyroDeadzone);
             }
             if (Launcher.LOG) Log.i("ROTTRRecomp", "[touch] native-touch-v2 touch-gamepad-hide-v1 ice-hud=1 ice-popup=1");
             mLayout.addView(padView,
@@ -817,6 +828,17 @@ public class RottrActivity extends SDLActivity {
         nativeSetenv("ROTTR_RELAXED_BARRIERS", up.relaxedGraphicsBarriers ? "1" : "0");
         nativeSetenv("ROTTR_MEM_DEFRAG", up.memoryDefrag);
         nativeSetenv("ROTTR_CHUNK_MB", up.dxvkChunkSizeMB);
+        nativeSetenv("ROTTR_TESSELLATION", (up.experimentalEnabled && up.allowTessellation) ? "1" : "0");
+        nativeSetenv("ROTTR_PUREHAIR", (up.experimentalEnabled && up.allowPureHair) ? "1" : "0");
+        nativeSetenv("ROTTR_DXVK_GPL", up.dxvkGpl);
+        nativeSetenv("ROTTR_SAMPLER_AF", up.samplerAnisotropy);
+        nativeSetenv("ROTTR_SAMPLER_LOD", up.samplerLodBias);
+        nativeSetenv("ROTTR_CACHED_DYN", up.cachedDynamicResources);
+        /* Turnip GMEM autotuner (TU_AUTOTUNE_ALGO=bandwidth|profiled); TU_DEBUG=gmem strictly opt-in, never sysmem. */
+        nativeSetenv("TU_AUTOTUNE_ALGO", (up.experimentalEnabled && "profiled".equals(up.tuAutotuneAlgo)) ? "profiled" : "bandwidth");
+        nativeSetenv("TU_DEBUG", (up.experimentalEnabled && up.tuDebugGmem) ? "gmem" : "");
+        /* CPU track: SE64_JIT_TSO defaults safely to 3; cache.rs isolates -t{tso} cache files. */
+        nativeSetenv("SE64_JIT_TSO", up.experimentalEnabled ? up.tsoMode : "3");
         /* dual-dxvk-v1: each backend keeps its own cache location and env
          * name; 1.9 uses the same paths as the main branch. */
         File dxvkCache;
@@ -896,6 +918,7 @@ public class RottrActivity extends SDLActivity {
     @Override protected void onResume() {
         super.onResume();
         if (padView != null) padView.setHostPaused(false);
+        if (gyroAim != null) gyroAim.setActive(true);
         // rumble-v3: poll only while resumed; tick() also gates on focus.
         rumbleResumed = true;
         rumbleHandler.removeCallbacks(rumblePoll);
@@ -909,6 +932,7 @@ public class RottrActivity extends SDLActivity {
     }
 
     @Override protected void onPause() {
+        if (gyroAim != null) gyroAim.setActive(false);
         if (padView != null) padView.setHostPaused(true);
         // native-touch-v2: backgrounding must never leave a stick,
         // trigger or button held in the game.
@@ -932,6 +956,7 @@ public class RottrActivity extends SDLActivity {
     }
 
     @Override protected void onDestroy() {
+        if (gyroAim != null) gyroAim.destroy();
         bootHandler.removeCallbacks(bootPoll);
         rumbleResumed = false;             // rumble-v3
         rumbleHandler.removeCallbacks(rumblePoll);

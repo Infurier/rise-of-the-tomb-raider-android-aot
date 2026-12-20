@@ -527,9 +527,11 @@ static inline void hle_count(uint64_t i)
         t_hle_pending = 0;
         __atomic_fetch_add(&g_perf_hle, 1024, __ATOMIC_RELAXED);
     }
-    t_hle_seq += 0x9E3779B9u;
-    if (__builtin_expect(t_hle_seq < (1u << 27), 0))          /* 1/32 */
-        __atomic_fetch_add(&g_hle_samples[i], 1, __ATOMIC_RELAXED);
+    if (__builtin_expect(w64_log_enabled(), 0)) {
+        t_hle_seq += 0x9E3779B9u;
+        if (__builtin_expect(t_hle_seq < (1u << 27), 0))          /* 1/32 */
+            __atomic_fetch_add(&g_hle_samples[i], 1, __ATOMIC_RELAXED);
+    }
 }
 
 /* cpu-perf-v2/v3 zero-copy fast HLE, the HLE twin of

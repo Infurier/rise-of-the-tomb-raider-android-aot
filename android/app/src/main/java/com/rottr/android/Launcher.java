@@ -127,7 +127,10 @@ public class Launcher extends Activity {
     private long lastNavTime;
     private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private IceRow openExpBtn, expEnabledBtn, expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expResetBtn;
+    private IceRow expTuAlgoBtn, expTuGmemBtn, expDxvkLogBtn, expGplBtn, expAfBtn, expLodBtn, expCdynBtn, expTessBtn, expHairBtn, expTsoBtn;
     private IceRow camModeBtn, exploreSensBtn, aimSensBtn, camSmoothBtn, pitchScaleBtn, camDzBtn, tpAccelBtn;
+    private IceRow gyroModeBtn, gyroSensXBtn, gyroSensYBtn, gyroDzBtn;
+    private IceRow touchPresetBtn, alwaysWeaponsBtn, aimToggleBtn, hapticBtn, tapInteractBtn;
     private UserPrefs userPrefs;
     private TextView expHintView;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
@@ -552,8 +555,63 @@ public class Launcher extends Activity {
         expChunkBtn.liveValue = true;
         expChunkBtn.setText(getString(R.string.label_exp_chunk) + ": " + chkLbl);
 
+        expTuAlgoBtn.valueText = up.tuAutotuneAlgo;
+        expTuAlgoBtn.valueSprite = null;
+        expTuAlgoBtn.liveValue = true;
+        expTuAlgoBtn.setText(getString(R.string.label_exp_tu_algo) + ": " + up.tuAutotuneAlgo);
+
+        String tgLbl = getString(up.tuDebugGmem ? R.string.hud_on : R.string.hud_off);
+        expTuGmemBtn.valueText = tgLbl;
+        expTuGmemBtn.valueSprite = up.tuDebugGmem ? "val_on" : "val_off";
+        expTuGmemBtn.setText(getString(R.string.label_exp_tu_gmem) + ": " + tgLbl);
+
+        String dlLbl = getString(up.dxvkLogInfo ? R.string.hud_on : R.string.hud_off);
+        expDxvkLogBtn.valueText = dlLbl;
+        expDxvkLogBtn.valueSprite = up.dxvkLogInfo ? "val_on" : "val_off";
+        expDxvkLogBtn.setText(getString(R.string.label_exp_dxvk_log) + ": " + dlLbl);
+
+        String gplLbl = "auto".equals(up.dxvkGpl) ? getString(R.string.exp_auto)
+                : getString("on".equals(up.dxvkGpl) ? R.string.hud_on : R.string.hud_off);
+        expGplBtn.valueText = gplLbl;
+        expGplBtn.valueSprite = null;
+        expGplBtn.liveValue = true;
+        expGplBtn.setText(getString(R.string.label_exp_gpl) + ": " + gplLbl);
+
+        String afLbl = "auto".equals(up.samplerAnisotropy) ? getString(R.string.exp_auto) : up.samplerAnisotropy + "x";
+        expAfBtn.valueText = afLbl;
+        expAfBtn.valueSprite = null;
+        expAfBtn.liveValue = true;
+        expAfBtn.setText(getString(R.string.label_exp_af) + ": " + afLbl);
+
+        expLodBtn.valueText = up.samplerLodBias;
+        expLodBtn.valueSprite = null;
+        expLodBtn.liveValue = true;
+        expLodBtn.setText(getString(R.string.label_exp_lod) + ": " + up.samplerLodBias);
+
+        String cdLbl = "off".equals(up.cachedDynamicResources) ? getString(R.string.hud_off) : up.cachedDynamicResources;
+        expCdynBtn.valueText = cdLbl;
+        expCdynBtn.valueSprite = null;
+        expCdynBtn.liveValue = true;
+        expCdynBtn.setText(getString(R.string.label_exp_cdyn) + ": " + cdLbl);
+
+        String tsLbl = getString(up.allowTessellation ? R.string.hud_on : R.string.hud_off);
+        expTessBtn.valueText = tsLbl;
+        expTessBtn.valueSprite = up.allowTessellation ? "val_on" : "val_off";
+        expTessBtn.setText(getString(R.string.label_exp_tess) + ": " + tsLbl);
+
+        String hrLbl = getString(up.allowPureHair ? R.string.hud_on : R.string.hud_off);
+        expHairBtn.valueText = hrLbl;
+        expHairBtn.valueSprite = up.allowPureHair ? "val_on" : "val_off";
+        expHairBtn.setText(getString(R.string.label_exp_hair) + ": " + hrLbl);
+
+        String tsoLbl = "3".equals(up.tsoMode) ? "t3 (Strict)" : "2".equals(up.tsoMode) ? "t2 (Store-Rel)" : "t1 (Smart)";
+        expTsoBtn.valueText = tsoLbl;
+        expTsoBtn.valueSprite = null;
+        expTsoBtn.liveValue = true;
+        expTsoBtn.setText(getString(R.string.label_exp_tso) + ": " + tsoLbl);
+
         float alpha = up.experimentalEnabled ? 1f : 0.55f;
-        for (IceRow r : new IceRow[]{expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn}) {
+        for (IceRow r : new IceRow[]{expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expTuAlgoBtn, expTuGmemBtn, expDxvkLogBtn, expGplBtn, expAfBtn, expLodBtn, expCdynBtn, expTessBtn, expHairBtn, expTsoBtn}) {
             r.setAlpha(alpha);
             r.invalidate();
         }
@@ -617,6 +675,73 @@ public class Launcher extends Activity {
             tpAccelBtn.setText(getString(R.string.label_tp_accel) + ": " + acLbl);
             tpAccelBtn.setAlpha(tp ? 1f : 0.55f);
             tpAccelBtn.invalidate();
+
+            boolean gyroOn = !"off".equals(up.gyroMode);
+            String gmLbl = getString("aim".equals(up.gyroMode) ? R.string.gyro_aim
+                    : "always".equals(up.gyroMode) ? R.string.gyro_always : R.string.gyro_off);
+            gyroModeBtn.valueText = gmLbl;
+            gyroModeBtn.valueSprite = null;
+            gyroModeBtn.liveValue = true;
+            gyroModeBtn.setText(getString(R.string.label_gyro_mode) + ": " + gmLbl);
+            gyroModeBtn.invalidate();
+
+            String gxLbl = String.format(Locale.ROOT, "%.2fx", up.gyroSensX);
+            gyroSensXBtn.valueText = gxLbl;
+            gyroSensXBtn.valueSprite = null;
+            gyroSensXBtn.liveValue = true;
+            gyroSensXBtn.setText(getString(R.string.label_gyro_sens_x) + ": " + gxLbl);
+            gyroSensXBtn.setAlpha(gyroOn ? 1f : 0.55f);
+            gyroSensXBtn.invalidate();
+
+            String gyLbl = String.format(Locale.ROOT, "%.2fx", up.gyroSensY);
+            gyroSensYBtn.valueText = gyLbl;
+            gyroSensYBtn.valueSprite = null;
+            gyroSensYBtn.liveValue = true;
+            gyroSensYBtn.setText(getString(R.string.label_gyro_sens_y) + ": " + gyLbl);
+            gyroSensYBtn.setAlpha(gyroOn ? 1f : 0.55f);
+            gyroSensYBtn.invalidate();
+
+            String gdLbl = String.format(Locale.ROOT, "%.4f", up.gyroDeadzone);
+            gyroDzBtn.valueText = gdLbl;
+            gyroDzBtn.valueSprite = null;
+            gyroDzBtn.liveValue = true;
+            gyroDzBtn.setText(getString(R.string.label_gyro_dz) + ": " + gdLbl);
+            gyroDzBtn.setAlpha(gyroOn ? 1f : 0.55f);
+            gyroDzBtn.invalidate();
+
+            String tpLbl = getString("claw_3f".equals(up.touchPreset) ? R.string.preset_touch_claw3f : R.string.preset_touch_default);
+            touchPresetBtn.valueText = tpLbl;
+            touchPresetBtn.valueSprite = null;
+            touchPresetBtn.liveValue = true;
+            touchPresetBtn.setText(getString(R.string.label_touch_preset) + ": " + tpLbl);
+            touchPresetBtn.invalidate();
+
+            String awLbl = getString(up.alwaysShowWeapons ? R.string.hud_on : R.string.hud_off);
+            alwaysWeaponsBtn.valueText = awLbl;
+            alwaysWeaponsBtn.valueSprite = up.alwaysShowWeapons ? "val_on" : "val_off";
+            alwaysWeaponsBtn.setText(getString(R.string.label_always_weapons) + ": " + awLbl);
+            alwaysWeaponsBtn.invalidate();
+
+            String atLbl = getString(up.aimToggle ? R.string.aim_mode_toggle : R.string.aim_mode_hold);
+            aimToggleBtn.valueText = atLbl;
+            aimToggleBtn.valueSprite = null;
+            aimToggleBtn.liveValue = true;
+            aimToggleBtn.setText(getString(R.string.label_aim_toggle) + ": " + atLbl);
+            aimToggleBtn.invalidate();
+
+            String hpLbl = up.touchHapticStrength <= 0.01f ? getString(R.string.hud_off)
+                    : String.format(Locale.ROOT, "%d%%", Math.round(up.touchHapticStrength * 100));
+            hapticBtn.valueText = hpLbl;
+            hapticBtn.valueSprite = null;
+            hapticBtn.liveValue = true;
+            hapticBtn.setText(getString(R.string.label_touch_haptic) + ": " + hpLbl);
+            hapticBtn.invalidate();
+
+            String tiLbl = getString(up.tapAnywhereInteract ? R.string.hud_on : R.string.hud_off);
+            tapInteractBtn.valueText = tiLbl;
+            tapInteractBtn.valueSprite = up.tapAnywhereInteract ? "val_on" : "val_off";
+            tapInteractBtn.setText(getString(R.string.label_tap_interact) + ": " + tiLbl);
+            tapInteractBtn.invalidate();
         }
         if (expHintView != null) {
             expHintView.setText(getString(R.string.exp_hint, UserPrefs.fileIn(userDir(this)).getAbsolutePath()));
@@ -1873,6 +1998,16 @@ public class Launcher extends Activity {
         expRelaxedBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.relaxedGraphicsBarriers = !u.relaxedGraphicsBarriers; saveUserPrefs(); });
         expDefragBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.memoryDefrag = UserPrefs.cycle(u.memoryDefrag, UserPrefs.TRI_OPTIONS, 1); saveUserPrefs(); });
         expChunkBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.dxvkChunkSizeMB = UserPrefs.cycle(u.dxvkChunkSizeMB, UserPrefs.CHUNK_OPTIONS, 1); saveUserPrefs(); });
+        expTuAlgoBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tuAutotuneAlgo = UserPrefs.cycle(u.tuAutotuneAlgo, UserPrefs.TU_ALGO_OPTIONS, 1); saveUserPrefs(); });
+        expTuGmemBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tuDebugGmem = !u.tuDebugGmem; saveUserPrefs(); });
+        expDxvkLogBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.dxvkLogInfo = !u.dxvkLogInfo; saveUserPrefs(); });
+        expGplBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.dxvkGpl = UserPrefs.cycle(u.dxvkGpl, UserPrefs.TRI_OPTIONS, 1); saveUserPrefs(); });
+        expAfBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.samplerAnisotropy = UserPrefs.cycle(u.samplerAnisotropy, UserPrefs.AF_OPTIONS, 1); saveUserPrefs(); });
+        expLodBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.samplerLodBias = UserPrefs.cycle(u.samplerLodBias, UserPrefs.LOD_BIAS_OPTIONS, 1); saveUserPrefs(); });
+        expCdynBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cachedDynamicResources = UserPrefs.cycle(u.cachedDynamicResources, UserPrefs.CACHED_DYN_OPTIONS, 1); saveUserPrefs(); });
+        expTessBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.allowTessellation = !u.allowTessellation; saveUserPrefs(); });
+        expHairBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.allowPureHair = !u.allowPureHair; saveUserPrefs(); });
+        expTsoBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tsoMode = UserPrefs.cycle(u.tsoMode, UserPrefs.TSO_OPTIONS, 1); saveUserPrefs(); });
         expResetBtn = featureButton(R.string.btn_exp_reset, v -> {
             userPrefs = UserPrefs.defaults();
             saveUserPrefs();
@@ -1910,6 +2045,23 @@ public class Launcher extends Activity {
         pitchScaleBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cameraPitchScale = UserPrefs.cycleFloat(u.cameraPitchScale, UserPrefs.PITCH_OPTIONS, 1); saveUserPrefs(); });
         camDzBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cameraDeadzoneDp = UserPrefs.cycleFloat(u.cameraDeadzoneDp, UserPrefs.DEADZONE_OPTIONS, 1); saveUserPrefs(); });
         tpAccelBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.trackpadAccel = UserPrefs.cycleFloat(u.trackpadAccel, UserPrefs.ACCEL_OPTIONS, 1); saveUserPrefs(); });
+        gyroModeBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.gyroMode = UserPrefs.cycle(u.gyroMode, UserPrefs.GYRO_MODES, 1); saveUserPrefs(); });
+        gyroSensXBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.gyroSensX = UserPrefs.cycleFloat(u.gyroSensX, UserPrefs.SENS_OPTIONS, 1); saveUserPrefs(); });
+        gyroSensYBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.gyroSensY = UserPrefs.cycleFloat(u.gyroSensY, UserPrefs.SENS_OPTIONS, 1); saveUserPrefs(); });
+        gyroDzBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.gyroDeadzone = UserPrefs.cycleFloat(u.gyroDeadzone, UserPrefs.GYRO_DZ_OPTIONS, 1); saveUserPrefs(); });
+        touchPresetBtn = featureButton(0, v -> {
+            UserPrefs u = prefsFile();
+            u.touchPreset = UserPrefs.cycle(u.touchPreset, UserPrefs.TOUCH_PRESETS, 1);
+            // Clear saved drag overrides ONLY when the user explicitly switches presets.
+            SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+            PadView.clearSavedPositions(e);
+            e.apply();
+            saveUserPrefs();
+        });
+        alwaysWeaponsBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.alwaysShowWeapons = !u.alwaysShowWeapons; saveUserPrefs(); });
+        aimToggleBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.aimToggle = !u.aimToggle; saveUserPrefs(); });
+        hapticBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.touchHapticStrength = UserPrefs.cycleFloat(u.touchHapticStrength, UserPrefs.HAPTIC_OPTIONS, 1); saveUserPrefs(); });
+        tapInteractBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tapAnywhereInteract = !u.tapAnywhereInteract; saveUserPrefs(); });
         gamepadBtn = featureButton(0, v -> {
             updateGamepadButton();
             List<InputDevice> pads = PadView.realGamepads();
@@ -1980,6 +2132,15 @@ public class Launcher extends Activity {
         setupRow(pitchScaleBtn, "ic_sliders", null, R.string.label_pitch_scale, MODE_CHEV);
         setupRow(camDzBtn, "ic_sliders", null, R.string.label_cam_dz, MODE_CHEV);
         setupRow(tpAccelBtn, "ic_gauge", null, R.string.label_tp_accel, MODE_CHEV);
+        setupRow(gyroModeBtn, "ic_gauge", null, R.string.label_gyro_mode, MODE_CHEV);
+        setupRow(gyroSensXBtn, "ic_sliders", null, R.string.label_gyro_sens_x, MODE_CHEV);
+        setupRow(gyroSensYBtn, "ic_sliders", null, R.string.label_gyro_sens_y, MODE_CHEV);
+        setupRow(gyroDzBtn, "ic_sliders", null, R.string.label_gyro_dz, MODE_CHEV);
+        setupRow(touchPresetBtn, "ic_touch", null, R.string.label_touch_preset, MODE_CHEV);
+        setupRow(alwaysWeaponsBtn, "ic_pad", null, R.string.label_always_weapons, MODE_TOGGLE);
+        setupRow(aimToggleBtn, "ic_touch", null, R.string.label_aim_toggle, MODE_CHEV);
+        setupRow(hapticBtn, "ic_sliders", null, R.string.label_touch_haptic, MODE_CHEV);
+        setupRow(tapInteractBtn, "ic_touch", null, R.string.label_tap_interact, MODE_TOGGLE);
         setupRow(gamepadBtn, "ic_pad2", "lbl_gamepad", R.string.label_gamepad, MODE_RIGHT);
         setupRow(padCustomizeBtn, "ic_wrench", "lbl_customize", 0, MODE_ARROW);
         setupRow(padPopupBtn, "ic_popup", "lbl_popup", R.string.label_popup, MODE_TOGGLE);
@@ -2000,6 +2161,16 @@ public class Launcher extends Activity {
         setupRow(expRelaxedBtn, "ic_gauge", null, R.string.label_exp_relaxed, MODE_TOGGLE);
         setupRow(expDefragBtn, "ic_archive", null, R.string.label_exp_defrag, MODE_CHEV);
         setupRow(expChunkBtn, "ic_chip", null, R.string.label_exp_chunk, MODE_CHEV);
+        setupRow(expTuAlgoBtn, "ic_chip", null, R.string.label_exp_tu_algo, MODE_CHEV);
+        setupRow(expTuGmemBtn, "ic_chip", null, R.string.label_exp_tu_gmem, MODE_TOGGLE);
+        setupRow(expDxvkLogBtn, "ic_info", null, R.string.label_exp_dxvk_log, MODE_TOGGLE);
+        setupRow(expGplBtn, "ic_gear", null, R.string.label_exp_gpl, MODE_CHEV);
+        setupRow(expAfBtn, "ic_monitor", null, R.string.label_exp_af, MODE_CHEV);
+        setupRow(expLodBtn, "ic_monitor", null, R.string.label_exp_lod, MODE_CHEV);
+        setupRow(expCdynBtn, "ic_archive", null, R.string.label_exp_cdyn, MODE_CHEV);
+        setupRow(expTessBtn, "ic_sliders", null, R.string.label_exp_tess, MODE_TOGGLE);
+        setupRow(expHairBtn, "ic_sliders", null, R.string.label_exp_hair, MODE_TOGGLE);
+        setupRow(expTsoBtn, "ic_gauge", null, R.string.label_exp_tso, MODE_CHEV);
         setupRow(expResetBtn, "ic_reset", null, R.string.btn_exp_reset, MODE_ARROW);
         setupRow(packBtn, "ic_archive", "lbl_pack", 0, MODE_NONE);
         setupRow(importDrvBtn, "ic_chip", "lbl_importdrv", 0, MODE_NONE);
@@ -2049,6 +2220,15 @@ public class Launcher extends Activity {
         addFeature(pageControls, pitchScaleBtn, 96, 10);
         addFeature(pageControls, camDzBtn, 96, 10);
         addFeature(pageControls, tpAccelBtn, 96, 10);
+        addFeature(pageControls, gyroModeBtn, 96, 10);
+        addFeature(pageControls, gyroSensXBtn, 96, 10);
+        addFeature(pageControls, gyroSensYBtn, 96, 10);
+        addFeature(pageControls, gyroDzBtn, 96, 10);
+        addFeature(pageControls, touchPresetBtn, 96, 10);
+        addFeature(pageControls, alwaysWeaponsBtn, 96, 10);
+        addFeature(pageControls, aimToggleBtn, 96, 10);
+        addFeature(pageControls, hapticBtn, 96, 10);
+        addFeature(pageControls, tapInteractBtn, 96, 10);
         // Dynamic only: real connected pad name(s) or none, never a fake pad.
         addFeature(pageControls, gamepadBtn, 96, 10);
         addFeature(pageControls, padCustomizeBtn, 96, 10);
@@ -2126,6 +2306,16 @@ public class Launcher extends Activity {
         addFeature(pageExp, expRelaxedBtn, 96, 10);
         addFeature(pageExp, expDefragBtn, 96, 10);
         addFeature(pageExp, expChunkBtn, 96, 10);
+        addFeature(pageExp, expTuAlgoBtn, 96, 10);
+        addFeature(pageExp, expTuGmemBtn, 96, 10);
+        addFeature(pageExp, expDxvkLogBtn, 96, 10);
+        addFeature(pageExp, expGplBtn, 96, 10);
+        addFeature(pageExp, expAfBtn, 96, 10);
+        addFeature(pageExp, expLodBtn, 96, 10);
+        addFeature(pageExp, expCdynBtn, 96, 10);
+        addFeature(pageExp, expTessBtn, 96, 10);
+        addFeature(pageExp, expHairBtn, 96, 10);
+        addFeature(pageExp, expTsoBtn, 96, 10);
         addFeature(pageExp, expResetBtn, 96, 10);
         expHintView = new TextView(this);
         expHintView.setTextColor(CREAM_DIM);
@@ -2574,6 +2764,8 @@ public class Launcher extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.argb(255, 6, 13, 22));
         PadView editor = new PadView(this, 1f);
+        UserPrefs upEd = prefsFile();
+        editor.setErgonomicsConfig(upEd.touchPreset, upEd.alwaysShowWeapons, upEd.aimToggle, 0f, false);
         editor.setEditMode(true);
         root.addView(editor, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

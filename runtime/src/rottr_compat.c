@@ -90,6 +90,13 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     const char *k = "hkcu\\software\\crystal dynamics\\rise of the tomb raider\\graphics";
     if (!preset || (strcmp(preset, "low") && strcmp(preset, "high"))) preset = "balanced";
     int low = !strcmp(preset, "low"), high = !strcmp(preset, "high");
+    int exp_on = getenv("ROTTR_EXP_ENABLED") && !strcmp(getenv("ROTTR_EXP_ENABLED"), "1");
+    uint32_t tess = (exp_on && getenv("ROTTR_TESSELLATION") && !strcmp(getenv("ROTTR_TESSELLATION"), "1")) ? 1 : 0;
+    uint32_t hair = (exp_on && getenv("ROTTR_PUREHAIR") && !strcmp(getenv("ROTTR_PUREHAIR"), "1")) ? 1 : 0;
+    /* GMEM-safe defaults across ALL presets (low / balanced / high):
+     * Tessellation=0, TressFX=0, VolumetricLighting=0 so Adreno 740 stays in
+     * fast GMEM binning mode instead of falling back to slow direct mode.
+     * Opt-in overrides (AllowTessellation / AllowPureHair) work via preferences.txt. */
     /*              low balanced high */
     struct { const char *n; uint32_t v[3]; } t[] = {
         { "TextureQuality",         { 1, 2, 3 } }, /* Medium / High / Very High */
@@ -98,9 +105,10 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
         { "ShadowQuality",          { 1, 2, 2 } }, /* game default 2 kept; 3 unproven cost */
         { "SoftShadowQuality",      { 0, 1, 1 } },
         { "DynamicFoliage",         { 0, 1, 2 } },
-        { "Tessellation",           { 0, 1, 1 } },
+        { "Tessellation",           { tess, tess, tess } },
         { "ScreenSpaceReflections", { 0, 1, 1 } },
-        { "TressFX",                { 0, 1, 1 } },
+        { "TressFX",                { hair, hair, hair } },
+        { "VolumetricLighting",     { 0, 0, 0 } },
         { "FXAA",                   { 1, 0, 0 } },
         { "SMAA",                   { 0, 1, 1 } },
         { "SSAAQuality",            { 0, 0, 0 } },
@@ -108,9 +116,9 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
         { "VignetteBlur",           { 0, 0, 0 } },
     };
     int col = low ? 0 : high ? 2 : 1;
-    char marker[1400], want[64], have[64] = "";
-    snprintf(marker, sizeof marker, "%s/.gfx_real_v1", w64_userdir);
-    snprintf(want, sizeof want, "gfx-real-v1:%s\n", preset);
+    char marker[1400], want[96], have[96] = "";
+    snprintf(marker, sizeof marker, "%s/.gfx_real_v2", w64_userdir);
+    snprintf(want, sizeof want, "gfx-real-v2:%s:t=%u:h=%u:v=0\n", preset, tess, hair);
     FILE *mf = fopen(marker, "rb");
     if (mf) { size_t n = fread(have, 1, sizeof have - 1, mf); have[n] = 0; fclose(mf); }
     int applied = strcmp(have, want) != 0;
@@ -153,10 +161,10 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
     char stale[1500];
     snprintf(stale, sizeof stale, "%s/game_overlay/rottr_config.ini", w64_userdir); unlink(stale);
     snprintf(stale, sizeof stale, "%s/.cfg_rottr_v9", w64_userdir); unlink(stale);
-    w64_log_error("[gfx] gfx-real-v1 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u grain=0 vignette=0 resmod=1000",
+    w64_log_error("[gfx] gfx-real-v2 preset=%s applied=%d gfx-clarity-v1 clarity_applied=%d aa=%s motionblur=%u dof=%u ssaa=0 render=%dx%d tex=%u filt=%u lod=%u shadow=%u soft=%u foliage=%u tess=%u hair=%u vol=0 grain=0 vignette=0 resmod=1000",
                    preset, applied, clarity_applied, aa, mb, dof, sw, sh,
                    t[0].v[col], t[1].v[col], t[2].v[col], t[3].v[col],
-                   t[4].v[col], t[5].v[col], t[6].v[col]);
+                   t[4].v[col], t[5].v[col], t[6].v[col], t[8].v[col]);
 }
 
 static void ret_zero_(CPU *c) { RET(0); }

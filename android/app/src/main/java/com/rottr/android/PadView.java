@@ -8,8 +8,12 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.util.Log;
 import android.util.SparseArray;
 import android.view.Choreographer;
@@ -166,6 +170,12 @@ public class PadView extends View {
             line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean editMode, firstTouchLogged, hiddenForGamepad;
     private boolean movieDetected; // skip-v2, main thread only
+    private String touchPreset = "default";
+    private boolean alwaysShowWeapons, aimToggle, aimToggled;
+    private boolean tapAnywhereInteract = true;
+    private float hapticStrength = 0.50f;
+    private Vibrator vibrator;
+    private boolean vibratorAmp;
     private int editTab = EDIT_GAME;
     // Moved centres only, normalized {x, y}; empty = all defaults.
     // In the editor this is the unsaved working copy: Cancel/Back
@@ -232,7 +242,63 @@ public class PadView extends View {
 
     void setHostPaused(boolean paused) {
         this.hostPaused = paused;
-        if (paused) stopCameraTick(true);
+        if (paused) {
+            aimToggled = false;
+            interactPulse = 0;
+            handler.removeCallbacks(interactPulseClear);
+            stopCameraTick(true);
+        }
+    }
+
+    void setErgonomicsConfig(String preset, boolean alwaysWeapons, boolean aimTgl, float haptic, boolean tapInteract) {
+        this.touchPreset = "claw_3f".equals(preset) ? "claw_3f" : "default";
+        this.alwaysShowWeapons = alwaysWeapons;
+        this.aimToggle = aimTgl;
+        if (!aimTgl) this.aimToggled = false;
+        this.hapticStrength = Math.max(0.0f, Math.min(0.75f, haptic));
+        this.tapAnywhereInteract = tapInteract;
+        if (lastW > 0) layoutPad(lastW, lastH);
+        recompute();
+    }
+
+    boolean isInGameState() {
+        return state == STATE_GAME && !editMode && !hiddenForGamepad && !hostPaused;
+    }
+
+    boolean isAimingActive() {
+        return aiming();
+    }
+
+    private boolean isClaw() {
+        return "claw_3f".equals(touchPreset);
+    }
+
+    private void initHaptics(Context c) {
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                VibratorManager vm = (VibratorManager) c.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                vibrator = vm != null ? vm.getDefaultVibrator() : null;
+            } else {
+                vibrator = (Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (vibrator != null && !vibrator.hasVibrator()) vibrator = null;
+            vibratorAmp = vibrator != null && Build.VERSION.SDK_INT >= 26 && vibrator.hasAmplitudeControl();
+        } catch (Throwable ignored) {
+            vibrator = null;
+        }
+    }
+
+    private void tickHaptic() {
+        if (editMode || hiddenForGamepad || hapticStrength <= 0.01f || vibrator == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                int amp = vibratorAmp ? Math.max(1, Math.min(255, Math.round(40 + hapticStrength * 140)))
+                        : VibrationEffect.DEFAULT_AMPLITUDE;
+                vibrator.vibrate(VibrationEffect.createOneShot(12, amp));
+            } else {
+                vibrator.vibrate(12);
+            }
+        } catch (Throwable ignored) { }
     }
 
     private boolean canRunCameraTick() {
@@ -269,6 +335,8 @@ public class PadView extends View {
         if (weaponOpen) { weaponOpen = false; log("weapon bar auto-hide"); invalidate(); }
     };
     private final Runnable pulseClear = () -> { pulseBits = 0; recompute(); };
+    private int interactPulse;
+    private final Runnable interactPulseClear = () -> { interactPulse = 0; recompute(); };
 
     private static void log(String s) { if (!Launcher.LOG) return; Log.i("ROTTRRecomp", "[touch] " + MARKER + " " + s); }
 
@@ -404,6 +472,7 @@ public class PadView extends View {
         } catch (Throwable ignored) { }
         if (text.getTypeface() == null) text.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         loadPrefs();
+        initHaptics(c);
         log("touch-gamepad-hide-v1 state=nav scale=" + this.scale);
     }
 
@@ -431,6 +500,7 @@ public class PadView extends View {
         stopCameraTick(true);
         handler.removeCallbacks(weaponTimeout);
         handler.removeCallbacks(pulseClear);
+        handler.removeCallbacks(interactPulseClear);
         super.onDetachedFromWindow();
     }
 
@@ -584,19 +654,36 @@ public class PadView extends View {
         unit = u;
         moveR = u * 1.55f; moveCx = u * 2.35f; moveCy = h - u * 2.55f;
         camR = u * 1.55f; camCx = w - u * 3.85f; camCy = h - u * 2.55f;
-        // Arc, normal. JUMP biggest, nearest the camera thumb.
-        place(C_JUMP,     w - u * 1.50f, h - u * 3.85f, u * 0.92f);
-        place(C_DODGE,    w - u * 1.30f, h - u * 5.80f, u * 0.70f);
-        place(C_INTERACT, w - u * 2.50f, h - u * 7.20f, u * 0.77f);
-        place(C_AIM,      w - u * 4.45f, h - u * 7.65f, u * 0.85f);
-        place(C_MELEE,    w - u * 6.15f, h - u * 6.75f, u * 0.62f);
-        place(C_INSTINCT, w - u * 6.85f, h - u * 5.05f, u * 0.58f);
-        place(C_SPRINT,   u * 2.35f,     h - u * 5.05f, u * 0.58f);
-        // Arc, combat (AIM held): same curve, FIRE biggest.
-        place(C_FIRE,     w - u * 1.56f, h - u * 3.85f, u * 0.98f);
-        place(C_RELOAD,   w - u * 1.32f, h - u * 5.80f, u * 0.72f);
-        place(C_SPECIAL,  w - u * 2.50f, h - u * 7.20f, u * 0.77f);
-        place(C_ZOOM,     w - u * 6.15f, h - u * 6.75f, u * 0.62f);
+        if (isClaw()) {
+            // 3-Finger Claw preset: large semi-transparent top-left FIRE,
+            // left MOVE/SPRINT/INSTINCT, right-thumb arc with AIM/SPECIAL/
+            // INTERACT(X)/DODGE/JUMP/MELEE/ZOOM (+RELOAD swap), top-right row.
+            place(C_FIRE,     u * 1.65f,     u * 2.15f,     u * 1.10f);
+            place(C_SPRINT,   u * 2.35f,     h - u * 5.05f, u * 0.58f);
+            place(C_INSTINCT, u * 4.15f,     h - u * 4.75f, u * 0.58f);
+            place(C_JUMP,     w - u * 1.45f, h - u * 3.55f, u * 0.88f);
+            place(C_DODGE,    w - u * 1.30f, h - u * 5.55f, u * 0.68f);
+            place(C_INTERACT, w - u * 2.65f, h - u * 6.95f, u * 0.74f);
+            place(C_RELOAD,   w - u * 2.65f, h - u * 6.95f, u * 0.74f);
+            place(C_SPECIAL,  w - u * 4.45f, h - u * 7.15f, u * 0.64f);
+            place(C_MELEE,    w - u * 6.10f, h - u * 6.30f, u * 0.60f);
+            place(C_ZOOM,     w - u * 6.15f, h - u * 4.55f, u * 0.56f);
+            place(C_AIM,      w - u * 4.50f, h - u * 3.35f, u * 0.86f);
+        } else {
+            // Arc, normal. JUMP biggest, nearest the camera thumb.
+            place(C_JUMP,     w - u * 1.50f, h - u * 3.85f, u * 0.92f);
+            place(C_DODGE,    w - u * 1.30f, h - u * 5.80f, u * 0.70f);
+            place(C_INTERACT, w - u * 2.50f, h - u * 7.20f, u * 0.77f);
+            place(C_AIM,      w - u * 4.45f, h - u * 7.65f, u * 0.85f);
+            place(C_MELEE,    w - u * 6.15f, h - u * 6.75f, u * 0.62f);
+            place(C_INSTINCT, w - u * 6.85f, h - u * 5.05f, u * 0.58f);
+            place(C_SPRINT,   u * 2.35f,     h - u * 5.05f, u * 0.58f);
+            // Arc, combat (AIM held): same curve, FIRE biggest.
+            place(C_FIRE,     w - u * 1.56f, h - u * 3.85f, u * 0.98f);
+            place(C_RELOAD,   w - u * 1.32f, h - u * 5.80f, u * 0.72f);
+            place(C_SPECIAL,  w - u * 2.50f, h - u * 7.20f, u * 0.77f);
+            place(C_ZOOM,     w - u * 6.15f, h - u * 6.75f, u * 0.62f);
+        }
         // Small top row below the ice HUD pill AND the gamepad
         // notification under it, so neither overlaps a control.
         float ty = u * 2.45f, tr = u * 0.58f;
@@ -615,11 +702,17 @@ public class PadView extends View {
         // w-2.3u, JUMP/CONFIRM bottom at h-2.93u, HUD is top-right).
         place(C_SKIP,    w - u * 1.20f, h - u * 1.20f, u * 0.72f);
         play.set(w / 2f - u * 1.45f, h - u * 1.55f, w / 2f + u * 1.45f, h - u * 0.55f);
-        // Weapon chip beside the move stick; bar grows from the same spot.
+        // Weapon chip beside the move stick; bar grows from the same spot (or bottom-center when AlwaysShowWeapons=1).
         chip.set(u * 4.30f, moveCy - u * 0.52f, u * 7.05f, moveCy + u * 0.52f);
-        float bw = u * 1.82f, bx = u * 4.30f, by = moveCy - u * 0.72f;
-        for (int i = 0; i < 4; i++)
-            weaponCells[i].set(bx + i * bw, by, bx + (i + 1) * bw - u * 0.08f, by + u * 1.45f);
+        if (alwaysShowWeapons) {
+            float bw = u * 1.70f, bx = w / 2f - 2f * bw, by = h - u * 1.65f;
+            for (int i = 0; i < 4; i++)
+                weaponCells[i].set(bx + i * bw, by, bx + (i + 1) * bw - u * 0.08f, by + u * 1.35f);
+        } else {
+            float bw = u * 1.82f, bx = u * 4.30f, by = moveCy - u * 0.72f;
+            for (int i = 0; i < 4; i++)
+                weaponCells[i].set(bx + i * bw, by, bx + (i + 1) * bw - u * 0.08f, by + u * 1.45f);
+        }
         // Saved editor centres over the defaults, then everything
         // (default or custom) is clamped fully on-screen.
         for (String id : POSITION_IDS) {
@@ -717,9 +810,9 @@ public class PadView extends View {
     }
     private boolean editorIdVisible(String id) {
         if ("move".equals(id) || "camera".equals(id)) return true;
-        if ("chip".equals(id)) return editTab == EDIT_GAME;
+        if ("chip".equals(id)) return editTab == EDIT_GAME && !alwaysShowWeapons;
         if ("play".equals(id)) return editTab == EDIT_NAV;
-        if (id.startsWith("weapon")) return editTab == EDIT_WEAPON;
+        if (id.startsWith("weapon")) return editTab == EDIT_WEAPON || (alwaysShowWeapons && editTab != EDIT_NAV);
         for (int i = 0; i < ctrls.length; i++)
             if (ctrls[i].id.equals(id)) return visible(i);
         return false;
@@ -733,6 +826,7 @@ public class PadView extends View {
     }
 
     private boolean aiming() {
+        if (aimToggle) return aimToggled;
         for (int i = 0; i < owner.size(); i++) {
             Integer o = owner.valueAt(i);
             if (o != null && o == C_AIM) return true;
@@ -759,11 +853,19 @@ public class PadView extends View {
             // Each tab mirrors the real state below it, so what the
             // user drags is what the game shows.
             if (editTab == EDIT_NAV) return i >= C_UP || i == C_MAP || i == C_PAUSE;
+            if (isClaw()) {
+                if (editTab == EDIT_AIM) return i != C_INTERACT && i <= C_PAUSE;
+                return i != C_RELOAD && i <= C_PAUSE;
+            }
             if (editTab == EDIT_AIM) return i == C_AIM || (i >= C_FIRE && i <= C_PAUSE);
             return i <= C_SPRINT || (i >= C_NAV && i <= C_PAUSE); // GAME and WEAPON
         }
         if (state == STATE_NAV)
             return i >= C_UP || i == C_MAP || i == C_PAUSE;
+        if (isClaw()) {
+            if (aiming()) return i != C_INTERACT && i <= C_PAUSE;
+            return i != C_RELOAD && i <= C_PAUSE;
+        }
         if (aiming())
             return i == C_AIM || (i >= C_FIRE && i <= C_PAUSE);
         return i <= C_SPRINT || (i >= C_NAV && i <= C_PAUSE);
@@ -1025,8 +1127,10 @@ public class PadView extends View {
         for (int i = 0; i < ctrls.length; i++) {
             if (!visible(i)) continue;
             Ctrl c = ctrls[i];
-            boolean down = owned(i);
+            boolean down = owned(i) || (i == C_AIM && aimToggle && aimToggled);
             boolean warm = i == C_FIRE;
+            float savedOpacity = opacity;
+            if (warm && isClaw() && !down) opacity *= 0.72f;
             glassCircle(cv, c.cx, c.cy, c.r, down, warm);
             boolean arrow = c.label.isEmpty();
             drawIcon(cv, c.icon, c.cx, arrow ? c.cy : c.cy - c.r * 0.24f,
@@ -1038,16 +1142,18 @@ public class PadView extends View {
             }
             String letter = promptLetter(i);
             if (letter != null) drawPromptBadge(cv, c, letter);
+            opacity = savedOpacity;
         }
         if (editMode) {
             if (editTab == EDIT_NAV) drawPlay(cv);
-            else if (editTab == EDIT_WEAPON) drawWeaponBar(cv);
+            else if (editTab == EDIT_WEAPON || (alwaysShowWeapons && editTab == EDIT_GAME)) drawWeaponBar(cv);
             else if (editTab == EDIT_GAME) drawChip(cv);
-            // EDIT_AIM: combat shows no chip, exactly like the game.
+            else if (alwaysShowWeapons && editTab == EDIT_AIM) drawWeaponBar(cv);
             drawEditorOverlay(cv);
             return;
         }
         if (state == STATE_NAV) { drawPlay(cv); return; }
+        if (alwaysShowWeapons) { drawWeaponBar(cv); return; }
         if (aiming()) return; // combat: no weapon chip
         if (weaponOpen) drawWeaponBar(cv); else drawChip(cv);
     }
@@ -1122,6 +1228,8 @@ public class PadView extends View {
     private int hit(float x, float y) {
         if (state == STATE_NAV) {
             if (play.contains(x, y)) return OWN_PLAY;
+        } else if (alwaysShowWeapons) {
+            for (int i = 0; i < 4; i++) if (weaponCells[i].contains(x, y)) return OWN_WEAPON0 - i;
         } else if (!aiming()) {
             if (weaponOpen) {
                 for (int i = 0; i < 4; i++) if (weaponCells[i].contains(x, y)) return OWN_WEAPON0 - i;
@@ -1147,10 +1255,11 @@ public class PadView extends View {
 
     private void setState(int s, String why) {
         if (state == s) return;
-        state = s; weaponOpen = false;
+        state = s; weaponOpen = false; aimToggled = false;
         handler.removeCallbacks(weaponTimeout);
+        handler.removeCallbacks(interactPulseClear);
         owner.clear(); emptyStart.clear(); lastTrackPos.clear(); stopCameraTick(true);
-        lx = ly = rx = ry = 0; pulseBits = 0;
+        lx = ly = rx = ry = 0; pulseBits = 0; interactPulse = 0;
         log("state=" + (s == STATE_NAV ? "nav" : "game") + " (" + why + ")");
         recompute();
     }
@@ -1168,12 +1277,13 @@ public class PadView extends View {
     }
 
     public void clearInput(String why) {
-        boolean was = held != 0 || owner.size() > 0;
+        boolean was = held != 0 || owner.size() > 0 || aimToggled || interactPulse != 0;
         owner.clear(); emptyStart.clear(); lastTrackPos.clear(); stopCameraTick(true);
-        lx = ly = rx = ry = 0; pulseBits = 0;
+        lx = ly = rx = ry = 0; pulseBits = 0; interactPulse = 0; aimToggled = false;
         weaponOpen = false;
         handler.removeCallbacks(weaponTimeout);
         handler.removeCallbacks(pulseClear);
+        handler.removeCallbacks(interactPulseClear);
         if (was) log("clear all (" + why + ")");
         recompute();
     }
@@ -1193,8 +1303,8 @@ public class PadView extends View {
         }
         if (best != null) return best;
         if (editTab == EDIT_NAV && play.contains(x, y)) return "play";
-        if (editTab == EDIT_GAME && chip.contains(x, y)) return "chip";
-        if (editTab == EDIT_WEAPON)
+        if (editTab == EDIT_GAME && !alwaysShowWeapons && chip.contains(x, y)) return "chip";
+        if (editTab == EDIT_WEAPON || (alwaysShowWeapons && editTab != EDIT_NAV))
             for (int i = 0; i < 4; i++)
                 if (weaponCells[i].contains(x, y)) return "weapon" + i;
         float dx = x - moveCx, dy = y - moveCy;
@@ -1263,8 +1373,9 @@ public class PadView extends View {
             float x = e.getX(idx), y = e.getY(idx);
             int h = hit(x, y);
             if (h != OWN_EMPTY && owned(h)) h = OWN_EMPTY; // one pointer per control/stick
-            if (h == OWN_EMPTY) emptyStart.put(id, new float[]{x, y, e.getEventTime()});
+            if (h == OWN_EMPTY) emptyStart.put(id, new float[]{x, y, e.getEventTime(), 0f});
             owner.put(id, h);
+            if (h != OWN_EMPTY) tickHaptic();
             if (canTrackPointer(h, x)) lastTrackPos.put(id, new float[]{x, y});
             if (h == OWN_CHIP) {
                 weaponOpen = true;
@@ -1282,16 +1393,27 @@ public class PadView extends View {
                 handler.postDelayed(pulseClear, 180);
                 log("weapon=" + WEAPONS[wi]);
             } else if (h == C_AIM) {
+                if (aimToggle) {
+                    aimToggled = !aimToggled;
+                    log("aim toggle=" + (aimToggled ? 1 : 0));
+                }
                 weaponOpen = false;
                 handler.removeCallbacks(weaponTimeout);
                 pruneHidden();
-                log("aim held, combat shown");
+                if (!aimToggle) log("aim held, combat shown");
             }
             moveSticks(e);
             recompute();
             return true;
         }
         case MotionEvent.ACTION_MOVE:
+            for (int i = 0; i < e.getPointerCount(); i++) {
+                float[] st0 = emptyStart.get(e.getPointerId(i));
+                if (st0 != null) {
+                    float d = (float) Math.hypot(e.getX(i) - st0[0], e.getY(i) - st0[1]);
+                    if (d > st0[3]) st0[3] = d;
+                }
+            }
             boolean stickChanged = moveSticks(e);
             if (trackpadMode && state == STATE_GAME) emitTrackpadDeltas(e);
             if (stickChanged) recompute();
@@ -1306,14 +1428,27 @@ public class PadView extends View {
             if (h == null) { recompute(); return true; }
             if (h == OWN_MOVE) lx = ly = 0;
             else if (h == OWN_CAMERA) rx = ry = 0;
-            else if (h == C_AIM) { pruneHidden(); log("aim released, combat hidden"); }
+            else if (h == C_AIM) { if (!aimToggle) { pruneHidden(); log("aim released, combat hidden"); } }
             else if (h <= OWN_WEAPON0 && h >= OWN_WEAPON0 - 3) {
-                weaponOpen = false; handler.removeCallbacks(weaponTimeout);
+                if (!alwaysShowWeapons) { weaponOpen = false; handler.removeCallbacks(weaponTimeout); }
             } else if (h == OWN_PLAY) { setState(STATE_GAME, "PLAY"); return true; }
             else if (h == C_NAV) { setState(STATE_NAV, "NAV"); return true; }
             else if (h == C_PAUSE && state == STATE_GAME) { recompute(); setState(STATE_NAV, "pause"); return true; }
             else if (h == C_MAP && state == STATE_GAME) { recompute(); setState(STATE_NAV, "map"); return true; }
-            else if (h == OWN_EMPTY && state == STATE_NAV && st != null
+            else if (h == OWN_EMPTY && state == STATE_GAME && tapAnywhereInteract && st != null
+                    && !aiming() && !owned(C_FIRE)
+                    && e.getEventTime() - st[2] <= 200) {
+                float dens = Math.max(1f, getResources().getDisplayMetrics().density);
+                float maxPx = 12f * dens;
+                float endTravel = (float) Math.hypot(e.getX(idx) - st[0], e.getY(idx) - st[1]);
+                if (st[3] <= maxPx && endTravel <= maxPx) {
+                    interactPulse = X;
+                    handler.removeCallbacks(interactPulseClear);
+                    handler.postDelayed(interactPulseClear, 100);
+                    tickHaptic();
+                    log("tap-anywhere X pulse");
+                }
+            } else if (h == OWN_EMPTY && state == STATE_NAV && st != null
                     && e.getEventTime() - st[2] < 600
                     && Math.hypot(e.getX(idx) - st[0], e.getY(idx) - st[1]) < unit * 0.35f) {
                 // NAV tap-to-click only; gameplay has no free-drag look.
@@ -1411,7 +1546,8 @@ public class PadView extends View {
     }
 
     private void recompute() {
-        held = pulseBits; // sticks contribute axes only, never bits
+        held = pulseBits | interactPulse; // sticks contribute axes only, never bits
+        if (aimToggle && aimToggled && state == STATE_GAME) held |= LT;
         boolean[] want = new boolean[256];
         for (int i = 0; i < owner.size(); i++) {
             Integer o = owner.valueAt(i);

@@ -861,6 +861,13 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         const char *tiler_mode = "auto";
         int relaxed_barriers = 0;
         const char *mem_defrag = "auto";
+        const char *dxvk_gpl = "auto";
+        const char *sampler_af = "auto";
+        const char *sampler_lod = "0.0";
+        const char *cached_dyn = "off";
+        const char *tu_algo = (exp_on && getenv("TU_AUTOTUNE_ALGO") && !strcmp(getenv("TU_AUTOTUNE_ALGO"), "profiled")) ? "profiled" : "bandwidth";
+        int tu_gmem = (exp_on && getenv("TU_DEBUG") && !strcmp(getenv("TU_DEBUG"), "gmem")) ? 1 : 0;
+        const char *tso_mode = (getenv("SE64_JIT_TSO") && (!strcmp(getenv("SE64_JIT_TSO"), "1") || !strcmp(getenv("SE64_JIT_TSO"), "2"))) ? getenv("SE64_JIT_TSO") : "3";
         if (exp_on && !is_panvk) {
             const char *ve = getenv("ROTTR_MAX_VRAM_MB");
             if (ve && strcmp(ve, "auto")) {
@@ -890,6 +897,14 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             if (rb && !strcmp(rb, "1")) relaxed_barriers = 1;
             const char *md = getenv("ROTTR_MEM_DEFRAG");
             if (md && (!strcmp(md, "on") || !strcmp(md, "off"))) mem_defrag = md;
+            const char *ge = getenv("ROTTR_DXVK_GPL");
+            if (ge && (!strcmp(ge, "on") || !strcmp(ge, "off"))) dxvk_gpl = ge;
+            const char *af = getenv("ROTTR_SAMPLER_AF");
+            if (af && (!strcmp(af, "4") || !strcmp(af, "8") || !strcmp(af, "16"))) sampler_af = af;
+            const char *ld = getenv("ROTTR_SAMPLER_LOD");
+            if (ld && (!strcmp(ld, "-0.5") || !strcmp(ld, "0.5") || !strcmp(ld, "1.0"))) sampler_lod = ld;
+            const char *cd = getenv("ROTTR_CACHED_DYN");
+            if (cd && (!strcmp(cd, "c") || !strcmp(cd, "cv") || !strcmp(cd, "cvi"))) cached_dyn = cd;
         }
         if (chunk_mb > 0) {
             char cbuf[16];
@@ -914,12 +929,20 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                     fprintf(cf, "d3d11.relaxedGraphicsBarriers = True\n");
                 if (strcmp(mem_defrag, "auto"))
                     fprintf(cf, "dxvk.enableMemoryDefrag = %s\n", !strcmp(mem_defrag, "on") ? "True" : "False");
+                if (strcmp(dxvk_gpl, "auto"))
+                    fprintf(cf, "dxvk.enableGraphicsPipelineLibrary = %s\n", !strcmp(dxvk_gpl, "on") ? "True" : "False");
+                if (strcmp(sampler_af, "auto"))
+                    fprintf(cf, "d3d11.samplerAnisotropy = %s\n", sampler_af);
+                if (strcmp(sampler_lod, "0.0"))
+                    fprintf(cf, "d3d11.samplerLodBias = %s\n", sampler_lod);
+                if (strcmp(cached_dyn, "off"))
+                    fprintf(cf, "d3d11.cachedDynamicResources = %s\n", cached_dyn);
                 fclose(cf);
                 setenv("DXVK_CONFIG_FILE", confp, 0);
             }
         }
-        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=%d log-rt=%d chunk-mb=%d tiler=%s relaxed-barriers=%d defrag=%s",
-                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, mesa_mb, log_rt, chunk_mb, tiler_mode, relaxed_barriers, mem_defrag);
+        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=%d log-rt=%d chunk-mb=%d tiler=%s relaxed-barriers=%d defrag=%s gpl=%s af=%s lod=%s cdyn=%s tu-algo=%s tu-gmem=%d tso=%s",
+                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, mesa_mb, log_rt, chunk_mb, tiler_mode, relaxed_barriers, mem_defrag, dxvk_gpl, sampler_af, sampler_lod, cached_dyn, tu_algo, tu_gmem, tso_mode);
     }
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");

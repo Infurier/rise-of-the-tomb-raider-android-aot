@@ -25,6 +25,16 @@ import java.nio.charset.StandardCharsets;
  *   RelaxedGraphicsBarriers = 0 | 1                            (default 0 -> d3d11.relaxedGraphicsBarriers)
  *   MemoryDefrag          = auto | on | off                    (default auto -> dxvk.enableMemoryDefrag)
  *   DxvkChunkSizeMB       = auto | 32 | 64 | 128               (default auto -> HP_DXVK_CHUNK_MB)
+ *   TuAutotuneAlgo        = bandwidth | profiled               (default bandwidth -> TU_AUTOTUNE_ALGO)
+ *   TuDebugGmem           = 0 | 1                              (default 0 -> TU_DEBUG=gmem, opt-in only)
+ *   DxvkLogInfo           = 0 | 1                              (default 0 -> DXVK_LOG_LEVEL=info for GPL check)
+ *   DxvkGpl               = auto | on | off                    (default auto -> dxvk.enableGraphicsPipelineLibrary)
+ *   SamplerAnisotropy     = auto | 4 | 8 | 16                  (default auto -> d3d11.samplerAnisotropy)
+ *   SamplerLodBias        = 0.0 | -0.5 | 0.5 | 1.0             (default 0.0 -> d3d11.samplerLodBias)
+ *   CachedDynamicResources = off | c | cv | cvi                (default off -> d3d11.cachedDynamicResources)
+ *   AllowTessellation     = 0 | 1                              (default 0 across ALL presets; opt-in test)
+ *   AllowPureHair         = 0 | 1                              (default 0 across ALL presets; opt-in test)
+ *   TsoMode               = 3 | 2 | 1                          (default 3 safe -> SE64_JIT_TSO; separate -t{n} cache)
  *   CameraMode            = virtual_stick | mouse_trackpad     (default virtual_stick; always active)
  *   ExploreSensitivity    = 0.25..3.0                          (default 1.0)
  *   AimSensitivity        = 0.25..3.0                          (default 0.75)
@@ -32,6 +42,15 @@ import java.nio.charset.StandardCharsets;
  *   CameraPitchScale      = 0.5..1.0                           (default 0.80)
  *   CameraDeadzoneDp      = 0.0..1.5                           (default 0.40)
  *   TrackpadAccel         = 0.0..1.5                           (default 0.0; disabled while aiming)
+ *   GyroMode              = off | aim | always                 (default off)
+ *   GyroSensX             = 0.25..3.0                          (default 1.0)
+ *   GyroSensY             = 0.25..3.0                          (default 1.0)
+ *   GyroDeadzone          = 0.0..0.01                          (default 0.0005 rad/sample)
+ *   TouchPreset           = default | claw_3f                  (default default)
+ *   AlwaysShowWeapons     = 0 | 1                              (default 0)
+ *   AimToggle             = 0 | 1                              (default 0 = hold, 1 = toggle)
+ *   TouchHapticStrength   = 0.0 | 0.25 | 0.5 | 0.75            (default 0.5)
+ *   TapAnywhereInteract   = 0 | 1                              (default 1)
  *
  * When ExperimentalEnabled=0, native ignores the manual overrides and applies
  * the safe RAM-auto baseline (1536 MB / 32 MB chunks on <=6.5 GiB, 2048 MB / 64 MB chunks on <=9 GiB).
@@ -46,12 +65,21 @@ final class UserPrefs {
     static final int[] MESA_CACHE_OPTIONS = {128, 256, 512};
     static final String[] TRI_OPTIONS = {"auto", "on", "off"};
     static final String[] CHUNK_OPTIONS = {"auto", "32", "64", "128"};
+    static final String[] TU_ALGO_OPTIONS = {"bandwidth", "profiled"};
+    static final String[] AF_OPTIONS = {"auto", "4", "8", "16"};
+    static final String[] LOD_BIAS_OPTIONS = {"0.0", "-0.5", "0.5", "1.0"};
+    static final String[] CACHED_DYN_OPTIONS = {"off", "c", "cv", "cvi"};
+    static final String[] TSO_OPTIONS = {"3", "2", "1"};
     static final String[] CAMERA_MODES = {"virtual_stick", "mouse_trackpad"};
     static final float[] SENS_OPTIONS = {0.25f, 0.50f, 0.75f, 1.00f, 1.25f, 1.50f, 2.00f, 2.50f, 3.00f};
     static final float[] SMOOTH_OPTIONS = {0.0f, 0.35f, 0.65f};
     static final float[] PITCH_OPTIONS = {0.50f, 0.65f, 0.80f, 0.90f, 1.00f};
     static final float[] DEADZONE_OPTIONS = {0.0f, 0.25f, 0.40f, 0.75f, 1.00f, 1.50f};
     static final float[] ACCEL_OPTIONS = {0.0f, 0.35f, 0.70f, 1.00f, 1.50f};
+    static final String[] GYRO_MODES = {"off", "aim", "always"};
+    static final float[] GYRO_DZ_OPTIONS = {0.0f, 0.0002f, 0.0005f, 0.0010f, 0.0020f};
+    static final String[] TOUCH_PRESETS = {"default", "claw_3f"};
+    static final float[] HAPTIC_OPTIONS = {0.0f, 0.25f, 0.50f, 0.75f};
 
     boolean experimentalEnabled = false;
     String ramProfile = "auto";
@@ -65,6 +93,16 @@ final class UserPrefs {
     boolean relaxedGraphicsBarriers = false;
     String memoryDefrag = "auto";
     String dxvkChunkSizeMB = "auto";
+    String tuAutotuneAlgo = "bandwidth";
+    boolean tuDebugGmem = false;
+    boolean dxvkLogInfo = false;
+    String dxvkGpl = "auto";
+    String samplerAnisotropy = "auto";
+    String samplerLodBias = "0.0";
+    String cachedDynamicResources = "off";
+    boolean allowTessellation = false;
+    boolean allowPureHair = false;
+    String tsoMode = "3";
     String cameraMode = "virtual_stick";
     float exploreSensitivity = 1.0f;
     float aimSensitivity = 0.75f;
@@ -72,6 +110,15 @@ final class UserPrefs {
     float cameraPitchScale = 0.80f;
     float cameraDeadzoneDp = 0.40f;
     float trackpadAccel = 0.0f;
+    String gyroMode = "off";
+    float gyroSensX = 1.0f;
+    float gyroSensY = 1.0f;
+    float gyroDeadzone = 0.0005f;
+    String touchPreset = "default";
+    boolean alwaysShowWeapons = false;
+    boolean aimToggle = false;
+    float touchHapticStrength = 0.50f;
+    boolean tapAnywhereInteract = true;
 
     static File fileIn(File userDir) {
         return new File(userDir, FILE_NAME);
@@ -204,6 +251,36 @@ final class UserPrefs {
             case "DxvkChunkSizeMB":
                 dxvkChunkSizeMB = pick(value, CHUNK_OPTIONS, "auto");
                 break;
+            case "TuAutotuneAlgo":
+                tuAutotuneAlgo = pick(value, TU_ALGO_OPTIONS, "bandwidth");
+                break;
+            case "TuDebugGmem":
+                tuDebugGmem = parseBool(value, false);
+                break;
+            case "DxvkLogInfo":
+                dxvkLogInfo = parseBool(value, false);
+                break;
+            case "DxvkGpl":
+                dxvkGpl = pick(value, TRI_OPTIONS, "auto");
+                break;
+            case "SamplerAnisotropy":
+                samplerAnisotropy = pick(value, AF_OPTIONS, "auto");
+                break;
+            case "SamplerLodBias":
+                samplerLodBias = pick(value, LOD_BIAS_OPTIONS, "0.0");
+                break;
+            case "CachedDynamicResources":
+                cachedDynamicResources = pick(value, CACHED_DYN_OPTIONS, "off");
+                break;
+            case "AllowTessellation":
+                allowTessellation = parseBool(value, false);
+                break;
+            case "AllowPureHair":
+                allowPureHair = parseBool(value, false);
+                break;
+            case "TsoMode":
+                tsoMode = pick(value, TSO_OPTIONS, "3");
+                break;
             case "CameraMode":
                 cameraMode = pick(value, CAMERA_MODES, "virtual_stick");
                 break;
@@ -224,6 +301,33 @@ final class UserPrefs {
                 break;
             case "TrackpadAccel":
                 trackpadAccel = parseFloatClamped(value, 0.0f, 1.5f, 0.0f);
+                break;
+            case "GyroMode":
+                gyroMode = pick(value, GYRO_MODES, "off");
+                break;
+            case "GyroSensX":
+                gyroSensX = parseFloatClamped(value, 0.25f, 3.0f, 1.0f);
+                break;
+            case "GyroSensY":
+                gyroSensY = parseFloatClamped(value, 0.25f, 3.0f, 1.0f);
+                break;
+            case "GyroDeadzone":
+                gyroDeadzone = parseFloatClamped(value, 0.0f, 0.01f, 0.0005f);
+                break;
+            case "TouchPreset":
+                touchPreset = pick(value, TOUCH_PRESETS, "default");
+                break;
+            case "AlwaysShowWeapons":
+                alwaysShowWeapons = parseBool(value, false);
+                break;
+            case "AimToggle":
+                aimToggle = parseBool(value, false);
+                break;
+            case "TouchHapticStrength":
+                touchHapticStrength = parseFloatClamped(value, 0.0f, 0.75f, 0.50f);
+                break;
+            case "TapAnywhereInteract":
+                tapAnywhereInteract = parseBool(value, true);
                 break;
             default:
                 break;
@@ -261,6 +365,25 @@ final class UserPrefs {
              + "MemoryDefrag=" + memoryDefrag + "\n\n"
              + "# DXVK max memory chunk size (MB): auto | 32 | 64 | 128 (auto: 32 on 6gb, 64 on 8gb)\n"
              + "DxvkChunkSizeMB=" + dxvkChunkSizeMB + "\n\n"
+             + "# Turnip GMEM autotuner algorithm: bandwidth | profiled (never sysmem)\n"
+             + "TuAutotuneAlgo=" + tuAutotuneAlgo + "\n"
+             + "# Turnip TU_DEBUG=gmem (opt-in A/B test only; default 0)\n"
+             + "TuDebugGmem=" + (tuDebugGmem ? "1" : "0") + "\n"
+             + "# Force DXVK_LOG_LEVEL=info to verify VK_EXT_graphics_pipeline_library on Turnip (0 | 1)\n"
+             + "DxvkLogInfo=" + (dxvkLogInfo ? "1" : "0") + "\n"
+             + "# DXVK Graphics Pipeline Library: auto | on | off\n"
+             + "DxvkGpl=" + dxvkGpl + "\n"
+             + "# Global anisotropic filtering cap: auto | 4 | 8 | 16\n"
+             + "SamplerAnisotropy=" + samplerAnisotropy + "\n"
+             + "# Global mip LOD bias: 0.0 | -0.5 | 0.5 | 1.0\n"
+             + "SamplerLodBias=" + samplerLodBias + "\n"
+             + "# Dynamic buffer caching (opt-in A/B test): off | c | cv | cvi\n"
+             + "CachedDynamicResources=" + cachedDynamicResources + "\n"
+             + "# Opt-in Adreno direct-mode overrides (default 0 across ALL presets)\n"
+             + "AllowTessellation=" + (allowTessellation ? "1" : "0") + "\n"
+             + "AllowPureHair=" + (allowPureHair ? "1" : "0") + "\n"
+             + "# AOT memory ordering (3 = full strict default, 2 = store-release only, 1 = smart TSO; separate -t{n} cache)\n"
+             + "TsoMode=" + tsoMode + "\n\n"
              + "# Touch camera look mode (always active, independent of ExperimentalEnabled): virtual_stick | mouse_trackpad\n"
              + "CameraMode=" + cameraMode + "\n\n"
              + "# Mouse trackpad sensitivity (0.25..3.0, linear zero-accel)\n"
@@ -273,7 +396,22 @@ final class UserPrefs {
              + "# Capacitive rest micro-deadzone in dp (0.0..1.5)\n"
              + "CameraDeadzoneDp=" + String.format(java.util.Locale.ROOT, "%.2f", cameraDeadzoneDp) + "\n"
              + "# Optional finger-speed acceleration multiplier (0.0 = linear fixed speed; disabled while aiming)\n"
-             + "TrackpadAccel=" + String.format(java.util.Locale.ROOT, "%.2f", trackpadAccel) + "\n";
+             + "TrackpadAccel=" + String.format(java.util.Locale.ROOT, "%.2f", trackpadAccel) + "\n\n"
+             + "# Gyroscope motion aim (100-125 Hz, 3-frame smoothing, landscape rotation aware): off | aim | always\n"
+             + "GyroMode=" + gyroMode + "\n"
+             + "GyroSensX=" + String.format(java.util.Locale.ROOT, "%.2f", gyroSensX) + "\n"
+             + "GyroSensY=" + String.format(java.util.Locale.ROOT, "%.2f", gyroSensY) + "\n"
+             + "GyroDeadzone=" + String.format(java.util.Locale.ROOT, "%.4f", gyroDeadzone) + "\n\n"
+             + "# Touch ergonomics: default | claw_3f\n"
+             + "TouchPreset=" + touchPreset + "\n"
+             + "# Always show 4-slot bottom weapon bar in gameplay (0 | 1)\n"
+             + "AlwaysShowWeapons=" + (alwaysShowWeapons ? "1" : "0") + "\n"
+             + "# Aim button mode: 0 = hold, 1 = toggle (auto-clears on pause/cancel/NAV)\n"
+             + "AimToggle=" + (aimToggle ? "1" : "0") + "\n"
+             + "# Light touch button haptic feedback: 0.0 | 0.25 | 0.50 | 0.75\n"
+             + "TouchHapticStrength=" + String.format(java.util.Locale.ROOT, "%.2f", touchHapticStrength) + "\n"
+             + "# Clean empty-space tap (<=200 ms, <=12 dp, not aiming/firing) sends 100 ms X pulse (0 | 1)\n"
+             + "TapAnywhereInteract=" + (tapAnywhereInteract ? "1" : "0") + "\n";
     }
 
     boolean save(File file) {
@@ -309,6 +447,16 @@ final class UserPrefs {
         i.putExtra("exp_relaxed_barriers", relaxedGraphicsBarriers);
         i.putExtra("exp_mem_defrag", memoryDefrag);
         i.putExtra("exp_chunk_mb", dxvkChunkSizeMB);
+        i.putExtra("exp_tu_algo", tuAutotuneAlgo);
+        i.putExtra("exp_tu_gmem", tuDebugGmem);
+        i.putExtra("exp_dxvk_log_info", dxvkLogInfo);
+        i.putExtra("exp_dxvk_gpl", dxvkGpl);
+        i.putExtra("exp_sampler_af", samplerAnisotropy);
+        i.putExtra("exp_sampler_lod", samplerLodBias);
+        i.putExtra("exp_cached_dyn", cachedDynamicResources);
+        i.putExtra("exp_allow_tess", allowTessellation);
+        i.putExtra("exp_allow_hair", allowPureHair);
+        i.putExtra("exp_tso_mode", tsoMode);
         i.putExtra("touch_cam_mode", cameraMode);
         i.putExtra("touch_explore_sens", exploreSensitivity);
         i.putExtra("touch_aim_sens", aimSensitivity);
@@ -316,6 +464,15 @@ final class UserPrefs {
         i.putExtra("touch_pitch_scale", cameraPitchScale);
         i.putExtra("touch_deadzone_dp", cameraDeadzoneDp);
         i.putExtra("touch_trackpad_accel", trackpadAccel);
+        i.putExtra("gyro_mode", gyroMode);
+        i.putExtra("gyro_sens_x", gyroSensX);
+        i.putExtra("gyro_sens_y", gyroSensY);
+        i.putExtra("gyro_deadzone", gyroDeadzone);
+        i.putExtra("touch_preset", touchPreset);
+        i.putExtra("touch_always_weapons", alwaysShowWeapons);
+        i.putExtra("touch_aim_toggle", aimToggle);
+        i.putExtra("touch_haptic", touchHapticStrength);
+        i.putExtra("touch_tap_interact", tapAnywhereInteract);
     }
 
     static UserPrefs fromIntent(Intent in, File prefsFile) {
@@ -333,6 +490,16 @@ final class UserPrefs {
         if (in.hasExtra("exp_relaxed_barriers")) p.relaxedGraphicsBarriers = in.getBooleanExtra("exp_relaxed_barriers", p.relaxedGraphicsBarriers);
         if (in.hasExtra("exp_mem_defrag")) p.memoryDefrag = pick(in.getStringExtra("exp_mem_defrag"), TRI_OPTIONS, p.memoryDefrag);
         if (in.hasExtra("exp_chunk_mb")) p.dxvkChunkSizeMB = pick(in.getStringExtra("exp_chunk_mb"), CHUNK_OPTIONS, p.dxvkChunkSizeMB);
+        if (in.hasExtra("exp_tu_algo")) p.tuAutotuneAlgo = pick(in.getStringExtra("exp_tu_algo"), TU_ALGO_OPTIONS, p.tuAutotuneAlgo);
+        if (in.hasExtra("exp_tu_gmem")) p.tuDebugGmem = in.getBooleanExtra("exp_tu_gmem", p.tuDebugGmem);
+        if (in.hasExtra("exp_dxvk_log_info")) p.dxvkLogInfo = in.getBooleanExtra("exp_dxvk_log_info", p.dxvkLogInfo);
+        if (in.hasExtra("exp_dxvk_gpl")) p.dxvkGpl = pick(in.getStringExtra("exp_dxvk_gpl"), TRI_OPTIONS, p.dxvkGpl);
+        if (in.hasExtra("exp_sampler_af")) p.samplerAnisotropy = pick(in.getStringExtra("exp_sampler_af"), AF_OPTIONS, p.samplerAnisotropy);
+        if (in.hasExtra("exp_sampler_lod")) p.samplerLodBias = pick(in.getStringExtra("exp_sampler_lod"), LOD_BIAS_OPTIONS, p.samplerLodBias);
+        if (in.hasExtra("exp_cached_dyn")) p.cachedDynamicResources = pick(in.getStringExtra("exp_cached_dyn"), CACHED_DYN_OPTIONS, p.cachedDynamicResources);
+        if (in.hasExtra("exp_allow_tess")) p.allowTessellation = in.getBooleanExtra("exp_allow_tess", p.allowTessellation);
+        if (in.hasExtra("exp_allow_hair")) p.allowPureHair = in.getBooleanExtra("exp_allow_hair", p.allowPureHair);
+        if (in.hasExtra("exp_tso_mode")) p.tsoMode = pick(in.getStringExtra("exp_tso_mode"), TSO_OPTIONS, p.tsoMode);
         if (in.hasExtra("touch_cam_mode")) p.cameraMode = pick(in.getStringExtra("touch_cam_mode"), CAMERA_MODES, p.cameraMode);
         if (in.hasExtra("touch_explore_sens")) p.exploreSensitivity = Math.max(0.25f, Math.min(3.0f, in.getFloatExtra("touch_explore_sens", p.exploreSensitivity)));
         if (in.hasExtra("touch_aim_sens")) p.aimSensitivity = Math.max(0.25f, Math.min(3.0f, in.getFloatExtra("touch_aim_sens", p.aimSensitivity)));
@@ -340,6 +507,15 @@ final class UserPrefs {
         if (in.hasExtra("touch_pitch_scale")) p.cameraPitchScale = Math.max(0.5f, Math.min(1.0f, in.getFloatExtra("touch_pitch_scale", p.cameraPitchScale)));
         if (in.hasExtra("touch_deadzone_dp")) p.cameraDeadzoneDp = Math.max(0.0f, Math.min(1.5f, in.getFloatExtra("touch_deadzone_dp", p.cameraDeadzoneDp)));
         if (in.hasExtra("touch_trackpad_accel")) p.trackpadAccel = Math.max(0.0f, Math.min(1.5f, in.getFloatExtra("touch_trackpad_accel", p.trackpadAccel)));
+        if (in.hasExtra("gyro_mode")) p.gyroMode = pick(in.getStringExtra("gyro_mode"), GYRO_MODES, p.gyroMode);
+        if (in.hasExtra("gyro_sens_x")) p.gyroSensX = Math.max(0.25f, Math.min(3.0f, in.getFloatExtra("gyro_sens_x", p.gyroSensX)));
+        if (in.hasExtra("gyro_sens_y")) p.gyroSensY = Math.max(0.25f, Math.min(3.0f, in.getFloatExtra("gyro_sens_y", p.gyroSensY)));
+        if (in.hasExtra("gyro_deadzone")) p.gyroDeadzone = Math.max(0.0f, Math.min(0.01f, in.getFloatExtra("gyro_deadzone", p.gyroDeadzone)));
+        if (in.hasExtra("touch_preset")) p.touchPreset = pick(in.getStringExtra("touch_preset"), TOUCH_PRESETS, p.touchPreset);
+        if (in.hasExtra("touch_always_weapons")) p.alwaysShowWeapons = in.getBooleanExtra("touch_always_weapons", p.alwaysShowWeapons);
+        if (in.hasExtra("touch_aim_toggle")) p.aimToggle = in.getBooleanExtra("touch_aim_toggle", p.aimToggle);
+        if (in.hasExtra("touch_haptic")) p.touchHapticStrength = Math.max(0.0f, Math.min(0.75f, in.getFloatExtra("touch_haptic", p.touchHapticStrength)));
+        if (in.hasExtra("touch_tap_interact")) p.tapAnywhereInteract = in.getBooleanExtra("touch_tap_interact", p.tapAnywhereInteract);
         return p;
     }
 
@@ -356,12 +532,24 @@ final class UserPrefs {
                 + ", relaxed=" + relaxedGraphicsBarriers
                 + ", defrag=" + memoryDefrag
                 + ", chunk=" + dxvkChunkSizeMB
+                + ", tu=" + tuAutotuneAlgo + "/gmem=" + tuDebugGmem
+                + ", gpl=" + dxvkGpl + "/info=" + dxvkLogInfo
+                + ", af=" + samplerAnisotropy + "/lod=" + samplerLodBias
+                + ", cdyn=" + cachedDynamicResources
+                + ", tess=" + allowTessellation + "/hair=" + allowPureHair
+                + ", tso=" + tsoMode
                 + ", cam=" + cameraMode
                 + ", expSens=" + exploreSensitivity
                 + ", aimSens=" + aimSensitivity
                 + ", smooth=" + cameraSmooth
                 + ", pitch=" + cameraPitchScale
                 + ", dz=" + cameraDeadzoneDp
-                + ", accel=" + trackpadAccel + "}";
+                + ", accel=" + trackpadAccel
+                + ", gyro=" + gyroMode + "(" + gyroSensX + "/" + gyroSensY + "/" + gyroDeadzone + ")"
+                + ", preset=" + touchPreset
+                + ", aw=" + alwaysShowWeapons
+                + ", aimTgl=" + aimToggle
+                + ", hap=" + touchHapticStrength
+                + ", tapX=" + tapAnywhereInteract + "}";
     }
 }

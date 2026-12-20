@@ -57,8 +57,8 @@ function(rottr_game_library name)
     target_link_libraries(${name} PRIVATE adrenotools)
     target_link_options(${name} PRIVATE "-Wl,--exclude-libs,libadrenotools.a:liblinkernsbypass.a")
   endif()
-  target_compile_options(${name} PRIVATE $<$<COMPILE_LANGUAGE:C>:-O2 -g -fwrapv -fno-strict-aliasing -ffp-contract=off -fsigned-char -Wno-unused-function>
-      $<$<COMPILE_LANGUAGE:CXX>:-O2 -std=c++17 -w>)
+  target_compile_options(${name} PRIVATE $<$<COMPILE_LANGUAGE:C>:-O3 -g -fwrapv -fno-strict-aliasing -ffp-contract=off -fsigned-char -Wno-unused-function>
+      $<$<COMPILE_LANGUAGE:CXX>:-O3 -std=c++17 -w>)
   target_link_libraries(${name} PRIVATE SDL3::SDL3-shared vulkan log android m)
   if(W64_LAZY_JIT)
     target_link_libraries(${name} PRIVATE "${ROTTR_JIT_LIB}" dl)
