@@ -794,6 +794,15 @@ public class RottrActivity extends SDLActivity {
         nativeSetenv("ROTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
         String userExtra = in != null ? in.getStringExtra("user_dir") : null;
         File user = userExtra != null ? new File(userExtra) : Launcher.userDir(this);
+        UserPrefs up = UserPrefs.fromIntent(in, UserPrefs.fileIn(user));
+        nativeSetenv("ROTTR_EXP_ENABLED", up.experimentalEnabled ? "1" : "0");
+        nativeSetenv("ROTTR_RAM_PROFILE", up.ramProfile);
+        nativeSetenv("ROTTR_MAX_VRAM_MB", up.maxDeviceMemoryMB);
+        nativeSetenv("ROTTR_MAX_SHARED_MB", up.maxSharedMemoryMB);
+        nativeSetenv("ROTTR_COMPILER_THREADS", up.compilerThreads);
+        nativeSetenv("ROTTR_TRACK_PIPELINE_LIFETIME", up.trackPipelineLifetime ? "1" : "0");
+        nativeSetenv("ROTTR_MESA_CACHE_MB", String.valueOf(up.mesaShaderCacheMB));
+        nativeSetenv("ROTTR_LOG_RT", (up.experimentalEnabled && up.logRenderTargets) ? "1" : "0");
         /* dual-dxvk-v1: each backend keeps its own cache location and env
          * name; 1.9 uses the same paths as the main branch. */
         File dxvkCache;

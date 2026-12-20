@@ -6,7 +6,7 @@ name: Build AOT APK (boot test)
 on:
   workflow_dispatch:
   push:
-    branches: [main, v0.2.0-zero-copy]
+    branches: [main, v0.2.0-zero-copy, v0.2.0-phase1-tbdr]
 permissions:
   contents: read
   packages: write

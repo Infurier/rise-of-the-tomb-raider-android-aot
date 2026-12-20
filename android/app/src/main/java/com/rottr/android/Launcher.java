@@ -119,13 +119,16 @@ public class Launcher extends Activity {
     private final List<List<Button>> pageButtons = new ArrayList<>();
     private final java.util.Map<Button, java.util.function.IntConsumer> cyclers =
             new java.util.IdentityHashMap<>();
-    private final Button[] rememberedPageFocus = new Button[3];
+    private final Button[] rememberedPageFocus = new Button[4];
     private Button focusedButton;
     private boolean focusInPanel;
     private View padEditorRoot;
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
     private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
+    private IceRow openExpBtn, expEnabledBtn, expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expResetBtn;
+    private UserPrefs userPrefs;
+    private TextView expHintView;
     private IceRow gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -457,7 +460,81 @@ public class Launcher extends Activity {
         if (unlinkFolderBtn != null) {
             unlinkFolderBtn.setVisibility(savedExternalGameDir(this) != null ? View.VISIBLE : View.GONE);
         }
+        updateExperimentalButtons();
         ensureValidFocus();
+    }
+
+    private UserPrefs prefsFile() {
+        if (userPrefs == null) userPrefs = UserPrefs.load(UserPrefs.fileIn(userDir(this)));
+        return userPrefs;
+    }
+
+    private void reloadUserPrefs() {
+        userPrefs = UserPrefs.load(UserPrefs.fileIn(userDir(this)));
+    }
+
+    private void saveUserPrefs() {
+        if (userPrefs != null) userPrefs.save(UserPrefs.fileIn(userDir(this)));
+        updateExperimentalButtons();
+    }
+
+    private void updateExperimentalButtons() {
+        if (expEnabledBtn == null) return;
+        UserPrefs up = prefsFile();
+        String onOff = getString(up.experimentalEnabled ? R.string.hud_on : R.string.hud_off);
+        expEnabledBtn.valueText = onOff;
+        expEnabledBtn.valueSprite = up.experimentalEnabled ? "val_on" : "val_off";
+        expEnabledBtn.setText(getString(R.string.label_exp_enabled) + ": " + onOff);
+
+        String ramLbl = "auto".equals(up.ramProfile) ? getString(R.string.exp_auto) : up.ramProfile.toUpperCase(Locale.ROOT);
+        expRamBtn.valueText = ramLbl;
+        expRamBtn.valueSprite = null;
+        expRamBtn.liveValue = true;
+        expRamBtn.setText(getString(R.string.label_exp_ram) + ": " + ramLbl);
+
+        String vramLbl = "auto".equals(up.maxDeviceMemoryMB) ? getString(R.string.exp_auto) : up.maxDeviceMemoryMB + " MB";
+        expVramBtn.valueText = vramLbl;
+        expVramBtn.valueSprite = null;
+        expVramBtn.liveValue = true;
+        expVramBtn.setText(getString(R.string.label_exp_vram) + ": " + vramLbl);
+
+        String shLbl = "auto".equals(up.maxSharedMemoryMB) ? getString(R.string.exp_auto) : up.maxSharedMemoryMB + " MB";
+        expSharedBtn.valueText = shLbl;
+        expSharedBtn.valueSprite = null;
+        expSharedBtn.liveValue = true;
+        expSharedBtn.setText(getString(R.string.label_exp_shared) + ": " + shLbl);
+
+        String ctLbl = "auto".equals(up.compilerThreads) ? getString(R.string.exp_auto) : up.compilerThreads;
+        expCompilerBtn.valueText = ctLbl;
+        expCompilerBtn.valueSprite = null;
+        expCompilerBtn.liveValue = true;
+        expCompilerBtn.setText(getString(R.string.label_exp_compiler) + ": " + ctLbl);
+
+        String plLbl = getString(up.trackPipelineLifetime ? R.string.hud_on : R.string.hud_off);
+        expPipeLifeBtn.valueText = plLbl;
+        expPipeLifeBtn.valueSprite = up.trackPipelineLifetime ? "val_on" : "val_off";
+        expPipeLifeBtn.setText(getString(R.string.label_exp_pipe_life) + ": " + plLbl);
+
+        String mcLbl = up.mesaShaderCacheMB + " MB";
+        expMesaBtn.valueText = mcLbl;
+        expMesaBtn.valueSprite = null;
+        expMesaBtn.liveValue = true;
+        expMesaBtn.setText(getString(R.string.label_exp_mesa) + ": " + mcLbl);
+
+        String rtLbl = getString(up.logRenderTargets ? R.string.hud_on : R.string.hud_off);
+        expLogRtBtn.valueText = rtLbl;
+        expLogRtBtn.valueSprite = up.logRenderTargets ? "val_on" : "val_off";
+        expLogRtBtn.setText(getString(R.string.label_exp_log_rt) + ": " + rtLbl);
+
+        float alpha = up.experimentalEnabled ? 1f : 0.55f;
+        for (IceRow r : new IceRow[]{expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn}) {
+            r.setAlpha(alpha);
+            r.invalidate();
+        }
+        expEnabledBtn.invalidate();
+        if (expHintView != null) {
+            expHintView.setText(getString(R.string.exp_hint, UserPrefs.fileIn(userDir(this)).getAbsolutePath()));
+        }
     }
 
     /** Gamepad management status: connected hardware pad name(s), live-updated. */
@@ -810,7 +887,7 @@ public class Launcher extends Activity {
     private static final int ICE_DIM = Color.rgb(178, 194, 208);
     private static final int CREAM = ICE;
     private static final int CREAM_DIM = ICE_DIM;
-    private static final int CAT_GRAPHICS = 0, CAT_CONTROLS = 1, CAT_OPTIONS = 2;
+    private static final int CAT_GRAPHICS = 0, CAT_CONTROLS = 1, CAT_OPTIONS = 2, CAT_EXPERIMENTAL = 3;
     private static final int NAV_NONE = 0, NAV_UP = 1, NAV_DOWN = 2, NAV_LEFT = 3, NAV_RIGHT = 4;
     private static final int MODE_NONE = 0, MODE_CHEV = 1, MODE_ARROW = 2, MODE_TOGGLE = 3, MODE_RIGHT = 4;
 
@@ -1229,10 +1306,11 @@ public class Launcher extends Activity {
             // Teko heading in the concept header's exact slot (same icon
             // column, Options still centred over its LB/RB strip); the
             // concept header sprite is only the font-failure fallback.
-            android.graphics.Bitmap hdr = fontLauncher == null && enSprites ? ice(idx == CAT_GRAPHICS ? "hdr_graphics"
+            android.graphics.Bitmap hdr = fontLauncher == null && enSprites && idx != CAT_EXPERIMENTAL
+                    ? ice(idx == CAT_GRAPHICS ? "hdr_graphics"
                     : idx == CAT_CONTROLS ? "hdr_controls" : "hdr_options") : null;
             android.graphics.Bitmap hdrIcon = fontLauncher != null && !opt
-                    ? ice(idx == CAT_GRAPHICS ? "ic_gear" : "ic_pad") : null;
+                    ? ice(idx == CAT_GRAPHICS ? "ic_gear" : idx == CAT_CONTROLS ? "ic_pad" : "ic_sliders") : null;
             headerImg.setImageBitmap(hdr != null ? hdr : hdrIcon);
             headerImg.setVisibility(hdr != null || hdrIcon != null ? View.VISIBLE : View.GONE);
             if (hdr != null) {
@@ -1249,7 +1327,8 @@ public class Launcher extends Activity {
             }
             headerStrip.setVisibility(opt && enSprites ? View.VISIBLE : View.GONE);
             panelTitle.setText(idx == CAT_GRAPHICS ? R.string.menu_graphics
-                    : idx == CAT_CONTROLS ? R.string.menu_controls : R.string.menu_options);
+                    : idx == CAT_CONTROLS ? R.string.menu_controls
+                    : idx == CAT_EXPERIMENTAL ? R.string.menu_experimental : R.string.menu_options);
             if (fontLauncher != null) {
                 FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, px(96));
@@ -1288,8 +1367,8 @@ public class Launcher extends Activity {
     }
 
     private void switchSection(int dir) {
-        int next = openCat < 0 ? (dir > 0 ? CAT_GRAPHICS : CAT_OPTIONS)
-                : (openCat + dir + 3) % 3;
+        int next = openCat < 0 ? (dir > 0 ? CAT_GRAPHICS : CAT_EXPERIMENTAL)
+                : (openCat + dir + 4) % 4;
         openCategory(next);
     }
 
@@ -1695,6 +1774,20 @@ public class Launcher extends Activity {
         importBtn = featureButton(R.string.btn_import_folder, v -> pickFolder());
         manualPathBtn = featureButton(R.string.btn_manual_folder, v -> promptManualGamePath());
         unlinkFolderBtn = featureButton(R.string.btn_unlink_folder, v -> unlinkExternalFolder());
+        openExpBtn = featureButton(R.string.btn_open_experimental, v -> openCategory(CAT_EXPERIMENTAL));
+        expEnabledBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.experimentalEnabled = !u.experimentalEnabled; saveUserPrefs(); });
+        expRamBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.ramProfile = UserPrefs.cycle(u.ramProfile, UserPrefs.RAM_PROFILES, 1); saveUserPrefs(); });
+        expVramBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.maxDeviceMemoryMB = UserPrefs.cycle(u.maxDeviceMemoryMB, UserPrefs.VRAM_OPTIONS, 1); saveUserPrefs(); });
+        expSharedBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.maxSharedMemoryMB = UserPrefs.cycle(u.maxSharedMemoryMB, UserPrefs.SHARED_OPTIONS, 1); saveUserPrefs(); });
+        expCompilerBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.compilerThreads = UserPrefs.cycle(u.compilerThreads, UserPrefs.COMPILER_OPTIONS, 1); saveUserPrefs(); });
+        expPipeLifeBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.trackPipelineLifetime = !u.trackPipelineLifetime; saveUserPrefs(); });
+        expMesaBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.mesaShaderCacheMB = UserPrefs.cycleInt(u.mesaShaderCacheMB, UserPrefs.MESA_CACHE_OPTIONS, 1); saveUserPrefs(); });
+        expLogRtBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.logRenderTargets = !u.logRenderTargets; saveUserPrefs(); });
+        expResetBtn = featureButton(R.string.btn_exp_reset, v -> {
+            userPrefs = UserPrefs.defaults();
+            saveUserPrefs();
+            showStatus(R.string.exp_reset_done);
+        });
         packBtn = featureButton(R.string.btn_import_pack, v -> pickPack());
         presetBtn = featureButton(0, v -> cyclePreset(1));
         resBtn = featureButton(0, v -> cycleRes(1));
@@ -1790,6 +1883,16 @@ public class Launcher extends Activity {
         setupRow(importBtn, "ic_folder", "lbl_folder", 0, MODE_NONE);
         setupRow(manualPathBtn, "ic_folder", null, R.string.btn_manual_folder, MODE_ARROW);
         setupRow(unlinkFolderBtn, "ic_trash", null, R.string.btn_unlink_folder, MODE_NONE);
+        setupRow(openExpBtn, "ic_sliders", null, R.string.btn_open_experimental, MODE_ARROW);
+        setupRow(expEnabledBtn, "ic_sliders", null, R.string.label_exp_enabled, MODE_TOGGLE);
+        setupRow(expRamBtn, "ic_chip", null, R.string.label_exp_ram, MODE_CHEV);
+        setupRow(expVramBtn, "ic_chip", null, R.string.label_exp_vram, MODE_CHEV);
+        setupRow(expSharedBtn, "ic_chip", null, R.string.label_exp_shared, MODE_CHEV);
+        setupRow(expCompilerBtn, "ic_gauge", null, R.string.label_exp_compiler, MODE_CHEV);
+        setupRow(expPipeLifeBtn, "ic_gear", null, R.string.label_exp_pipe_life, MODE_TOGGLE);
+        setupRow(expMesaBtn, "ic_archive", null, R.string.label_exp_mesa, MODE_CHEV);
+        setupRow(expLogRtBtn, "ic_info", null, R.string.label_exp_log_rt, MODE_TOGGLE);
+        setupRow(expResetBtn, "ic_reset", null, R.string.btn_exp_reset, MODE_ARROW);
         setupRow(packBtn, "ic_archive", "lbl_pack", 0, MODE_NONE);
         setupRow(importDrvBtn, "ic_chip", "lbl_importdrv", 0, MODE_NONE);
         setupRow(removeDrvBtn, "ic_trash", "lbl_removedrv", 0, MODE_NONE);
@@ -1846,6 +1949,7 @@ public class Launcher extends Activity {
         // location, help and About text below the rows.
         LinearLayout pageOptions = categoryPage();
         addFeature(pageOptions, langBtn, 100, 10);
+        addFeature(pageOptions, openExpBtn, 100, 10);
         addFeature(pageOptions, importBtn, 100, 10);
         addFeature(pageOptions, manualPathBtn, 100, 10);
         addFeature(pageOptions, unlinkFolderBtn, 100, 10);
@@ -1893,6 +1997,24 @@ public class Launcher extends Activity {
         repoBtn.valueText = "github.com/Rinto02";
         addFeature(pageOptions, repoBtn, 100, 10);
 
+        // Experimental (Phase 1, Commit 1 active keys ONLY — synced with <userDir>/preferences.txt).
+        LinearLayout pageExp = categoryPage();
+        addFeature(pageExp, expEnabledBtn, 96, 10);
+        addFeature(pageExp, expRamBtn, 96, 10);
+        addFeature(pageExp, expVramBtn, 96, 10);
+        addFeature(pageExp, expSharedBtn, 96, 10);
+        addFeature(pageExp, expCompilerBtn, 96, 10);
+        addFeature(pageExp, expPipeLifeBtn, 96, 10);
+        addFeature(pageExp, expMesaBtn, 96, 10);
+        addFeature(pageExp, expLogRtBtn, 96, 10);
+        addFeature(pageExp, expResetBtn, 96, 10);
+        expHintView = new TextView(this);
+        expHintView.setTextColor(CREAM_DIM);
+        expHintView.setTypeface(font(false));
+        expHintView.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(30));
+        expHintView.setPadding(px(8), px(14), px(8), px(16));
+        pageExp.addView(expHintView);
+
         // Left/right on the pad steps these rows; a tap/A is one step
         // forward, exactly as the old buttons behaved.
         cyclers.put(presetBtn, this::cyclePreset);
@@ -1908,6 +2030,14 @@ public class Launcher extends Activity {
         cyclers.put(hudBtn, d -> togglePref(PREF_HUD, true));
         cyclers.put(drvBtn, this::cycleDriver);
         cyclers.put(padPopupBtn, d -> togglePref(PREF_PAD_POPUP, true));
+        cyclers.put(expEnabledBtn, d -> { UserPrefs u = prefsFile(); u.experimentalEnabled = !u.experimentalEnabled; saveUserPrefs(); });
+        cyclers.put(expRamBtn, d -> { UserPrefs u = prefsFile(); u.ramProfile = UserPrefs.cycle(u.ramProfile, UserPrefs.RAM_PROFILES, d); saveUserPrefs(); });
+        cyclers.put(expVramBtn, d -> { UserPrefs u = prefsFile(); u.maxDeviceMemoryMB = UserPrefs.cycle(u.maxDeviceMemoryMB, UserPrefs.VRAM_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(expSharedBtn, d -> { UserPrefs u = prefsFile(); u.maxSharedMemoryMB = UserPrefs.cycle(u.maxSharedMemoryMB, UserPrefs.SHARED_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(expCompilerBtn, d -> { UserPrefs u = prefsFile(); u.compilerThreads = UserPrefs.cycle(u.compilerThreads, UserPrefs.COMPILER_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(expPipeLifeBtn, d -> { UserPrefs u = prefsFile(); u.trackPipelineLifetime = !u.trackPipelineLifetime; saveUserPrefs(); });
+        cyclers.put(expMesaBtn, d -> { UserPrefs u = prefsFile(); u.mesaShaderCacheMB = UserPrefs.cycleInt(u.mesaShaderCacheMB, UserPrefs.MESA_CACHE_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(expLogRtBtn, d -> { UserPrefs u = prefsFile(); u.logRenderTargets = !u.logRenderTargets; saveUserPrefs(); });
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
@@ -1915,12 +2045,15 @@ public class Launcher extends Activity {
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
                 touchBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
-                langBtn, importBtn, manualPathBtn, unlinkFolderBtn, packBtn, importDrvBtn, removeDrvBtn));
+                langBtn, openExpBtn, importBtn, manualPathBtn, unlinkFolderBtn, packBtn, importDrvBtn, removeDrvBtn));
         if (clearJitBtn != null) optionRows.add(clearJitBtn);
         optionRows.add(exportLogBtn);
         optionRows.add(copyLogBtn);
         optionRows.add(repoBtn);
         pageButtons.add(optionRows);
+        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
+                expEnabledBtn, expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn,
+                expPipeLifeBtn, expMesaBtn, expLogRtBtn, expResetBtn)));
 
         // Settings panel: same ice-glass slot as the menu, cyan header +
         // touch close (the pad uses B). Hidden until a section is opened.
@@ -1979,7 +2112,7 @@ public class Launcher extends Activity {
         headerHost.addView(closeBtn, closeLp);
         contentPanel.addView(headerHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, px(118)));
-        catPages = new View[]{pageGfx, pageControls, pageOptions};
+        catPages = new View[]{pageGfx, pageControls, pageOptions, pageExp};
         FrameLayout pageHost = new FrameLayout(this);
         for (View page : catPages) {
             ScrollView pageScroll = new ScrollView(this);
@@ -2077,6 +2210,7 @@ public class Launcher extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        reloadUserPrefs();
         updateJitCacheButton();
         updateSettingButtons();
         if (hasAllFilesAccess(this)) {
@@ -2267,6 +2401,8 @@ public class Launcher extends Activity {
         i.putExtra("game_lang", gameLang(p));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
+        reloadUserPrefs();
+        prefsFile().writeToIntent(i);
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             i.putExtra("vk_driver", "custom");

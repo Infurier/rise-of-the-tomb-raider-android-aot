@@ -183,4 +183,18 @@
     <string name="status_folder_linked">Linked in-place (zero files copied): %1$s</string>
     <string name="status_folder_unlinked">External folder unlinked. No files were deleted from storage.</string>
     <string name="status_folder_validating">Checking folder: %1$s …</string>
+    <string name="menu_experimental">Experimental</string>
+    <string name="btn_open_experimental">Experimental (Phase 1)</string>
+    <string name="label_exp_enabled">Experimental Overrides</string>
+    <string name="label_exp_ram">RAM Profile</string>
+    <string name="label_exp_vram">Max VRAM Cap</string>
+    <string name="label_exp_shared">Max Shared Memory</string>
+    <string name="label_exp_compiler">Compiler Threads</string>
+    <string name="label_exp_pipe_life">Track Pipeline Lifetime</string>
+    <string name="label_exp_mesa">Mesa Shader Cache</string>
+    <string name="label_exp_log_rt">Log FP16/32 RTs</string>
+    <string name="btn_exp_reset">Reset Experimental Defaults</string>
+    <string name="exp_hint">Synced with %1$s\nWhen Experimental Overrides is Off, safe RAM-auto defaults are used (1536 MB on 6 GB, 2048 MB on 8 GB). External edits reload on resume.</string>
+    <string name="exp_reset_done">Experimental preferences reset to safe defaults.</string>
+    <string name="exp_auto">Auto</string>
 </resources>

@@ -51,6 +51,19 @@ git -C "$SRC" checkout -q -- .
 rm -rf "$SRC/src/wsi/android" "$SRC/build-android-arm64" \
        "$SRC/src/util/rottr_dxvk_host.h" "$SRC/src/util/rottr_dxvk_host.cpp"
 
+# --- Read-only Phase 1B inspection (for Commit 2 anchors) ------------
+echo "=== [dxvk-3.2.1 inspect] options ==="
+grep -nE "numCompilerThreads|trackPipelineLifetime|enableMemoryDefrag|relaxedGraphicsBarriers|tilerMode|maxDeviceMemory|maxSharedMemory" \
+    "$SRC/src/dxvk/dxvk_options.cpp" "$SRC/src/dxgi/dxgi_options.cpp" "$SRC/src/d3d11/d3d11_options.cpp" 2>/dev/null || true
+echo "=== [dxvk-3.2.1 inspect] memory chunk sizes ==="
+grep -nE "chunkSize|MaxChunk|<< 20|256|128|64" "$SRC/src/dxvk/dxvk_memory.cpp" 2>/dev/null | head -n 35 || true
+echo "=== [dxvk-3.2.1 inspect] dynamic rendering / load-store / discard ==="
+grep -nE "DYNAMIC_RENDERING|dynamicRenderingUnused|LOAD_OP_CLEAR|LOAD_OP_DONT_CARE|STORE_OP_DONT_CARE|vkCmdClear(Color|Depth)|discard" \
+    "$SRC/src/dxvk/dxvk_context.cpp" "$SRC/src/dxvk/dxvk_device.cpp" "$SRC/src/dxvk/dxvk_adapter.cpp" 2>/dev/null | head -n 45 || true
+echo "=== [dxvk-3.2.1 inspect] MUTABLE_FORMAT / USAGE_STORAGE ==="
+grep -nE "MUTABLE_FORMAT|USAGE_STORAGE" "$SRC/src/dxvk/dxvk_image.cpp" "$SRC/src/d3d11/d3d11_texture.cpp" 2>/dev/null | head -n 35 || true
+echo "=== [dxvk-3.2.1 inspect] end ==="
+
 # Meson is not in the builder image; a pip install inside the CI
 # container is far cheaper than rebuilding the GHCR builder (NDK
 # download) for one tool. Pinned; DXVK needs >=0.58, dxbc-spirv >=1.0.

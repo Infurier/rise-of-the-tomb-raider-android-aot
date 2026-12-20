@@ -760,6 +760,13 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     setenv("DXVK_LOG_LEVEL", "none", 0); /* loggers-off-v1 */
     setenv("ROTTR_DXVK_EXE_PATH", "ROTTR/ROTTR.exe", 0);
 #endif
+    int exp_on = getenv("ROTTR_EXP_ENABLED") && !strcmp(getenv("ROTTR_EXP_ENABLED"), "1");
+    int mesa_mb = 256;
+    if (exp_on) {
+        const char *mcb = getenv("ROTTR_MESA_CACHE_MB");
+        int v = mcb ? atoi(mcb) : 256;
+        if (v == 128 || v == 256 || v == 512) mesa_mb = v;
+    }
     {
         const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -770,6 +777,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         mkdirs(mcache);
         setenv("MESA_SHADER_CACHE_DIR", mcache, 0);
         setenv("XDG_CACHE_HOME", mcache, 0);
+        char msz[32];
+        snprintf(msz, sizeof msz, "%dM", mesa_mb);
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", msz, 0);
     }
     /* HP_DXVK_IMPLICIT_FLUSH was a 1.9 local patch; 3.2.1 dynamic
      * rendering owns its own submission boundaries. */
@@ -820,31 +830,59 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         w64_log("[diag] PanVK detected: capping VRAM budget to 1536 MiB, low-RAM textures & 32 MiB DXVK chunks");
     }
 
-    if (!getenv("DXVK_CONFIG_FILE")) {
+    {
         long pages0 = sysconf(_SC_PHYS_PAGES), ps0 = sysconf(_SC_PAGESIZE);
         uint64_t ram0 = (pages0 > 0 && ps0 > 0) ? (uint64_t)pages0 * (uint64_t)ps0 : (8ull << 30);
-        int low_ram0 = (ram0 <= (9ull << 30));
-        char confp[1200];
-        snprintf(confp, sizeof confp, "%s/dxvk.conf", w64_userdir);
-        FILE *cf = fopen(confp, "w");
-        if (cf) {
-            /* core-only-v1: no forced MSAA/barriers/latency/cache/compiler
-             * lines (DXVK defaults); only low-RAM/PanVK memory caps stay.
-             * dxgi.maxDeviceMemory verified present in 3.2.1
-             * (src/dxgi/dxgi_options.cpp), so it is kept.
-             * Rewritten every launch so a stale conf cannot re-force them. */
-            if (is_panvk) {
-                fprintf(cf,
-                    "dxgi.maxDeviceMemory = 1536\n");
-            } else if (low_ram0) {
-                /* <=8 GB devices (e.g. One UI + RADV): 32 MiB DXVK allocator slabs & 2048 MiB
-                 * DXGI VRAM cap reduce fragmentation spikes and prevent Android LMK kills. */
-                fprintf(cf,
-                    "dxgi.maxDeviceMemory = 2048\n");
-            }
-            fclose(cf);
-            setenv("DXVK_CONFIG_FILE", confp, 0);
+        unsigned long long ram_mb = (unsigned long long)(ram0 >> 20);
+        const char *tier = (ram0 <= ((13ull << 30) / 2)) ? "6gb"
+                         : (ram0 <= (9ull << 30)) ? "8gb" : "12gb";
+        if (exp_on) {
+            const char *rp = getenv("ROTTR_RAM_PROFILE");
+            if (rp && (!strcmp(rp, "6gb") || !strcmp(rp, "8gb") || !strcmp(rp, "12gb"))) tier = rp;
         }
+        int is_6gb = !strcmp(tier, "6gb");
+        int is_8gb = !strcmp(tier, "8gb");
+        int vram_mb = is_panvk ? 1536 : is_6gb ? 1536 : is_8gb ? 2048 : 0;
+        int shared_mb = vram_mb;
+        int comp_threads = is_6gb ? 2 : is_8gb ? 3 : 0;
+        int track_pipe = (is_6gb || is_8gb) ? 1 : 0;
+        if (exp_on && !is_panvk) {
+            const char *ve = getenv("ROTTR_MAX_VRAM_MB");
+            if (ve && strcmp(ve, "auto")) {
+                int v = atoi(ve);
+                if (v == 1536 || v == 1792 || v == 2048 || v == 2351) { vram_mb = v; shared_mb = v; }
+            }
+            const char *se = getenv("ROTTR_MAX_SHARED_MB");
+            if (se && strcmp(se, "auto")) {
+                int v = atoi(se);
+                if (v == 1536 || v == 2048 || v == 2304) shared_mb = v;
+            }
+            const char *ce = getenv("ROTTR_COMPILER_THREADS");
+            if (ce && strcmp(ce, "auto")) {
+                int v = atoi(ce);
+                if (v == 2 || v == 3 || v == 4) comp_threads = v;
+            }
+            const char *te = getenv("ROTTR_TRACK_PIPELINE_LIFETIME");
+            if (te && (!strcmp(te, "0") || !strcmp(te, "1"))) track_pipe = atoi(te);
+        }
+        int log_rt = (exp_on && getenv("ROTTR_LOG_RT") && !strcmp(getenv("ROTTR_LOG_RT"), "1")) ? 1 : 0;
+        if (!getenv("DXVK_CONFIG_FILE")) {
+            char confp[1200];
+            snprintf(confp, sizeof confp, "%s/dxvk.conf", w64_userdir);
+            FILE *cf = fopen(confp, "w");
+            if (cf) {
+                /* Phase 1A: RAM-tiered memory caps & compiler threads (both DXVK 1.9 & 3.2.1).
+                 * Rewritten every launch so stale entries never linger. */
+                if (vram_mb > 0) fprintf(cf, "dxgi.maxDeviceMemory = %d\n", vram_mb);
+                if (shared_mb > 0) fprintf(cf, "dxgi.maxSharedMemory = %d\n", shared_mb);
+                if (comp_threads > 0) fprintf(cf, "dxvk.numCompilerThreads = %d\n", comp_threads);
+                if (track_pipe) fprintf(cf, "dxvk.trackPipelineLifetime = True\n");
+                fclose(cf);
+                setenv("DXVK_CONFIG_FILE", confp, 0);
+            }
+        }
+        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=%d log-rt=%d",
+                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, mesa_mb, log_rt);
     }
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
