@@ -126,8 +126,7 @@ public class Launcher extends Activity {
     private int confirmKeyDown, stickDir, lastNavDir;
     private long lastNavTime;
     private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
-    private IceRow openExpBtn, expEnabledBtn, expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expResetBtn;
-    private IceRow expTuAlgoBtn, expTuGmemBtn, expDxvkLogBtn, expGplBtn, expAfBtn, expLodBtn, expCdynBtn, expTessBtn, expHairBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn;
+    private IceRow openExpBtn, expEnabledBtn, expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn, expResetBtn;
     private IceRow camModeBtn, exploreSensBtn, aimSensBtn, camSmoothBtn, pitchScaleBtn, camDzBtn, tpAccelBtn;
     private IceRow gyroModeBtn, gyroSensXBtn, gyroSensYBtn, gyroDzBtn;
     private IceRow touchPresetBtn, alwaysWeaponsBtn, aimToggleBtn, hapticBtn, tapInteractBtn;
@@ -491,119 +490,11 @@ public class Launcher extends Activity {
         expEnabledBtn.valueSprite = up.experimentalEnabled ? "val_on" : "val_off";
         expEnabledBtn.setText(getString(R.string.label_exp_enabled) + ": " + onOff);
 
-        String ramLbl = "auto".equals(up.ramProfile) ? getString(R.string.exp_auto) : up.ramProfile.toUpperCase(Locale.ROOT);
-        expRamBtn.valueText = ramLbl;
-        expRamBtn.valueSprite = null;
-        expRamBtn.liveValue = true;
-        expRamBtn.setText(getString(R.string.label_exp_ram) + ": " + ramLbl);
-
-        String vramLbl = "auto".equals(up.maxDeviceMemoryMB) ? getString(R.string.exp_auto) : up.maxDeviceMemoryMB + " MB";
-        expVramBtn.valueText = vramLbl;
-        expVramBtn.valueSprite = null;
-        expVramBtn.liveValue = true;
-        expVramBtn.setText(getString(R.string.label_exp_vram) + ": " + vramLbl);
-
-        String shLbl = "auto".equals(up.maxSharedMemoryMB) ? getString(R.string.exp_auto) : up.maxSharedMemoryMB + " MB";
-        expSharedBtn.valueText = shLbl;
-        expSharedBtn.valueSprite = null;
-        expSharedBtn.liveValue = true;
-        expSharedBtn.setText(getString(R.string.label_exp_shared) + ": " + shLbl);
-
-        String ctLbl = "auto".equals(up.compilerThreads) ? getString(R.string.exp_auto) : up.compilerThreads;
-        expCompilerBtn.valueText = ctLbl;
-        expCompilerBtn.valueSprite = null;
-        expCompilerBtn.liveValue = true;
-        expCompilerBtn.setText(getString(R.string.label_exp_compiler) + ": " + ctLbl);
-
-        String plLbl = getString(up.trackPipelineLifetime ? R.string.hud_on : R.string.hud_off);
-        expPipeLifeBtn.valueText = plLbl;
-        expPipeLifeBtn.valueSprite = up.trackPipelineLifetime ? "val_on" : "val_off";
-        expPipeLifeBtn.setText(getString(R.string.label_exp_pipe_life) + ": " + plLbl);
-
-        String mcLbl = up.mesaShaderCacheMB + " MB";
-        expMesaBtn.valueText = mcLbl;
-        expMesaBtn.valueSprite = null;
-        expMesaBtn.liveValue = true;
-        expMesaBtn.setText(getString(R.string.label_exp_mesa) + ": " + mcLbl);
-
-        String rtLbl = getString(up.logRenderTargets ? R.string.hud_on : R.string.hud_off);
-        expLogRtBtn.valueText = rtLbl;
-        expLogRtBtn.valueSprite = up.logRenderTargets ? "val_on" : "val_off";
-        expLogRtBtn.setText(getString(R.string.label_exp_log_rt) + ": " + rtLbl);
-
-        String tilLbl = "auto".equals(up.tilerMode) ? getString(R.string.exp_auto)
-                : getString("on".equals(up.tilerMode) ? R.string.hud_on : R.string.hud_off);
-        expTilerBtn.valueText = tilLbl;
-        expTilerBtn.valueSprite = null;
-        expTilerBtn.liveValue = true;
-        expTilerBtn.setText(getString(R.string.label_exp_tiler) + ": " + tilLbl);
-
-        String relLbl = getString(up.relaxedGraphicsBarriers ? R.string.hud_on : R.string.hud_off);
-        expRelaxedBtn.valueText = relLbl;
-        expRelaxedBtn.valueSprite = up.relaxedGraphicsBarriers ? "val_on" : "val_off";
-        expRelaxedBtn.setText(getString(R.string.label_exp_relaxed) + ": " + relLbl);
-
-        String defLbl = "auto".equals(up.memoryDefrag) ? getString(R.string.exp_auto)
-                : getString("on".equals(up.memoryDefrag) ? R.string.hud_on : R.string.hud_off);
-        expDefragBtn.valueText = defLbl;
-        expDefragBtn.valueSprite = null;
-        expDefragBtn.liveValue = true;
-        expDefragBtn.setText(getString(R.string.label_exp_defrag) + ": " + defLbl);
-
         String chkLbl = "auto".equals(up.dxvkChunkSizeMB) ? getString(R.string.exp_auto) : up.dxvkChunkSizeMB + " MB";
         expChunkBtn.valueText = chkLbl;
         expChunkBtn.valueSprite = null;
         expChunkBtn.liveValue = true;
         expChunkBtn.setText(getString(R.string.label_exp_chunk) + ": " + chkLbl);
-
-        expTuAlgoBtn.valueText = up.tuAutotuneAlgo;
-        expTuAlgoBtn.valueSprite = null;
-        expTuAlgoBtn.liveValue = true;
-        expTuAlgoBtn.setText(getString(R.string.label_exp_tu_algo) + ": " + up.tuAutotuneAlgo);
-
-        String tgLbl = getString(up.tuDebugGmem ? R.string.hud_on : R.string.hud_off);
-        expTuGmemBtn.valueText = tgLbl;
-        expTuGmemBtn.valueSprite = up.tuDebugGmem ? "val_on" : "val_off";
-        expTuGmemBtn.setText(getString(R.string.label_exp_tu_gmem) + ": " + tgLbl);
-
-        String dlLbl = getString(up.dxvkLogInfo ? R.string.hud_on : R.string.hud_off);
-        expDxvkLogBtn.valueText = dlLbl;
-        expDxvkLogBtn.valueSprite = up.dxvkLogInfo ? "val_on" : "val_off";
-        expDxvkLogBtn.setText(getString(R.string.label_exp_dxvk_log) + ": " + dlLbl);
-
-        String gplLbl = "auto".equals(up.dxvkGpl) ? getString(R.string.exp_auto)
-                : getString("on".equals(up.dxvkGpl) ? R.string.hud_on : R.string.hud_off);
-        expGplBtn.valueText = gplLbl;
-        expGplBtn.valueSprite = null;
-        expGplBtn.liveValue = true;
-        expGplBtn.setText(getString(R.string.label_exp_gpl) + ": " + gplLbl);
-
-        String afLbl = "auto".equals(up.samplerAnisotropy) ? getString(R.string.exp_auto) : up.samplerAnisotropy + "x";
-        expAfBtn.valueText = afLbl;
-        expAfBtn.valueSprite = null;
-        expAfBtn.liveValue = true;
-        expAfBtn.setText(getString(R.string.label_exp_af) + ": " + afLbl);
-
-        expLodBtn.valueText = up.samplerLodBias;
-        expLodBtn.valueSprite = null;
-        expLodBtn.liveValue = true;
-        expLodBtn.setText(getString(R.string.label_exp_lod) + ": " + up.samplerLodBias);
-
-        String cdLbl = "off".equals(up.cachedDynamicResources) ? getString(R.string.hud_off) : up.cachedDynamicResources;
-        expCdynBtn.valueText = cdLbl;
-        expCdynBtn.valueSprite = null;
-        expCdynBtn.liveValue = true;
-        expCdynBtn.setText(getString(R.string.label_exp_cdyn) + ": " + cdLbl);
-
-        String tsLbl = getString(up.allowTessellation ? R.string.hud_on : R.string.hud_off);
-        expTessBtn.valueText = tsLbl;
-        expTessBtn.valueSprite = up.allowTessellation ? "val_on" : "val_off";
-        expTessBtn.setText(getString(R.string.label_exp_tess) + ": " + tsLbl);
-
-        String hrLbl = getString(up.allowPureHair ? R.string.hud_on : R.string.hud_off);
-        expHairBtn.valueText = hrLbl;
-        expHairBtn.valueSprite = up.allowPureHair ? "val_on" : "val_off";
-        expHairBtn.setText(getString(R.string.label_exp_hair) + ": " + hrLbl);
 
         String tsoLbl = "3".equals(up.tsoMode) ? "t3 (Strict)" : "2".equals(up.tsoMode) ? "t2 (Store-Rel)" : "t1 (Smart)";
         expTsoBtn.valueText = tsoLbl;
@@ -623,7 +514,7 @@ public class Launcher extends Activity {
         expMaxLatBtn.setText(getString(R.string.label_exp_max_lat) + ": " + mlLbl);
 
         float alpha = up.experimentalEnabled ? 1f : 0.55f;
-        for (IceRow r : new IceRow[]{expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn, expPipeLifeBtn, expMesaBtn, expLogRtBtn, expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expTuAlgoBtn, expTuGmemBtn, expDxvkLogBtn, expGplBtn, expAfBtn, expLodBtn, expCdynBtn, expTessBtn, expHairBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn}) {
+        for (IceRow r : new IceRow[]{expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn}) {
             r.setAlpha(alpha);
             r.invalidate();
         }
@@ -1999,26 +1890,7 @@ public class Launcher extends Activity {
         unlinkFolderBtn = featureButton(R.string.btn_unlink_folder, v -> unlinkExternalFolder());
         openExpBtn = featureButton(R.string.btn_open_experimental, v -> openCategory(CAT_EXPERIMENTAL));
         expEnabledBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.experimentalEnabled = !u.experimentalEnabled; saveUserPrefs(); });
-        expRamBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.ramProfile = UserPrefs.cycle(u.ramProfile, UserPrefs.RAM_PROFILES, 1); saveUserPrefs(); });
-        expVramBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.maxDeviceMemoryMB = UserPrefs.cycle(u.maxDeviceMemoryMB, UserPrefs.VRAM_OPTIONS, 1); saveUserPrefs(); });
-        expSharedBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.maxSharedMemoryMB = UserPrefs.cycle(u.maxSharedMemoryMB, UserPrefs.SHARED_OPTIONS, 1); saveUserPrefs(); });
-        expCompilerBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.compilerThreads = UserPrefs.cycle(u.compilerThreads, UserPrefs.COMPILER_OPTIONS, 1); saveUserPrefs(); });
-        expPipeLifeBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.trackPipelineLifetime = !u.trackPipelineLifetime; saveUserPrefs(); });
-        expMesaBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.mesaShaderCacheMB = UserPrefs.cycleInt(u.mesaShaderCacheMB, UserPrefs.MESA_CACHE_OPTIONS, 1); saveUserPrefs(); });
-        expLogRtBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.logRenderTargets = !u.logRenderTargets; saveUserPrefs(); });
-        expTilerBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tilerMode = UserPrefs.cycle(u.tilerMode, UserPrefs.TRI_OPTIONS, 1); saveUserPrefs(); });
-        expRelaxedBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.relaxedGraphicsBarriers = !u.relaxedGraphicsBarriers; saveUserPrefs(); });
-        expDefragBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.memoryDefrag = UserPrefs.cycle(u.memoryDefrag, UserPrefs.TRI_OPTIONS, 1); saveUserPrefs(); });
         expChunkBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.dxvkChunkSizeMB = UserPrefs.cycle(u.dxvkChunkSizeMB, UserPrefs.CHUNK_OPTIONS, 1); saveUserPrefs(); });
-        expTuAlgoBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tuAutotuneAlgo = UserPrefs.cycle(u.tuAutotuneAlgo, UserPrefs.TU_ALGO_OPTIONS, 1); saveUserPrefs(); });
-        expTuGmemBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tuDebugGmem = !u.tuDebugGmem; saveUserPrefs(); });
-        expDxvkLogBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.dxvkLogInfo = !u.dxvkLogInfo; saveUserPrefs(); });
-        expGplBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.dxvkGpl = UserPrefs.cycle(u.dxvkGpl, UserPrefs.TRI_OPTIONS, 1); saveUserPrefs(); });
-        expAfBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.samplerAnisotropy = UserPrefs.cycle(u.samplerAnisotropy, UserPrefs.AF_OPTIONS, 1); saveUserPrefs(); });
-        expLodBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.samplerLodBias = UserPrefs.cycle(u.samplerLodBias, UserPrefs.LOD_BIAS_OPTIONS, 1); saveUserPrefs(); });
-        expCdynBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cachedDynamicResources = UserPrefs.cycle(u.cachedDynamicResources, UserPrefs.CACHED_DYN_OPTIONS, 1); saveUserPrefs(); });
-        expTessBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.allowTessellation = !u.allowTessellation; saveUserPrefs(); });
-        expHairBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.allowPureHair = !u.allowPureHair; saveUserPrefs(); });
         expTsoBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tsoMode = UserPrefs.cycle(u.tsoMode, UserPrefs.TSO_OPTIONS, 1); saveUserPrefs(); });
         expCpuGpuSyncBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cpuGpuSync = !u.cpuGpuSync; saveUserPrefs(); });
         expMaxLatBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.maxFrameLatency = UserPrefs.cycle(u.maxFrameLatency, UserPrefs.LATENCY_OPTIONS, 1); saveUserPrefs(); });
@@ -2164,26 +2036,7 @@ public class Launcher extends Activity {
         setupRow(unlinkFolderBtn, "ic_trash", null, R.string.btn_unlink_folder, MODE_NONE);
         setupRow(openExpBtn, "ic_sliders", null, R.string.btn_open_experimental, MODE_ARROW);
         setupRow(expEnabledBtn, "ic_sliders", null, R.string.label_exp_enabled, MODE_TOGGLE);
-        setupRow(expRamBtn, "ic_chip", null, R.string.label_exp_ram, MODE_CHEV);
-        setupRow(expVramBtn, "ic_chip", null, R.string.label_exp_vram, MODE_CHEV);
-        setupRow(expSharedBtn, "ic_chip", null, R.string.label_exp_shared, MODE_CHEV);
-        setupRow(expCompilerBtn, "ic_gauge", null, R.string.label_exp_compiler, MODE_CHEV);
-        setupRow(expPipeLifeBtn, "ic_gear", null, R.string.label_exp_pipe_life, MODE_TOGGLE);
-        setupRow(expMesaBtn, "ic_archive", null, R.string.label_exp_mesa, MODE_CHEV);
-        setupRow(expLogRtBtn, "ic_info", null, R.string.label_exp_log_rt, MODE_TOGGLE);
-        setupRow(expTilerBtn, "ic_chip", null, R.string.label_exp_tiler, MODE_CHEV);
-        setupRow(expRelaxedBtn, "ic_gauge", null, R.string.label_exp_relaxed, MODE_TOGGLE);
-        setupRow(expDefragBtn, "ic_archive", null, R.string.label_exp_defrag, MODE_CHEV);
         setupRow(expChunkBtn, "ic_chip", null, R.string.label_exp_chunk, MODE_CHEV);
-        setupRow(expTuAlgoBtn, "ic_chip", null, R.string.label_exp_tu_algo, MODE_CHEV);
-        setupRow(expTuGmemBtn, "ic_chip", null, R.string.label_exp_tu_gmem, MODE_TOGGLE);
-        setupRow(expDxvkLogBtn, "ic_info", null, R.string.label_exp_dxvk_log, MODE_TOGGLE);
-        setupRow(expGplBtn, "ic_gear", null, R.string.label_exp_gpl, MODE_CHEV);
-        setupRow(expAfBtn, "ic_monitor", null, R.string.label_exp_af, MODE_CHEV);
-        setupRow(expLodBtn, "ic_monitor", null, R.string.label_exp_lod, MODE_CHEV);
-        setupRow(expCdynBtn, "ic_archive", null, R.string.label_exp_cdyn, MODE_CHEV);
-        setupRow(expTessBtn, "ic_sliders", null, R.string.label_exp_tess, MODE_TOGGLE);
-        setupRow(expHairBtn, "ic_sliders", null, R.string.label_exp_hair, MODE_TOGGLE);
         setupRow(expTsoBtn, "ic_gauge", null, R.string.label_exp_tso, MODE_CHEV);
         setupRow(expCpuGpuSyncBtn, "ic_gauge", null, R.string.label_exp_cpu_gpu_sync, MODE_TOGGLE);
         setupRow(expMaxLatBtn, "ic_chip", null, R.string.label_exp_max_lat, MODE_CHEV);
@@ -2308,29 +2161,10 @@ public class Launcher extends Activity {
         repoBtn.valueText = "github.com/Rinto02";
         addFeature(pageOptions, repoBtn, 100, 10);
 
-        // Experimental (Phase 1, Commit 1 active keys ONLY — synced with <userDir>/preferences.txt).
+        // Experimental (trimmed to high-ROI keys only — synced with <userDir>/preferences.txt).
         LinearLayout pageExp = categoryPage();
         addFeature(pageExp, expEnabledBtn, 96, 10);
-        addFeature(pageExp, expRamBtn, 96, 10);
-        addFeature(pageExp, expVramBtn, 96, 10);
-        addFeature(pageExp, expSharedBtn, 96, 10);
-        addFeature(pageExp, expCompilerBtn, 96, 10);
-        addFeature(pageExp, expPipeLifeBtn, 96, 10);
-        addFeature(pageExp, expMesaBtn, 96, 10);
-        addFeature(pageExp, expLogRtBtn, 96, 10);
-        addFeature(pageExp, expTilerBtn, 96, 10);
-        addFeature(pageExp, expRelaxedBtn, 96, 10);
-        addFeature(pageExp, expDefragBtn, 96, 10);
         addFeature(pageExp, expChunkBtn, 96, 10);
-        addFeature(pageExp, expTuAlgoBtn, 96, 10);
-        addFeature(pageExp, expTuGmemBtn, 96, 10);
-        addFeature(pageExp, expDxvkLogBtn, 96, 10);
-        addFeature(pageExp, expGplBtn, 96, 10);
-        addFeature(pageExp, expAfBtn, 96, 10);
-        addFeature(pageExp, expLodBtn, 96, 10);
-        addFeature(pageExp, expCdynBtn, 96, 10);
-        addFeature(pageExp, expTessBtn, 96, 10);
-        addFeature(pageExp, expHairBtn, 96, 10);
         addFeature(pageExp, expTsoBtn, 96, 10);
         addFeature(pageExp, expCpuGpuSyncBtn, 96, 10);
         addFeature(pageExp, expMaxLatBtn, 96, 10);
@@ -2365,17 +2199,10 @@ public class Launcher extends Activity {
         cyclers.put(camDzBtn, d -> { UserPrefs u = prefsFile(); u.cameraDeadzoneDp = UserPrefs.cycleFloat(u.cameraDeadzoneDp, UserPrefs.DEADZONE_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(tpAccelBtn, d -> { UserPrefs u = prefsFile(); u.trackpadAccel = UserPrefs.cycleFloat(u.trackpadAccel, UserPrefs.ACCEL_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(expEnabledBtn, d -> { UserPrefs u = prefsFile(); u.experimentalEnabled = !u.experimentalEnabled; saveUserPrefs(); });
-        cyclers.put(expRamBtn, d -> { UserPrefs u = prefsFile(); u.ramProfile = UserPrefs.cycle(u.ramProfile, UserPrefs.RAM_PROFILES, d); saveUserPrefs(); });
-        cyclers.put(expVramBtn, d -> { UserPrefs u = prefsFile(); u.maxDeviceMemoryMB = UserPrefs.cycle(u.maxDeviceMemoryMB, UserPrefs.VRAM_OPTIONS, d); saveUserPrefs(); });
-        cyclers.put(expSharedBtn, d -> { UserPrefs u = prefsFile(); u.maxSharedMemoryMB = UserPrefs.cycle(u.maxSharedMemoryMB, UserPrefs.SHARED_OPTIONS, d); saveUserPrefs(); });
-        cyclers.put(expCompilerBtn, d -> { UserPrefs u = prefsFile(); u.compilerThreads = UserPrefs.cycle(u.compilerThreads, UserPrefs.COMPILER_OPTIONS, d); saveUserPrefs(); });
-        cyclers.put(expPipeLifeBtn, d -> { UserPrefs u = prefsFile(); u.trackPipelineLifetime = !u.trackPipelineLifetime; saveUserPrefs(); });
-        cyclers.put(expMesaBtn, d -> { UserPrefs u = prefsFile(); u.mesaShaderCacheMB = UserPrefs.cycleInt(u.mesaShaderCacheMB, UserPrefs.MESA_CACHE_OPTIONS, d); saveUserPrefs(); });
-        cyclers.put(expLogRtBtn, d -> { UserPrefs u = prefsFile(); u.logRenderTargets = !u.logRenderTargets; saveUserPrefs(); });
-        cyclers.put(expTilerBtn, d -> { UserPrefs u = prefsFile(); u.tilerMode = UserPrefs.cycle(u.tilerMode, UserPrefs.TRI_OPTIONS, d); saveUserPrefs(); });
-        cyclers.put(expRelaxedBtn, d -> { UserPrefs u = prefsFile(); u.relaxedGraphicsBarriers = !u.relaxedGraphicsBarriers; saveUserPrefs(); });
-        cyclers.put(expDefragBtn, d -> { UserPrefs u = prefsFile(); u.memoryDefrag = UserPrefs.cycle(u.memoryDefrag, UserPrefs.TRI_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(expChunkBtn, d -> { UserPrefs u = prefsFile(); u.dxvkChunkSizeMB = UserPrefs.cycle(u.dxvkChunkSizeMB, UserPrefs.CHUNK_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(expTsoBtn, d -> { UserPrefs u = prefsFile(); u.tsoMode = UserPrefs.cycle(u.tsoMode, UserPrefs.TSO_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(expCpuGpuSyncBtn, d -> { UserPrefs u = prefsFile(); u.cpuGpuSync = !u.cpuGpuSync; saveUserPrefs(); });
+        cyclers.put(expMaxLatBtn, d -> { UserPrefs u = prefsFile(); u.maxFrameLatency = UserPrefs.cycle(u.maxFrameLatency, UserPrefs.LATENCY_OPTIONS, d); saveUserPrefs(); });
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
@@ -2391,9 +2218,7 @@ public class Launcher extends Activity {
         optionRows.add(repoBtn);
         pageButtons.add(optionRows);
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
-                expEnabledBtn, expRamBtn, expVramBtn, expSharedBtn, expCompilerBtn,
-                expPipeLifeBtn, expMesaBtn, expLogRtBtn,
-                expTilerBtn, expRelaxedBtn, expDefragBtn, expChunkBtn, expResetBtn)));
+                expEnabledBtn, expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn, expResetBtn)));
 
         // Settings panel: same ice-glass slot as the menu, cyan header +
         // touch close (the pad uses B). Hidden until a section is opened.

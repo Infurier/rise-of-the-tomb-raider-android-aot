@@ -333,7 +333,7 @@ extern "C" uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t* a) {
                               (a[2] && uint32_t(r) == 0) ? *reinterpret_cast<void**>(a[2]) : nullptr);
         return r;
     }
-    case NK_TEX2D: {            // (this, desc*, initial data*, out**): HP_TEXLOG / HP_RESLOG / ROTTR_LOG_RT
+    case NK_TEX2D: {            // (this, desc*, initial data*, out**): HP_TEXLOG / HP_RESLOG
         auto* d = reinterpret_cast<const D3D11_TEXTURE2D_DESC*>(a[1]);
         static unsigned long n, bytes;
         if (d && d->Width * d->Height >= 512 * 512 && getenv("HP_TEXLOG")) {
@@ -341,40 +341,6 @@ extern "C" uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t* a) {
             if (n <= 60 || n % 100 == 0)
                 w64_log("[tex] #%lu %ux%u mips %u arr %u fmt %u bind %#x  (sum ~%lu MB of px)", n, d->Width, d->Height, d->MipLevels,
                         d->ArraySize, unsigned(d->Format), d->BindFlags, bytes / 1024);
-        }
-        // Phase 1D opt-in RT precision inventory (active when ROTTR_LOG_RT=1; no adb setprop needed).
-        static int rt_log_on = -1;
-        if (rt_log_on < 0) {
-            const char* e = getenv("ROTTR_LOG_RT");
-            rt_log_on = (e && !strcmp(e, "1")) ? 1 : 0;
-            if (rt_log_on) w64_log_always("[rt-inv] hook active (ROTTR_LOG_RT=1)");
-        }
-        if (rt_log_on && d && (d->BindFlags & D3D11_BIND_RENDER_TARGET)) {
-            unsigned fmt = unsigned(d->Format);
-            const char* fname = fmt == DXGI_FORMAT_R16G16B16A16_FLOAT ? "R16G16B16A16_FLOAT"
-                              : fmt == DXGI_FORMAT_R32G32B32A32_FLOAT ? "R32G32B32A32_FLOAT"
-                              : fmt == DXGI_FORMAT_R16G16_FLOAT ? "R16G16_FLOAT"
-                              : fmt == DXGI_FORMAT_R11G11B10_FLOAT ? "R11G11B10_FLOAT" : nullptr;
-            if (fname) {
-                uint64_t key = (uint64_t(d->Width) << 44) ^ (uint64_t(d->Height) << 28)
-                             ^ (uint64_t(fmt) << 20) ^ (uint64_t(d->MipLevels) << 14)
-                             ^ (uint64_t(d->ArraySize) << 8) ^ (uint64_t(d->SampleDesc.Count) << 4)
-                             ^ uint64_t(d->BindFlags) ^ (uint64_t(d->MiscFlags) << 32);
-                static std::mutex rt_mu;
-                static uint64_t seen[256];
-                static unsigned nseen;
-                bool fresh = false;
-                {
-                    std::lock_guard<std::mutex> lk(rt_mu);
-                    bool found = false;
-                    for (unsigned i = 0; i < nseen; i++) if (seen[i] == key) { found = true; break; }
-                    if (!found && nseen < 256) { seen[nseen++] = key; fresh = true; }
-                }
-                if (fresh)
-                    w64_log_always("[rt-inv] %s %ux%u mips=%u arr=%u ms=%u bind=%#x misc=%#x",
-                                   fname, d->Width, d->Height, d->MipLevels, d->ArraySize,
-                                   d->SampleDesc.Count, d->BindFlags, d->MiscFlags);
-            }
         }
         uint64_t r = call();
         if (uint32_t(r) == 0 && d) {
@@ -490,8 +456,7 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
     }
     int k;
     if ((k = probe<ID3D11DeviceContext>(self, fn, ctx, 3))) return k;
-    const char* rtLogEnv = getenv("ROTTR_LOG_RT");
-    if (getenv("HP_TEXLOG") || getenv("HP_RESLOG") || (rtLogEnv && !strcmp(rtLogEnv, "1"))) {
+    if (getenv("HP_TEXLOG") || getenv("HP_RESLOG")) {
         static const Slot dev[] = {
             { vidx(&ID3D11Device::CreateTexture2D), NK_TEX2D }, { vidx(&ID3D11Device::CreateTexture1D), NK_TEX1D },
             { vidx(&ID3D11Device::CreateTexture3D), NK_TEX3D }, { vidx(&ID3D11Device::CreateBuffer), NK_BUF },

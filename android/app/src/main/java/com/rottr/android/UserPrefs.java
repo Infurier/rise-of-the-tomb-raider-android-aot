@@ -12,32 +12,15 @@ import java.nio.charset.StandardCharsets;
 /**
  * Human-editable key=value preferences at <userDir>/preferences.txt.
  *
- * Commit 1 active keys ONLY (no dead/placebo toggles):
+ * Kept experimental keys (all other legacy keys are ignored on load and stripped on save):
  *   ExperimentalEnabled   = 0 | 1                              (default 0)
- *   RamProfile            = auto | 6gb | 8gb | 12gb            (default auto)
- *   MaxDeviceMemoryMB     = auto | 1536 | 1792 | 2048 | 2351   (default auto)
- *   MaxSharedMemoryMB     = auto | 1536 | 2048 | 2304          (default auto)
- *   CompilerThreads       = auto | 2 | 3 | 4                   (default auto)
- *   TrackPipelineLifetime = 0 | 1                              (default 1)
- *   MesaShaderCacheMB     = 128 | 256 | 512                    (default 256)
- *   LogRenderTargets      = 0 | 1                              (default 0; requires W64_LOG=1)
- *   TilerMode             = auto | on | off                    (default auto -> dxvk.tilerMode)
- *   RelaxedGraphicsBarriers = 0 | 1                            (default 0 -> d3d11.relaxedGraphicsBarriers)
- *   MemoryDefrag          = auto | on | off                    (default auto -> dxvk.enableMemoryDefrag)
- *   DxvkChunkSizeMB       = auto | 32 | 64 | 128               (default auto -> HP_DXVK_CHUNK_MB)
- *   TuAutotuneAlgo        = bandwidth | profiled               (default bandwidth -> TU_AUTOTUNE_ALGO)
- *   TuDebugGmem           = 0 | 1                              (default 0 -> TU_DEBUG=gmem, opt-in only)
- *   DxvkLogInfo           = 0 | 1                              (default 0 -> DXVK_LOG_LEVEL=info for GPL check)
- *   DxvkGpl               = auto | on | off                    (default auto -> dxvk.enableGraphicsPipelineLibrary)
- *   SamplerAnisotropy     = auto | 4 | 8 | 16                  (default auto -> d3d11.samplerAnisotropy)
- *   SamplerLodBias        = 0.0 | -0.5 | 0.5 | 1.0             (default 0.0 -> d3d11.samplerLodBias)
- *   CachedDynamicResources = off | c | cv | cvi                (default off -> d3d11.cachedDynamicResources)
- *   AllowTessellation     = 0 | 1                              (default 0 across ALL presets; opt-in test)
- *   AllowPureHair         = 0 | 1                              (default 0 across ALL presets; opt-in test)
+ *   DxvkChunkSizeMB       = auto | 32 | 64                     (default auto -> HP_DXVK_CHUNK_MB)
  *   TsoMode               = 3 | 2 | 1                          (default 3 safe -> SE64_JIT_TSO; separate -t{n} cache)
  *   CpuGpuSync            = 0 | 1                              (default 0 -> zero-spin sleep, setFrameRate, ADPF)
  *   MaxFrameLatency       = auto | 1 | 2                       (default auto -> dxgi.maxFrameLatency)
- *   CameraMode            = virtual_stick | mouse_trackpad     (default virtual_stick; always active)
+ *
+ * Touch, camera, gyro, and ergonomics keys (always active, independent of ExperimentalEnabled):
+ *   CameraMode            = virtual_stick | mouse_trackpad     (default virtual_stick)
  *   ExploreSensitivity    = 0.25..3.0                          (default 1.0)
  *   AimSensitivity        = 0.25..3.0                          (default 0.75)
  *   CameraSmooth          = 0.0..1.0                           (default 0.35; 0.0 raw, 0.35 light, 0.65 smooth)
@@ -54,23 +37,13 @@ import java.nio.charset.StandardCharsets;
  *   TouchHapticStrength   = 0.0 | 0.25 | 0.5 | 0.75            (default 0.5)
  *   TapAnywhereInteract   = 0 | 1                              (default 1)
  *
- * When ExperimentalEnabled=0, native ignores the manual overrides and applies
- * the safe RAM-auto baseline (1536 MB / 32 MB chunks on <=6.5 GiB, 2048 MB / 64 MB chunks on <=9 GiB).
+ * Safe RAM-auto defaults (VRAM, shared memory, compiler threads, pipeline lifetime,
+ * 512 MB Mesa shader cache, Tessellation=0, TressFX=0) are baked permanently in native.
  */
 final class UserPrefs {
     static final String FILE_NAME = "preferences.txt";
 
-    static final String[] RAM_PROFILES = {"auto", "6gb", "8gb", "12gb"};
-    static final String[] VRAM_OPTIONS = {"auto", "1536", "1792", "2048", "2351"};
-    static final String[] SHARED_OPTIONS = {"auto", "1536", "2048", "2304"};
-    static final String[] COMPILER_OPTIONS = {"auto", "2", "3", "4"};
-    static final int[] MESA_CACHE_OPTIONS = {128, 256, 512};
-    static final String[] TRI_OPTIONS = {"auto", "on", "off"};
-    static final String[] CHUNK_OPTIONS = {"auto", "32", "64", "128"};
-    static final String[] TU_ALGO_OPTIONS = {"bandwidth", "profiled"};
-    static final String[] AF_OPTIONS = {"auto", "4", "8", "16"};
-    static final String[] LOD_BIAS_OPTIONS = {"0.0", "-0.5", "0.5", "1.0"};
-    static final String[] CACHED_DYN_OPTIONS = {"off", "c", "cv", "cvi"};
+    static final String[] CHUNK_OPTIONS = {"auto", "32", "64"};
     static final String[] TSO_OPTIONS = {"3", "2", "1"};
     static final String[] LATENCY_OPTIONS = {"auto", "1", "2"};
     static final String[] CAMERA_MODES = {"virtual_stick", "mouse_trackpad"};
@@ -85,26 +58,7 @@ final class UserPrefs {
     static final float[] HAPTIC_OPTIONS = {0.0f, 0.25f, 0.50f, 0.75f};
 
     boolean experimentalEnabled = false;
-    String ramProfile = "auto";
-    String maxDeviceMemoryMB = "auto";
-    String maxSharedMemoryMB = "auto";
-    String compilerThreads = "auto";
-    boolean trackPipelineLifetime = true;
-    int mesaShaderCacheMB = 256;
-    boolean logRenderTargets = false;
-    String tilerMode = "auto";
-    boolean relaxedGraphicsBarriers = false;
-    String memoryDefrag = "auto";
     String dxvkChunkSizeMB = "auto";
-    String tuAutotuneAlgo = "bandwidth";
-    boolean tuDebugGmem = false;
-    boolean dxvkLogInfo = false;
-    String dxvkGpl = "auto";
-    String samplerAnisotropy = "auto";
-    String samplerLodBias = "0.0";
-    String cachedDynamicResources = "off";
-    boolean allowTessellation = false;
-    boolean allowPureHair = false;
     String tsoMode = "3";
     boolean cpuGpuSync = false;
     String maxFrameLatency = "auto";
@@ -140,15 +94,6 @@ final class UserPrefs {
         return fallback;
     }
 
-    private static int pickInt(String raw, int[] allowed, int fallback) {
-        if (raw == null) return fallback;
-        try {
-            int n = Integer.parseInt(raw.trim());
-            for (int a : allowed) if (a == n) return a;
-        } catch (NumberFormatException ignored) { }
-        return fallback;
-    }
-
     private static boolean parseBool(String raw, boolean fallback) {
         if (raw == null) return fallback;
         String v = raw.trim().toLowerCase(java.util.Locale.ROOT);
@@ -160,13 +105,6 @@ final class UserPrefs {
     static String cycle(String cur, String[] opts, int dir) {
         int i = 0;
         for (int k = 0; k < opts.length; k++) if (opts[k].equals(cur)) { i = k; break; }
-        int n = opts.length;
-        return opts[(i + dir + n) % n];
-    }
-
-    static int cycleInt(int cur, int[] opts, int dir) {
-        int i = 0;
-        for (int k = 0; k < opts.length; k++) if (opts[k] == cur) { i = k; break; }
         int n = opts.length;
         return opts[(i + dir + n) % n];
     }
@@ -223,65 +161,8 @@ final class UserPrefs {
             case "ExperimentalEnabled":
                 experimentalEnabled = parseBool(value, false);
                 break;
-            case "RamProfile":
-                ramProfile = pick(value, RAM_PROFILES, "auto");
-                break;
-            case "MaxDeviceMemoryMB":
-                maxDeviceMemoryMB = pick(value, VRAM_OPTIONS, "auto");
-                break;
-            case "MaxSharedMemoryMB":
-                maxSharedMemoryMB = pick(value, SHARED_OPTIONS, "auto");
-                break;
-            case "CompilerThreads":
-                compilerThreads = pick(value, COMPILER_OPTIONS, "auto");
-                break;
-            case "TrackPipelineLifetime":
-                trackPipelineLifetime = parseBool(value, true);
-                break;
-            case "MesaShaderCacheMB":
-                mesaShaderCacheMB = pickInt(value, MESA_CACHE_OPTIONS, 256);
-                break;
-            case "LogRenderTargets":
-                logRenderTargets = parseBool(value, false);
-                break;
-            case "TilerMode":
-                tilerMode = pick(value, TRI_OPTIONS, "auto");
-                break;
-            case "RelaxedGraphicsBarriers":
-                relaxedGraphicsBarriers = parseBool(value, false);
-                break;
-            case "MemoryDefrag":
-                memoryDefrag = pick(value, TRI_OPTIONS, "auto");
-                break;
             case "DxvkChunkSizeMB":
                 dxvkChunkSizeMB = pick(value, CHUNK_OPTIONS, "auto");
-                break;
-            case "TuAutotuneAlgo":
-                tuAutotuneAlgo = pick(value, TU_ALGO_OPTIONS, "bandwidth");
-                break;
-            case "TuDebugGmem":
-                tuDebugGmem = parseBool(value, false);
-                break;
-            case "DxvkLogInfo":
-                dxvkLogInfo = parseBool(value, false);
-                break;
-            case "DxvkGpl":
-                dxvkGpl = pick(value, TRI_OPTIONS, "auto");
-                break;
-            case "SamplerAnisotropy":
-                samplerAnisotropy = pick(value, AF_OPTIONS, "auto");
-                break;
-            case "SamplerLodBias":
-                samplerLodBias = pick(value, LOD_BIAS_OPTIONS, "0.0");
-                break;
-            case "CachedDynamicResources":
-                cachedDynamicResources = pick(value, CACHED_DYN_OPTIONS, "off");
-                break;
-            case "AllowTessellation":
-                allowTessellation = parseBool(value, false);
-                break;
-            case "AllowPureHair":
-                allowPureHair = parseBool(value, false);
                 break;
             case "TsoMode":
                 tsoMode = pick(value, TSO_OPTIONS, "3");
@@ -346,53 +227,13 @@ final class UserPrefs {
     }
 
     String serialize() {
-        return "# ROTTR Android Phase 1 experimental preferences (editable via file manager or ADB).\n"
+        return "# ROTTR Android preferences (editable via file manager or ADB).\n"
              + "# Changes are read automatically when the launcher resumes.\n"
              + "# When ExperimentalEnabled=0, safe RAM-auto defaults are used.\n\n"
              + "# Master switch: 0 = safe RAM-auto baseline, 1 = apply overrides below\n"
              + "ExperimentalEnabled=" + (experimentalEnabled ? "1" : "0") + "\n\n"
-             + "# RAM tier: auto | 6gb | 8gb | 12gb\n"
-             + "RamProfile=" + ramProfile + "\n\n"
-             + "# Reported DXGI VRAM cap (MB): auto | 1536 | 1792 | 2048 | 2351\n"
-             + "# (auto: 1536 on <=6.5 GiB, 2048 on <=9 GiB)\n"
-             + "MaxDeviceMemoryMB=" + maxDeviceMemoryMB + "\n\n"
-             + "# Reported DXGI shared memory cap (MB): auto | 1536 | 2048 | 2304\n"
-             + "# (auto: matches MaxDeviceMemoryMB)\n"
-             + "MaxSharedMemoryMB=" + maxSharedMemoryMB + "\n\n"
-             + "# DXVK shader compiler threads: auto | 2 | 3 | 4\n"
-             + "# (auto: 2 on 6gb, 3 on 8gb)\n"
-             + "CompilerThreads=" + compilerThreads + "\n\n"
-             + "# Reclaim unused pipeline memory (0/1; default 1 on <=9 GiB)\n"
-             + "TrackPipelineLifetime=" + (trackPipelineLifetime ? "1" : "0") + "\n\n"
-             + "# Mesa/Turnip shader cache limit (MB): 128 | 256 | 512\n"
-             + "MesaShaderCacheMB=" + mesaShaderCacheMB + "\n\n"
-             + "# Log unique FP16/FP32 render targets at CreateTexture2D (requires W64_LOG=1)\n"
-             + "LogRenderTargets=" + (logRenderTargets ? "1" : "0") + "\n\n"
-             + "# DXVK 3.2.1 tiler flush heuristics: auto | on | off\n"
-             + "TilerMode=" + tilerMode + "\n\n"
-             + "# Relaxed graphics barriers (opt-in visual test): 0 | 1\n"
-             + "RelaxedGraphicsBarriers=" + (relaxedGraphicsBarriers ? "1" : "0") + "\n\n"
-             + "# DXVK memory defragmentation: auto | on | off\n"
-             + "MemoryDefrag=" + memoryDefrag + "\n\n"
-             + "# DXVK max memory chunk size (MB): auto | 32 | 64 | 128 (auto: 32 on 6gb, 64 on 8gb)\n"
+             + "# DXVK max memory chunk size (MB): auto | 32 | 64 (auto: 32 on 6gb, 64 on 8gb)\n"
              + "DxvkChunkSizeMB=" + dxvkChunkSizeMB + "\n\n"
-             + "# Turnip GMEM autotuner algorithm: bandwidth | profiled (never sysmem)\n"
-             + "TuAutotuneAlgo=" + tuAutotuneAlgo + "\n"
-             + "# Turnip TU_DEBUG=gmem (opt-in A/B test only; default 0)\n"
-             + "TuDebugGmem=" + (tuDebugGmem ? "1" : "0") + "\n"
-             + "# Force DXVK_LOG_LEVEL=info to verify VK_EXT_graphics_pipeline_library on Turnip (0 | 1)\n"
-             + "DxvkLogInfo=" + (dxvkLogInfo ? "1" : "0") + "\n"
-             + "# DXVK Graphics Pipeline Library: auto | on | off\n"
-             + "DxvkGpl=" + dxvkGpl + "\n"
-             + "# Global anisotropic filtering cap: auto | 4 | 8 | 16\n"
-             + "SamplerAnisotropy=" + samplerAnisotropy + "\n"
-             + "# Global mip LOD bias: 0.0 | -0.5 | 0.5 | 1.0\n"
-             + "SamplerLodBias=" + samplerLodBias + "\n"
-             + "# Dynamic buffer caching (opt-in A/B test): off | c | cv | cvi\n"
-             + "CachedDynamicResources=" + cachedDynamicResources + "\n"
-             + "# Opt-in Adreno direct-mode overrides (default 0 across ALL presets)\n"
-             + "AllowTessellation=" + (allowTessellation ? "1" : "0") + "\n"
-             + "AllowPureHair=" + (allowPureHair ? "1" : "0") + "\n"
              + "# AOT memory ordering (3 = full strict default, 2 = store-release only, 1 = smart TSO; separate -t{n} cache)\n"
              + "TsoMode=" + tsoMode + "\n\n"
              + "# CPU/GPU clock sync: zero-spin sleep + ANativeWindow_setFrameRate + ADPF hint session (0 | 1)\n"
@@ -451,26 +292,7 @@ final class UserPrefs {
 
     void writeToIntent(Intent i) {
         i.putExtra("exp_enabled", experimentalEnabled);
-        i.putExtra("exp_ram_profile", ramProfile);
-        i.putExtra("exp_max_vram_mb", maxDeviceMemoryMB);
-        i.putExtra("exp_max_shared_mb", maxSharedMemoryMB);
-        i.putExtra("exp_compiler_threads", compilerThreads);
-        i.putExtra("exp_track_pipe_life", trackPipelineLifetime);
-        i.putExtra("exp_mesa_cache_mb", mesaShaderCacheMB);
-        i.putExtra("exp_log_rt", logRenderTargets);
-        i.putExtra("exp_tiler_mode", tilerMode);
-        i.putExtra("exp_relaxed_barriers", relaxedGraphicsBarriers);
-        i.putExtra("exp_mem_defrag", memoryDefrag);
         i.putExtra("exp_chunk_mb", dxvkChunkSizeMB);
-        i.putExtra("exp_tu_algo", tuAutotuneAlgo);
-        i.putExtra("exp_tu_gmem", tuDebugGmem);
-        i.putExtra("exp_dxvk_log_info", dxvkLogInfo);
-        i.putExtra("exp_dxvk_gpl", dxvkGpl);
-        i.putExtra("exp_sampler_af", samplerAnisotropy);
-        i.putExtra("exp_sampler_lod", samplerLodBias);
-        i.putExtra("exp_cached_dyn", cachedDynamicResources);
-        i.putExtra("exp_allow_tess", allowTessellation);
-        i.putExtra("exp_allow_hair", allowPureHair);
         i.putExtra("exp_tso_mode", tsoMode);
         i.putExtra("exp_cpu_gpu_sync", cpuGpuSync);
         i.putExtra("exp_max_latency", maxFrameLatency);
@@ -496,26 +318,7 @@ final class UserPrefs {
         UserPrefs p = load(prefsFile);
         if (in == null) return p;
         if (in.hasExtra("exp_enabled")) p.experimentalEnabled = in.getBooleanExtra("exp_enabled", p.experimentalEnabled);
-        if (in.hasExtra("exp_ram_profile")) p.ramProfile = pick(in.getStringExtra("exp_ram_profile"), RAM_PROFILES, p.ramProfile);
-        if (in.hasExtra("exp_max_vram_mb")) p.maxDeviceMemoryMB = pick(in.getStringExtra("exp_max_vram_mb"), VRAM_OPTIONS, p.maxDeviceMemoryMB);
-        if (in.hasExtra("exp_max_shared_mb")) p.maxSharedMemoryMB = pick(in.getStringExtra("exp_max_shared_mb"), SHARED_OPTIONS, p.maxSharedMemoryMB);
-        if (in.hasExtra("exp_compiler_threads")) p.compilerThreads = pick(in.getStringExtra("exp_compiler_threads"), COMPILER_OPTIONS, p.compilerThreads);
-        if (in.hasExtra("exp_track_pipe_life")) p.trackPipelineLifetime = in.getBooleanExtra("exp_track_pipe_life", p.trackPipelineLifetime);
-        if (in.hasExtra("exp_mesa_cache_mb")) p.mesaShaderCacheMB = pickInt(String.valueOf(in.getIntExtra("exp_mesa_cache_mb", p.mesaShaderCacheMB)), MESA_CACHE_OPTIONS, p.mesaShaderCacheMB);
-        if (in.hasExtra("exp_log_rt")) p.logRenderTargets = in.getBooleanExtra("exp_log_rt", p.logRenderTargets);
-        if (in.hasExtra("exp_tiler_mode")) p.tilerMode = pick(in.getStringExtra("exp_tiler_mode"), TRI_OPTIONS, p.tilerMode);
-        if (in.hasExtra("exp_relaxed_barriers")) p.relaxedGraphicsBarriers = in.getBooleanExtra("exp_relaxed_barriers", p.relaxedGraphicsBarriers);
-        if (in.hasExtra("exp_mem_defrag")) p.memoryDefrag = pick(in.getStringExtra("exp_mem_defrag"), TRI_OPTIONS, p.memoryDefrag);
         if (in.hasExtra("exp_chunk_mb")) p.dxvkChunkSizeMB = pick(in.getStringExtra("exp_chunk_mb"), CHUNK_OPTIONS, p.dxvkChunkSizeMB);
-        if (in.hasExtra("exp_tu_algo")) p.tuAutotuneAlgo = pick(in.getStringExtra("exp_tu_algo"), TU_ALGO_OPTIONS, p.tuAutotuneAlgo);
-        if (in.hasExtra("exp_tu_gmem")) p.tuDebugGmem = in.getBooleanExtra("exp_tu_gmem", p.tuDebugGmem);
-        if (in.hasExtra("exp_dxvk_log_info")) p.dxvkLogInfo = in.getBooleanExtra("exp_dxvk_log_info", p.dxvkLogInfo);
-        if (in.hasExtra("exp_dxvk_gpl")) p.dxvkGpl = pick(in.getStringExtra("exp_dxvk_gpl"), TRI_OPTIONS, p.dxvkGpl);
-        if (in.hasExtra("exp_sampler_af")) p.samplerAnisotropy = pick(in.getStringExtra("exp_sampler_af"), AF_OPTIONS, p.samplerAnisotropy);
-        if (in.hasExtra("exp_sampler_lod")) p.samplerLodBias = pick(in.getStringExtra("exp_sampler_lod"), LOD_BIAS_OPTIONS, p.samplerLodBias);
-        if (in.hasExtra("exp_cached_dyn")) p.cachedDynamicResources = pick(in.getStringExtra("exp_cached_dyn"), CACHED_DYN_OPTIONS, p.cachedDynamicResources);
-        if (in.hasExtra("exp_allow_tess")) p.allowTessellation = in.getBooleanExtra("exp_allow_tess", p.allowTessellation);
-        if (in.hasExtra("exp_allow_hair")) p.allowPureHair = in.getBooleanExtra("exp_allow_hair", p.allowPureHair);
         if (in.hasExtra("exp_tso_mode")) p.tsoMode = pick(in.getStringExtra("exp_tso_mode"), TSO_OPTIONS, p.tsoMode);
         if (in.hasExtra("exp_cpu_gpu_sync")) p.cpuGpuSync = in.getBooleanExtra("exp_cpu_gpu_sync", p.cpuGpuSync);
         if (in.hasExtra("exp_max_latency")) p.maxFrameLatency = pick(in.getStringExtra("exp_max_latency"), LATENCY_OPTIONS, p.maxFrameLatency);
@@ -540,22 +343,7 @@ final class UserPrefs {
 
     @Override public String toString() {
         return "UserPrefs{exp=" + experimentalEnabled
-                + ", ram=" + ramProfile
-                + ", vram=" + maxDeviceMemoryMB
-                + ", shared=" + maxSharedMemoryMB
-                + ", ct=" + compilerThreads
-                + ", tpl=" + trackPipelineLifetime
-                + ", mesa=" + mesaShaderCacheMB
-                + ", logRt=" + logRenderTargets
-                + ", tiler=" + tilerMode
-                + ", relaxed=" + relaxedGraphicsBarriers
-                + ", defrag=" + memoryDefrag
                 + ", chunk=" + dxvkChunkSizeMB
-                + ", tu=" + tuAutotuneAlgo + "/gmem=" + tuDebugGmem
-                + ", gpl=" + dxvkGpl + "/info=" + dxvkLogInfo
-                + ", af=" + samplerAnisotropy + "/lod=" + samplerLodBias
-                + ", cdyn=" + cachedDynamicResources
-                + ", tess=" + allowTessellation + "/hair=" + allowPureHair
                 + ", tso=" + tsoMode
                 + ", sync=" + cpuGpuSync + "/lat=" + maxFrameLatency
                 + ", cam=" + cameraMode

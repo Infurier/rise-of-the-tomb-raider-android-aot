@@ -97,41 +97,37 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
         preset = "balanced";
     int perfplus = !strcmp(preset, "perfplus");
     int low = !strcmp(preset, "low"), high = !strcmp(preset, "high");
-    int exp_on = getenv("ROTTR_EXP_ENABLED") && !strcmp(getenv("ROTTR_EXP_ENABLED"), "1");
-    uint32_t tess = (exp_on && getenv("ROTTR_TESSELLATION") && !strcmp(getenv("ROTTR_TESSELLATION"), "1")) ? 1 : 0;
-    uint32_t hair = (exp_on && getenv("ROTTR_PUREHAIR") && !strcmp(getenv("ROTTR_PUREHAIR"), "1")) ? 1 : 0;
-    /* GMEM-safe defaults across ALL presets (perfplus / low / balanced / high):
+    /* GMEM-safe defaults locked across ALL presets (perfplus / low / balanced / high):
      * Tessellation=0, TressFX=0, VolumetricLighting=0 so Adreno 740 stays in
-     * fast GMEM binning mode instead of falling back to slow direct mode.
-     * Opt-in overrides (AllowTessellation / AllowPureHair) work via preferences.txt. */
+     * fast GMEM binning mode instead of falling back to slow direct mode. */
     /*                                  perfplus low balanced high */
     struct { const char *n; uint32_t v[4]; } t[] = {
-        { "TextureQuality",            { 0,    1,    2,    3 } }, /* Low / Medium / High / Very High */
-        { "TextureFiltering",          { 4,    2,    4,    4 } }, /* 16x / 4x / 16x / 16x (never clamped in perfplus) */
-        { "LevelOfDetail",             { 0,    1,    2,    3 } },
-        { "ShadowQuality",             { 1,    1,    2,    2 } }, /* safe low 1 in perfplus & low; 3 unproven cost */
-        { "SoftShadowQuality",         { 0,    0,    1,    1 } },
-        { "DynamicFoliage",            { 0,    0,    1,    2 } },
-        { "Tessellation",              { tess, tess, tess, tess } },
-        { "ScreenSpaceReflections",    { 0,    0,    1,    1 } },
-        { "TressFX",                   { hair, hair, hair, hair } },
-        { "VolumetricLighting",        { 0,    0,    0,    0 } },
-        { "AmbientOcclusionQuality",   { 0,    0,    1,    1 } }, /* verified [gfxreg]: 0=Off, 1=On (2=HBAO+ left manual) */
-        { "SpecularReflectionQuality", { 0,    0,    0,    0 } }, /* verified [gfxreg]: 0 observed on device */
-        { "ScreenEffects",             { 0,    1,    1,    1 } }, /* verified [gfxreg]: 1 observed on device */
-        { "Bloom",                     { 0,    1,    1,    1 } }, /* verified [gfxreg]: 0/1 observed on device */
-        { "LensFlares",                { 0,    1,    1,    1 } }, /* verified [gfxreg]: 1 observed on device */
-        { "HighPrecisionRT",           { 0,    1,    1,    1 } }, /* verified [gfxreg]: 1; Feral keeps 1 except perfplus */
-        { "FXAA",                      { 0,    1,    0,    0 } },
-        { "SMAA",                      { 0,    0,    1,    1 } },
-        { "SSAAQuality",               { 0,    0,    0,    0 } },
-        { "FilmGrain",                 { 0,    0,    0,    0 } },
-        { "VignetteBlur",              { 0,    0,    0,    0 } },
+        { "TextureQuality",            { 0, 1, 2, 3 } }, /* Low / Medium / High / Very High */
+        { "TextureFiltering",          { 4, 2, 4, 4 } }, /* 16x / 4x / 16x / 16x (never clamped in perfplus) */
+        { "LevelOfDetail",             { 0, 1, 2, 3 } },
+        { "ShadowQuality",             { 1, 1, 2, 2 } }, /* safe low 1 in perfplus & low; 3 unproven cost */
+        { "SoftShadowQuality",         { 0, 0, 1, 1 } },
+        { "DynamicFoliage",            { 0, 0, 1, 2 } },
+        { "Tessellation",              { 0, 0, 0, 0 } },
+        { "ScreenSpaceReflections",    { 0, 0, 1, 1 } },
+        { "TressFX",                   { 0, 0, 0, 0 } },
+        { "VolumetricLighting",        { 0, 0, 0, 0 } },
+        { "AmbientOcclusionQuality",   { 0, 0, 1, 1 } }, /* verified [gfxreg]: 0=Off, 1=On (2=HBAO+ left manual) */
+        { "SpecularReflectionQuality", { 0, 0, 0, 0 } }, /* verified [gfxreg]: 0 observed on device */
+        { "ScreenEffects",             { 0, 1, 1, 1 } }, /* verified [gfxreg]: 1 observed on device */
+        { "Bloom",                     { 0, 1, 1, 1 } }, /* verified [gfxreg]: 0/1 observed on device */
+        { "LensFlares",                { 0, 1, 1, 1 } }, /* verified [gfxreg]: 1 observed on device */
+        { "HighPrecisionRT",           { 0, 1, 1, 1 } }, /* verified [gfxreg]: 1; Feral keeps 1 except perfplus */
+        { "FXAA",                      { 0, 1, 0, 0 } },
+        { "SMAA",                      { 0, 0, 1, 1 } },
+        { "SSAAQuality",               { 0, 0, 0, 0 } },
+        { "FilmGrain",                 { 0, 0, 0, 0 } },
+        { "VignetteBlur",              { 0, 0, 0, 0 } },
     };
     int col = perfplus ? 0 : low ? 1 : high ? 3 : 2;
     char marker[1400], want[96], have[96] = "";
     snprintf(marker, sizeof marker, "%s/.gfx_real_v3", w64_userdir);
-    snprintf(want, sizeof want, "gfx-real-v3:%s:t=%u:h=%u:v=0\n", preset, tess, hair);
+    snprintf(want, sizeof want, "gfx-real-v3:%s:t=0:h=0:v=0\n", preset);
     FILE *mf = fopen(marker, "rb");
     if (mf) { size_t n = fread(have, 1, sizeof have - 1, mf); have[n] = 0; fclose(mf); }
     int applied = strcmp(have, want) != 0;

@@ -772,12 +772,6 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     setenv("ROTTR_DXVK_EXE_PATH", "ROTTR/ROTTR.exe", 0);
 #endif
     int exp_on = getenv("ROTTR_EXP_ENABLED") && !strcmp(getenv("ROTTR_EXP_ENABLED"), "1");
-    int mesa_mb = 256;
-    if (exp_on) {
-        const char *mcb = getenv("ROTTR_MESA_CACHE_MB");
-        int v = mcb ? atoi(mcb) : 256;
-        if (v == 128 || v == 256 || v == 512) mesa_mb = v;
-    }
     {
         const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -788,9 +782,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         mkdirs(mcache);
         setenv("MESA_SHADER_CACHE_DIR", mcache, 0);
         setenv("XDG_CACHE_HOME", mcache, 0);
-        char msz[32];
-        snprintf(msz, sizeof msz, "%dM", mesa_mb);
-        setenv("MESA_SHADER_CACHE_MAX_SIZE", msz, 0);
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
     }
     /* HP_DXVK_IMPLICIT_FLUSH was a 1.9 local patch; 3.2.1 dynamic
      * rendering owns its own submission boundaries. */
@@ -847,66 +839,22 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         unsigned long long ram_mb = (unsigned long long)(ram0 >> 20);
         const char *tier = (ram0 <= ((13ull << 30) / 2)) ? "6gb"
                          : (ram0 <= (9ull << 30)) ? "8gb" : "12gb";
-        if (exp_on) {
-            const char *rp = getenv("ROTTR_RAM_PROFILE");
-            if (rp && (!strcmp(rp, "6gb") || !strcmp(rp, "8gb") || !strcmp(rp, "12gb"))) tier = rp;
-        }
         int is_6gb = !strcmp(tier, "6gb");
         int is_8gb = !strcmp(tier, "8gb");
         int vram_mb = is_panvk ? 1536 : is_6gb ? 1536 : is_8gb ? 2048 : 0;
         int shared_mb = vram_mb;
-        int comp_threads = is_6gb ? 2 : is_8gb ? 3 : 0;
+        int comp_threads = is_6gb ? 2 : 3;
         int track_pipe = (is_6gb || is_8gb) ? 1 : 0;
         int chunk_mb = is_6gb ? 32 : is_8gb ? 64 : 0;
-        const char *tiler_mode = "auto";
-        int relaxed_barriers = 0;
-        const char *mem_defrag = "auto";
-        const char *dxvk_gpl = "auto";
-        const char *sampler_af = "auto";
-        const char *sampler_lod = "0.0";
-        const char *cached_dyn = "off";
         const char *max_lat = "auto";
         int cpu_gpu_sync = (exp_on && getenv("ROTTR_CPU_GPU_SYNC") && !strcmp(getenv("ROTTR_CPU_GPU_SYNC"), "1")) ? 1 : 0;
-        const char *tu_algo = (exp_on && getenv("TU_AUTOTUNE_ALGO") && !strcmp(getenv("TU_AUTOTUNE_ALGO"), "profiled")) ? "profiled" : "bandwidth";
-        int tu_gmem = (exp_on && getenv("TU_DEBUG") && !strcmp(getenv("TU_DEBUG"), "gmem")) ? 1 : 0;
         const char *tso_mode = (getenv("SE64_JIT_TSO") && (!strcmp(getenv("SE64_JIT_TSO"), "1") || !strcmp(getenv("SE64_JIT_TSO"), "2"))) ? getenv("SE64_JIT_TSO") : "3";
         if (exp_on && !is_panvk) {
-            const char *ve = getenv("ROTTR_MAX_VRAM_MB");
-            if (ve && strcmp(ve, "auto")) {
-                int v = atoi(ve);
-                if (v == 1536 || v == 1792 || v == 2048 || v == 2351) { vram_mb = v; shared_mb = v; }
-            }
-            const char *se = getenv("ROTTR_MAX_SHARED_MB");
-            if (se && strcmp(se, "auto")) {
-                int v = atoi(se);
-                if (v == 1536 || v == 2048 || v == 2304) shared_mb = v;
-            }
-            const char *ce = getenv("ROTTR_COMPILER_THREADS");
-            if (ce && strcmp(ce, "auto")) {
-                int v = atoi(ce);
-                if (v == 2 || v == 3 || v == 4) comp_threads = v;
-            }
-            const char *te = getenv("ROTTR_TRACK_PIPELINE_LIFETIME");
-            if (te && (!strcmp(te, "0") || !strcmp(te, "1"))) track_pipe = atoi(te);
             const char *ke = getenv("ROTTR_CHUNK_MB");
             if (ke && strcmp(ke, "auto")) {
                 int v = atoi(ke);
-                if (v == 32 || v == 64 || v == 128) chunk_mb = v;
+                if (v == 32 || v == 64) chunk_mb = v;
             }
-            const char *tm = getenv("ROTTR_TILER_MODE");
-            if (tm && (!strcmp(tm, "on") || !strcmp(tm, "off"))) tiler_mode = tm;
-            const char *rb = getenv("ROTTR_RELAXED_BARRIERS");
-            if (rb && !strcmp(rb, "1")) relaxed_barriers = 1;
-            const char *md = getenv("ROTTR_MEM_DEFRAG");
-            if (md && (!strcmp(md, "on") || !strcmp(md, "off"))) mem_defrag = md;
-            const char *ge = getenv("ROTTR_DXVK_GPL");
-            if (ge && (!strcmp(ge, "on") || !strcmp(ge, "off"))) dxvk_gpl = ge;
-            const char *af = getenv("ROTTR_SAMPLER_AF");
-            if (af && (!strcmp(af, "4") || !strcmp(af, "8") || !strcmp(af, "16"))) sampler_af = af;
-            const char *ld = getenv("ROTTR_SAMPLER_LOD");
-            if (ld && (!strcmp(ld, "-0.5") || !strcmp(ld, "0.5") || !strcmp(ld, "1.0"))) sampler_lod = ld;
-            const char *cd = getenv("ROTTR_CACHED_DYN");
-            if (cd && (!strcmp(cd, "c") || !strcmp(cd, "cv") || !strcmp(cd, "cvi"))) cached_dyn = cd;
             const char *ml = getenv("ROTTR_MAX_FRAME_LATENCY");
             if (ml && (!strcmp(ml, "1") || !strcmp(ml, "2"))) max_lat = ml;
         }
@@ -915,40 +863,25 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             snprintf(cbuf, sizeof cbuf, "%d", chunk_mb);
             setenv("HP_DXVK_CHUNK_MB", cbuf, 0); /* env-overridable; read by DXVK 1.9 & 3.2.1 */
         }
-        int log_rt = (exp_on && getenv("ROTTR_LOG_RT") && !strcmp(getenv("ROTTR_LOG_RT"), "1")) ? 1 : 0;
         if (!getenv("DXVK_CONFIG_FILE")) {
             char confp[1200];
             snprintf(confp, sizeof confp, "%s/dxvk.conf", w64_userdir);
             FILE *cf = fopen(confp, "w");
             if (cf) {
-                /* Phase 1A/1B: RAM-tiered memory caps, compiler threads & DXVK 3.2.1 options.
+                /* Safe RAM-auto caps & opt-in maxFrameLatency.
                  * Rewritten every launch so stale entries never linger. */
                 if (vram_mb > 0) fprintf(cf, "dxgi.maxDeviceMemory = %d\n", vram_mb);
                 if (shared_mb > 0) fprintf(cf, "dxgi.maxSharedMemory = %d\n", shared_mb);
                 if (comp_threads > 0) fprintf(cf, "dxvk.numCompilerThreads = %d\n", comp_threads);
                 if (track_pipe) fprintf(cf, "dxvk.trackPipelineLifetime = True\n");
-                if (strcmp(tiler_mode, "auto"))
-                    fprintf(cf, "dxvk.tilerMode = %s\n", !strcmp(tiler_mode, "on") ? "True" : "False");
-                if (relaxed_barriers)
-                    fprintf(cf, "d3d11.relaxedGraphicsBarriers = True\n");
-                if (strcmp(mem_defrag, "auto"))
-                    fprintf(cf, "dxvk.enableMemoryDefrag = %s\n", !strcmp(mem_defrag, "on") ? "True" : "False");
-                if (strcmp(dxvk_gpl, "auto"))
-                    fprintf(cf, "dxvk.enableGraphicsPipelineLibrary = %s\n", !strcmp(dxvk_gpl, "on") ? "True" : "False");
-                if (strcmp(sampler_af, "auto"))
-                    fprintf(cf, "d3d11.samplerAnisotropy = %s\n", sampler_af);
-                if (strcmp(sampler_lod, "0.0"))
-                    fprintf(cf, "d3d11.samplerLodBias = %s\n", sampler_lod);
-                if (strcmp(cached_dyn, "off"))
-                    fprintf(cf, "d3d11.cachedDynamicResources = %s\n", cached_dyn);
                 if (strcmp(max_lat, "auto"))
                     fprintf(cf, "dxgi.maxFrameLatency = %s\n", max_lat);
                 fclose(cf);
                 setenv("DXVK_CONFIG_FILE", confp, 0);
             }
         }
-        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=%d log-rt=%d chunk-mb=%d tiler=%s relaxed-barriers=%d defrag=%s gpl=%s af=%s lod=%s cdyn=%s tu-algo=%s tu-gmem=%d tso=%s lat=%s adpf=%d",
-                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, mesa_mb, log_rt, chunk_mb, tiler_mode, relaxed_barriers, mem_defrag, dxvk_gpl, sampler_af, sampler_lod, cached_dyn, tu_algo, tu_gmem, tso_mode, max_lat, cpu_gpu_sync);
+        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=512 chunk-mb=%d tso=%s lat=%s adpf=%d",
+                       ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, chunk_mb, tso_mode, max_lat, cpu_gpu_sync);
     }
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");

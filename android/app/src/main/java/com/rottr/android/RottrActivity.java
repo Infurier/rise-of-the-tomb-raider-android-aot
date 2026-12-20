@@ -178,12 +178,7 @@ public class RottrActivity extends SDLActivity {
          * before loading anything, so set the level here, both
          * backends. W64_LOG=1 debugging keeps info. */
         try {
-            android.content.Intent inLib = getIntent();
-            String uLib = inLib != null ? inLib.getStringExtra("user_dir") : null;
-            File userDirLib = uLib != null ? new File(uLib) : Launcher.userDir(this);
-            UserPrefs upLib = UserPrefs.fromIntent(inLib, UserPrefs.fileIn(userDirLib));
-            boolean dxvkInfo = Launcher.LOG || (upLib.experimentalEnabled && upLib.dxvkLogInfo);
-            android.system.Os.setenv("DXVK_LOG_LEVEL", dxvkInfo ? "info" : "none", true);
+            android.system.Os.setenv("DXVK_LOG_LEVEL", Launcher.LOG ? "info" : "none", true);
         } catch (Throwable ignored) { }
         return new String[] { "SDL3", useModernDxvk() ? "main" : "main19" };
     }
@@ -817,26 +812,7 @@ public class RottrActivity extends SDLActivity {
         File user = userExtra != null ? new File(userExtra) : Launcher.userDir(this);
         UserPrefs up = UserPrefs.fromIntent(in, UserPrefs.fileIn(user));
         nativeSetenv("ROTTR_EXP_ENABLED", up.experimentalEnabled ? "1" : "0");
-        nativeSetenv("ROTTR_RAM_PROFILE", up.ramProfile);
-        nativeSetenv("ROTTR_MAX_VRAM_MB", up.maxDeviceMemoryMB);
-        nativeSetenv("ROTTR_MAX_SHARED_MB", up.maxSharedMemoryMB);
-        nativeSetenv("ROTTR_COMPILER_THREADS", up.compilerThreads);
-        nativeSetenv("ROTTR_TRACK_PIPELINE_LIFETIME", up.trackPipelineLifetime ? "1" : "0");
-        nativeSetenv("ROTTR_MESA_CACHE_MB", String.valueOf(up.mesaShaderCacheMB));
-        nativeSetenv("ROTTR_LOG_RT", (up.experimentalEnabled && up.logRenderTargets) ? "1" : "0");
-        nativeSetenv("ROTTR_TILER_MODE", up.tilerMode);
-        nativeSetenv("ROTTR_RELAXED_BARRIERS", up.relaxedGraphicsBarriers ? "1" : "0");
-        nativeSetenv("ROTTR_MEM_DEFRAG", up.memoryDefrag);
         nativeSetenv("ROTTR_CHUNK_MB", up.dxvkChunkSizeMB);
-        nativeSetenv("ROTTR_TESSELLATION", (up.experimentalEnabled && up.allowTessellation) ? "1" : "0");
-        nativeSetenv("ROTTR_PUREHAIR", (up.experimentalEnabled && up.allowPureHair) ? "1" : "0");
-        nativeSetenv("ROTTR_DXVK_GPL", up.dxvkGpl);
-        nativeSetenv("ROTTR_SAMPLER_AF", up.samplerAnisotropy);
-        nativeSetenv("ROTTR_SAMPLER_LOD", up.samplerLodBias);
-        nativeSetenv("ROTTR_CACHED_DYN", up.cachedDynamicResources);
-        /* Turnip GMEM autotuner (TU_AUTOTUNE_ALGO=bandwidth|profiled); TU_DEBUG=gmem strictly opt-in, never sysmem. */
-        nativeSetenv("TU_AUTOTUNE_ALGO", (up.experimentalEnabled && "profiled".equals(up.tuAutotuneAlgo)) ? "profiled" : "bandwidth");
-        nativeSetenv("TU_DEBUG", (up.experimentalEnabled && up.tuDebugGmem) ? "gmem" : "");
         /* CPU track: SE64_JIT_TSO defaults safely to 3; cache.rs isolates -t{tso} cache files. */
         nativeSetenv("SE64_JIT_TSO", up.experimentalEnabled ? up.tsoMode : "3");
         /* CPU/GPU clock sync + ADPF + dxgi.maxFrameLatency (strictly opt-in under ExperimentalEnabled=1). */

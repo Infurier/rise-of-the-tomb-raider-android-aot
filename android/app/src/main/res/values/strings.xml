@@ -188,26 +188,7 @@
     <string name="menu_experimental">Experimental</string>
     <string name="btn_open_experimental">Experimental (Phase 1)</string>
     <string name="label_exp_enabled">Experimental Overrides</string>
-    <string name="label_exp_ram">RAM Profile</string>
-    <string name="label_exp_vram">Max VRAM Cap</string>
-    <string name="label_exp_shared">Max Shared Memory</string>
-    <string name="label_exp_compiler">Compiler Threads</string>
-    <string name="label_exp_pipe_life">Track Pipeline Lifetime</string>
-    <string name="label_exp_mesa">Mesa Shader Cache</string>
-    <string name="label_exp_log_rt">Log FP16/32 RTs</string>
-    <string name="label_exp_tiler">Tiler Mode</string>
-    <string name="label_exp_relaxed">Relaxed Barriers</string>
-    <string name="label_exp_defrag">Memory Defrag</string>
     <string name="label_exp_chunk">DXVK Chunk Size</string>
-    <string name="label_exp_tu_algo">Turnip Autotune</string>
-    <string name="label_exp_tu_gmem">Turnip Force GMEM</string>
-    <string name="label_exp_dxvk_log">DXVK Info Log (GPL)</string>
-    <string name="label_exp_gpl">DXVK Pipeline Library</string>
-    <string name="label_exp_af">Anisotropic Filter</string>
-    <string name="label_exp_lod">Sampler LOD Bias</string>
-    <string name="label_exp_cdyn">Cached Dyn Buffers</string>
-    <string name="label_exp_tess">Tessellation Override</string>
-    <string name="label_exp_hair">PureHair Override</string>
     <string name="label_exp_tso">AOT TSO Mode</string>
     <string name="label_exp_cpu_gpu_sync">CPU/GPU Sync + ADPF</string>
     <string name="label_exp_max_lat">Max Frame Latency</string>
@@ -240,7 +221,7 @@
     <string name="label_touch_haptic">Touch Haptics</string>
     <string name="label_tap_interact">Tap Empty = Interact (X)</string>
     <string name="btn_exp_reset">Reset Experimental Defaults</string>
-    <string name="exp_hint">Synced with %1$s\nWhen Experimental Overrides is Off, safe RAM-auto defaults are used (1536 MB on 6 GB, 2048 MB on 8 GB). External edits reload on resume.</string>
+    <string name="exp_hint">Synced with %1$s\nSafe RAM-auto defaults (1536 MB / 2 ct on 6 GB, 2048 MB / 3 ct on 8 GB, 512 MB Mesa cache, Tessellation &amp; PureHair off) are always active. External edits reload on resume.</string>
     <string name="exp_reset_done">Experimental preferences reset to safe defaults.</string>
     <string name="exp_auto">Auto</string>
 </resources>
