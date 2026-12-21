@@ -9,7 +9,7 @@ import java.util.Set;
 
 // Unit tests for trimmed UserPrefs: verifies defaults, graceful ignoring of
 // removed legacy keys on load, stripping on save, exact key set
-// (7 experimental + 16 control keys), and safe fallback/clamping.
+// (7 experimental + 16 control + 5 culling keys), and safe fallback/clamping.
 //
 // Compile & run with android.jar on the classpath:
 //   javac -cp <android.jar> -d /tmp/upt android/app/src/main/java/com/rottr/android/UserPrefs.java tests/TestUserPrefs.java
@@ -120,7 +120,8 @@ public class TestUserPrefs {
                     "CameraPitchScale", "CameraDeadzoneDp", "TrackpadAccel",
                     "GyroMode", "GyroSensX", "GyroSensY", "GyroDeadzone",
                     "TouchPreset", "AlwaysShowWeapons", "AimToggle",
-                    "TouchHapticStrength", "TapAnywhereInteract"
+                    "TouchHapticStrength", "TapAnywhereInteract",
+                    "CullBindDedup", "CullShadowCap", "CullDistantGeo", "CullMinIndices", "CullOcclusionMode"
             ));
             Set<String> actual = keysOf(saved);
             check(expected.equals(actual), "saved keys mismatch: actual=" + actual);
@@ -156,6 +157,11 @@ public class TestUserPrefs {
             check("3".equals(d.tsoMode), "default TsoMode=3");
             check(!d.cpuGpuSync, "default CpuGpuSync=false");
             check("auto".equals(d.maxFrameLatency), "default MaxFrameLatency=auto");
+            check(d.cullBindDedup, "default CullBindDedup=true");
+            check("off".equals(d.cullShadowCap), "default CullShadowCap=off");
+            check("off".equals(d.cullDistantGeo), "default CullDistantGeo=off");
+            check("off".equals(d.cullMinIndices), "default CullMinIndices=off");
+            check("off".equals(d.cullOcclusionMode), "default CullOcclusionMode=off");
         } finally {
             f.delete();
             tmpDir.delete();
@@ -164,6 +170,6 @@ public class TestUserPrefs {
             System.out.println(fails + " FAILURES");
             System.exit(1);
         }
-        System.out.println("UserPrefs OK (7 experimental + 16 control keys, 17 legacy keys stripped)");
+        System.out.println("UserPrefs OK (7 experimental + 16 control + 5 culling keys, 17 legacy keys stripped)");
     }
 }

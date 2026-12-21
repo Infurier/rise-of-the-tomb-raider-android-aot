@@ -39,6 +39,13 @@ import java.nio.charset.StandardCharsets;
  *   TouchHapticStrength   = 0.0 | 0.25 | 0.5 | 0.75            (default 0.5)
  *   TapAnywhereInteract   = 0 | 1                              (default 1)
  *
+ * Culling keys (always active, dedicated Culling tab beside Experimental):
+ *   CullBindDedup         = 0 | 1                              (default 1 -> D3D11 shadow cache + GS/HS/DS deferral)
+ *   CullShadowCap         = off | medium | low                 (default off -> ShadowQuality/SoftShadowQuality cap)
+ *   CullDistantGeo        = off | foliage | lod | both         (default off -> DynamicFoliage/LevelOfDetail cap)
+ *   CullMinIndices        = off | 18 | 36 | 72 | 120           (default off -> skip tiny 1-instance draws >6 indices)
+ *   CullOcclusionMode     = off | skip_pred                    (default off -> skip SetPredication stalls)
+ *
  * Safe RAM-auto defaults (VRAM, shared memory, compiler threads, pipeline lifetime,
  * Tessellation=0, TressFX=0) are baked permanently in native.
  */
@@ -60,6 +67,10 @@ final class UserPrefs {
     static final float[] GYRO_DZ_OPTIONS = {0.0f, 0.0002f, 0.0005f, 0.0010f, 0.0020f};
     static final String[] TOUCH_PRESETS = {"default", "claw_3f"};
     static final float[] HAPTIC_OPTIONS = {0.0f, 0.25f, 0.50f, 0.75f};
+    static final String[] CULL_SHADOW_OPTIONS = {"off", "medium", "low"};
+    static final String[] CULL_GEO_OPTIONS = {"off", "foliage", "lod", "both"};
+    static final String[] CULL_MIN_IDX_OPTIONS = {"off", "18", "36", "72", "120"};
+    static final String[] CULL_OCC_OPTIONS = {"off", "skip_pred"};
 
     boolean experimentalEnabled = false;
     String tuAutotuneAlgo = "profiled";
@@ -84,6 +95,11 @@ final class UserPrefs {
     boolean aimToggle = false;
     float touchHapticStrength = 0.50f;
     boolean tapAnywhereInteract = true;
+    boolean cullBindDedup = true;
+    String cullShadowCap = "off";
+    String cullDistantGeo = "off";
+    String cullMinIndices = "off";
+    String cullOcclusionMode = "off";
 
     static File fileIn(File userDir) {
         return new File(userDir, FILE_NAME);
@@ -233,6 +249,21 @@ final class UserPrefs {
             case "TapAnywhereInteract":
                 tapAnywhereInteract = parseBool(value, true);
                 break;
+            case "CullBindDedup":
+                cullBindDedup = parseBool(value, true);
+                break;
+            case "CullShadowCap":
+                cullShadowCap = pick(value, CULL_SHADOW_OPTIONS, "off");
+                break;
+            case "CullDistantGeo":
+                cullDistantGeo = pick(value, CULL_GEO_OPTIONS, "off");
+                break;
+            case "CullMinIndices":
+                cullMinIndices = pick(value, CULL_MIN_IDX_OPTIONS, "off");
+                break;
+            case "CullOcclusionMode":
+                cullOcclusionMode = pick(value, CULL_OCC_OPTIONS, "off");
+                break;
             default:
                 break;
         }
@@ -283,7 +314,13 @@ final class UserPrefs {
              + "# Light touch button haptic feedback: 0.0 | 0.25 | 0.50 | 0.75\n"
              + "TouchHapticStrength=" + String.format(java.util.Locale.ROOT, "%.2f", touchHapticStrength) + "\n"
              + "# Clean empty-space tap (<=200 ms, <=12 dp, not aiming/firing) sends 100 ms X pulse (0 | 1)\n"
-             + "TapAnywhereInteract=" + (tapAnywhereInteract ? "1" : "0") + "\n";
+             + "TapAnywhereInteract=" + (tapAnywhereInteract ? "1" : "0") + "\n\n"
+             + "# Culling tab options (dedicated tab beside Experimental)\n"
+             + "CullBindDedup=" + (cullBindDedup ? "1" : "0") + "\n"
+             + "CullShadowCap=" + cullShadowCap + "\n"
+             + "CullDistantGeo=" + cullDistantGeo + "\n"
+             + "CullMinIndices=" + cullMinIndices + "\n"
+             + "CullOcclusionMode=" + cullOcclusionMode + "\n";
     }
 
     boolean save(File file) {
@@ -330,6 +367,11 @@ final class UserPrefs {
         i.putExtra("touch_aim_toggle", aimToggle);
         i.putExtra("touch_haptic", touchHapticStrength);
         i.putExtra("touch_tap_interact", tapAnywhereInteract);
+        i.putExtra("cull_bind_dedup", cullBindDedup);
+        i.putExtra("cull_shadow_cap", cullShadowCap);
+        i.putExtra("cull_distant_geo", cullDistantGeo);
+        i.putExtra("cull_min_idx", cullMinIndices);
+        i.putExtra("cull_occ_mode", cullOcclusionMode);
     }
 
     static UserPrefs fromIntent(Intent in, File prefsFile) {
@@ -358,6 +400,11 @@ final class UserPrefs {
         if (in.hasExtra("touch_aim_toggle")) p.aimToggle = in.getBooleanExtra("touch_aim_toggle", p.aimToggle);
         if (in.hasExtra("touch_haptic")) p.touchHapticStrength = Math.max(0.0f, Math.min(0.75f, in.getFloatExtra("touch_haptic", p.touchHapticStrength)));
         if (in.hasExtra("touch_tap_interact")) p.tapAnywhereInteract = in.getBooleanExtra("touch_tap_interact", p.tapAnywhereInteract);
+        if (in.hasExtra("cull_bind_dedup")) p.cullBindDedup = in.getBooleanExtra("cull_bind_dedup", p.cullBindDedup);
+        if (in.hasExtra("cull_shadow_cap")) p.cullShadowCap = pick(in.getStringExtra("cull_shadow_cap"), CULL_SHADOW_OPTIONS, p.cullShadowCap);
+        if (in.hasExtra("cull_distant_geo")) p.cullDistantGeo = pick(in.getStringExtra("cull_distant_geo"), CULL_GEO_OPTIONS, p.cullDistantGeo);
+        if (in.hasExtra("cull_min_idx")) p.cullMinIndices = pick(in.getStringExtra("cull_min_idx"), CULL_MIN_IDX_OPTIONS, p.cullMinIndices);
+        if (in.hasExtra("cull_occ_mode")) p.cullOcclusionMode = pick(in.getStringExtra("cull_occ_mode"), CULL_OCC_OPTIONS, p.cullOcclusionMode);
         return p;
     }
 
@@ -380,6 +427,7 @@ final class UserPrefs {
                 + ", aw=" + alwaysShowWeapons
                 + ", aimTgl=" + aimToggle
                 + ", hap=" + touchHapticStrength
-                + ", tapX=" + tapAnywhereInteract + "}";
+                + ", tapX=" + tapAnywhereInteract
+                + ", cull=" + (cullBindDedup ? 1 : 0) + "/" + cullShadowCap + "/" + cullDistantGeo + "/" + cullMinIndices + "/" + cullOcclusionMode + "}";
     }
 }

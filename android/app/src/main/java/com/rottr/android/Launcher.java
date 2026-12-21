@@ -119,7 +119,7 @@ public class Launcher extends Activity {
     private final List<List<Button>> pageButtons = new ArrayList<>();
     private final java.util.Map<Button, java.util.function.IntConsumer> cyclers =
             new java.util.IdentityHashMap<>();
-    private final Button[] rememberedPageFocus = new Button[4];
+    private final Button[] rememberedPageFocus = new Button[5];
     private Button focusedButton;
     private boolean focusInPanel;
     private View padEditorRoot;
@@ -127,6 +127,7 @@ public class Launcher extends Activity {
     private long lastNavTime;
     private IceRow presetBtn, resBtn, aaBtn, motionBlurBtn, dofBtn, fpsBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private IceRow openExpBtn, expEnabledBtn, expTuAlgoBtn, expMesaCacheBtn, expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn, expResetBtn;
+    private IceRow openCullBtn, cullBindBtn, cullShadowBtn, cullGeoBtn, cullMinIdxBtn, cullOccBtn, cullResetBtn;
     private IceRow camModeBtn, exploreSensBtn, aimSensBtn, camSmoothBtn, pitchScaleBtn, camDzBtn, tpAccelBtn;
     private IceRow gyroModeBtn, gyroSensXBtn, gyroSensYBtn, gyroDzBtn;
     private IceRow touchPresetBtn, alwaysWeaponsBtn, aimToggleBtn, hapticBtn, tapInteractBtn;
@@ -541,6 +542,33 @@ public class Launcher extends Activity {
             r.invalidate();
         }
         expEnabledBtn.invalidate();
+        if (cullBindBtn != null) {
+            String bd = getString(up.cullBindDedup ? R.string.hud_on : R.string.hud_off);
+            cullBindBtn.valueText = bd;
+            cullBindBtn.valueSprite = up.cullBindDedup ? "val_on" : "val_off";
+            cullBindBtn.setText(getString(R.string.label_cull_bind) + ": " + bd);
+
+            cullShadowBtn.valueText = up.cullShadowCap;
+            cullShadowBtn.valueSprite = null;
+            cullShadowBtn.liveValue = true;
+            cullShadowBtn.setText(getString(R.string.label_cull_shadow) + ": " + up.cullShadowCap);
+
+            cullGeoBtn.valueText = up.cullDistantGeo;
+            cullGeoBtn.valueSprite = null;
+            cullGeoBtn.liveValue = true;
+            cullGeoBtn.setText(getString(R.string.label_cull_geo) + ": " + up.cullDistantGeo);
+
+            cullMinIdxBtn.valueText = up.cullMinIndices;
+            cullMinIdxBtn.valueSprite = null;
+            cullMinIdxBtn.liveValue = true;
+            cullMinIdxBtn.setText(getString(R.string.label_cull_min_idx) + ": " + up.cullMinIndices);
+
+            cullOccBtn.valueText = up.cullOcclusionMode;
+            cullOccBtn.valueSprite = null;
+            cullOccBtn.liveValue = true;
+            cullOccBtn.setText(getString(R.string.label_cull_occ) + ": " + up.cullOcclusionMode);
+            for (IceRow r : new IceRow[]{cullBindBtn, cullShadowBtn, cullGeoBtn, cullMinIdxBtn, cullOccBtn}) r.invalidate();
+        }
         if (camModeBtn != null) {
             boolean tp = "mouse_trackpad".equals(up.cameraMode);
             String cmLbl = getString(tp ? R.string.cam_mode_trackpad : R.string.cam_mode_stick);
@@ -1023,7 +1051,7 @@ public class Launcher extends Activity {
     private static final int ICE_DIM = Color.rgb(178, 194, 208);
     private static final int CREAM = ICE;
     private static final int CREAM_DIM = ICE_DIM;
-    private static final int CAT_GRAPHICS = 0, CAT_CONTROLS = 1, CAT_OPTIONS = 2, CAT_EXPERIMENTAL = 3;
+    private static final int CAT_GRAPHICS = 0, CAT_CONTROLS = 1, CAT_OPTIONS = 2, CAT_EXPERIMENTAL = 3, CAT_CULLING = 4;
     private static final int NAV_NONE = 0, NAV_UP = 1, NAV_DOWN = 2, NAV_LEFT = 3, NAV_RIGHT = 4;
     private static final int MODE_NONE = 0, MODE_CHEV = 1, MODE_ARROW = 2, MODE_TOGGLE = 3, MODE_RIGHT = 4;
 
@@ -1442,7 +1470,7 @@ public class Launcher extends Activity {
             // Teko heading in the concept header's exact slot (same icon
             // column, Options still centred over its LB/RB strip); the
             // concept header sprite is only the font-failure fallback.
-            android.graphics.Bitmap hdr = fontLauncher == null && enSprites && idx != CAT_EXPERIMENTAL
+            android.graphics.Bitmap hdr = fontLauncher == null && enSprites && idx != CAT_EXPERIMENTAL && idx != CAT_CULLING
                     ? ice(idx == CAT_GRAPHICS ? "hdr_graphics"
                     : idx == CAT_CONTROLS ? "hdr_controls" : "hdr_options") : null;
             android.graphics.Bitmap hdrIcon = fontLauncher != null && !opt
@@ -1464,7 +1492,8 @@ public class Launcher extends Activity {
             headerStrip.setVisibility(opt && enSprites ? View.VISIBLE : View.GONE);
             panelTitle.setText(idx == CAT_GRAPHICS ? R.string.menu_graphics
                     : idx == CAT_CONTROLS ? R.string.menu_controls
-                    : idx == CAT_EXPERIMENTAL ? R.string.menu_experimental : R.string.menu_options);
+                    : idx == CAT_EXPERIMENTAL ? R.string.menu_experimental
+                    : idx == CAT_CULLING ? R.string.menu_culling : R.string.menu_options);
             if (fontLauncher != null) {
                 FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, px(96));
@@ -1503,8 +1532,8 @@ public class Launcher extends Activity {
     }
 
     private void switchSection(int dir) {
-        int next = openCat < 0 ? (dir > 0 ? CAT_GRAPHICS : CAT_EXPERIMENTAL)
-                : (openCat + dir + 4) % 4;
+        int next = openCat < 0 ? (dir > 0 ? CAT_GRAPHICS : CAT_CULLING)
+                : (openCat + dir + 5) % 5;
         openCategory(next);
     }
 
@@ -1911,6 +1940,19 @@ public class Launcher extends Activity {
         manualPathBtn = featureButton(R.string.btn_manual_folder, v -> promptManualGamePath());
         unlinkFolderBtn = featureButton(R.string.btn_unlink_folder, v -> unlinkExternalFolder());
         openExpBtn = featureButton(R.string.btn_open_experimental, v -> openCategory(CAT_EXPERIMENTAL));
+        openCullBtn = featureButton(R.string.btn_open_culling, v -> openCategory(CAT_CULLING));
+        cullBindBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cullBindDedup = !u.cullBindDedup; saveUserPrefs(); });
+        cullShadowBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cullShadowCap = UserPrefs.cycle(u.cullShadowCap, UserPrefs.CULL_SHADOW_OPTIONS, 1); saveUserPrefs(); });
+        cullGeoBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cullDistantGeo = UserPrefs.cycle(u.cullDistantGeo, UserPrefs.CULL_GEO_OPTIONS, 1); saveUserPrefs(); });
+        cullMinIdxBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cullMinIndices = UserPrefs.cycle(u.cullMinIndices, UserPrefs.CULL_MIN_IDX_OPTIONS, 1); saveUserPrefs(); });
+        cullOccBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.cullOcclusionMode = UserPrefs.cycle(u.cullOcclusionMode, UserPrefs.CULL_OCC_OPTIONS, 1); saveUserPrefs(); });
+        cullResetBtn = featureButton(R.string.btn_cull_reset, v -> {
+            UserPrefs u = prefsFile();
+            u.cullBindDedup = true; u.cullShadowCap = "off"; u.cullDistantGeo = "off";
+            u.cullMinIndices = "off"; u.cullOcclusionMode = "off";
+            saveUserPrefs();
+            showStatus(R.string.cull_reset_done);
+        });
         expEnabledBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.experimentalEnabled = !u.experimentalEnabled; saveUserPrefs(); });
         expTuAlgoBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.tuAutotuneAlgo = UserPrefs.cycle(u.tuAutotuneAlgo, UserPrefs.TU_ALGO_OPTIONS, 1); saveUserPrefs(); });
         expMesaCacheBtn = featureButton(0, v -> { UserPrefs u = prefsFile(); u.mesaShaderCacheMB = UserPrefs.cycle(u.mesaShaderCacheMB, UserPrefs.MESA_CACHE_OPTIONS, 1); saveUserPrefs(); });
@@ -2059,6 +2101,13 @@ public class Launcher extends Activity {
         setupRow(manualPathBtn, "ic_folder", null, R.string.btn_manual_folder, MODE_ARROW);
         setupRow(unlinkFolderBtn, "ic_trash", null, R.string.btn_unlink_folder, MODE_NONE);
         setupRow(openExpBtn, "ic_sliders", null, R.string.btn_open_experimental, MODE_ARROW);
+        setupRow(openCullBtn, "ic_chip", null, R.string.btn_open_culling, MODE_ARROW);
+        setupRow(cullBindBtn, "ic_chip", null, R.string.label_cull_bind, MODE_CHEV);
+        setupRow(cullShadowBtn, "ic_chip", null, R.string.label_cull_shadow, MODE_CHEV);
+        setupRow(cullGeoBtn, "ic_chip", null, R.string.label_cull_geo, MODE_CHEV);
+        setupRow(cullMinIdxBtn, "ic_chip", null, R.string.label_cull_min_idx, MODE_CHEV);
+        setupRow(cullOccBtn, "ic_chip", null, R.string.label_cull_occ, MODE_CHEV);
+        setupRow(cullResetBtn, "ic_chip", null, R.string.btn_cull_reset, MODE_NONE);
         setupRow(expEnabledBtn, "ic_sliders", null, R.string.label_exp_enabled, MODE_TOGGLE);
         setupRow(expTuAlgoBtn, "ic_chip", null, R.string.label_exp_tu_algo, MODE_CHEV);
         setupRow(expMesaCacheBtn, "ic_chip", null, R.string.label_exp_mesa_cache, MODE_CHEV);
@@ -2140,6 +2189,7 @@ public class Launcher extends Activity {
         LinearLayout pageOptions = categoryPage();
         addFeature(pageOptions, langBtn, 100, 10);
         addFeature(pageOptions, openExpBtn, 100, 10);
+        addFeature(pageOptions, openCullBtn, 100, 10);
         addFeature(pageOptions, importBtn, 100, 10);
         addFeature(pageOptions, manualPathBtn, 100, 10);
         addFeature(pageOptions, unlinkFolderBtn, 100, 10);
@@ -2211,6 +2261,20 @@ public class Launcher extends Activity {
         expHintView.setPadding(px(8), px(14), px(8), px(16));
         pageExp.addView(expHintView);
 
+        // Culling tab (beside Experimental): real bind dedup, engine-safe shadow/geo caps, opt-in draw/predication cull.
+        LinearLayout pageCull = categoryPage();
+        addFeature(pageCull, cullBindBtn, 96, 4);
+        addExpDesc(pageCull, R.string.desc_cull_bind);
+        addFeature(pageCull, cullShadowBtn, 96, 4);
+        addExpDesc(pageCull, R.string.desc_cull_shadow);
+        addFeature(pageCull, cullGeoBtn, 96, 4);
+        addExpDesc(pageCull, R.string.desc_cull_geo);
+        addFeature(pageCull, cullMinIdxBtn, 96, 4);
+        addExpDesc(pageCull, R.string.desc_cull_min_idx);
+        addFeature(pageCull, cullOccBtn, 96, 4);
+        addExpDesc(pageCull, R.string.desc_cull_occ);
+        addFeature(pageCull, cullResetBtn, 96, 10);
+
         // Left/right on the pad steps these rows; a tap/A is one step
         // forward, exactly as the old buttons behaved.
         cyclers.put(presetBtn, this::cyclePreset);
@@ -2240,6 +2304,11 @@ public class Launcher extends Activity {
         cyclers.put(expTsoBtn, d -> { UserPrefs u = prefsFile(); u.tsoMode = UserPrefs.cycle(u.tsoMode, UserPrefs.TSO_OPTIONS, d); saveUserPrefs(); });
         cyclers.put(expCpuGpuSyncBtn, d -> { UserPrefs u = prefsFile(); u.cpuGpuSync = !u.cpuGpuSync; saveUserPrefs(); });
         cyclers.put(expMaxLatBtn, d -> { UserPrefs u = prefsFile(); u.maxFrameLatency = UserPrefs.cycle(u.maxFrameLatency, UserPrefs.LATENCY_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(cullBindBtn, d -> { UserPrefs u = prefsFile(); u.cullBindDedup = !u.cullBindDedup; saveUserPrefs(); });
+        cyclers.put(cullShadowBtn, d -> { UserPrefs u = prefsFile(); u.cullShadowCap = UserPrefs.cycle(u.cullShadowCap, UserPrefs.CULL_SHADOW_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(cullGeoBtn, d -> { UserPrefs u = prefsFile(); u.cullDistantGeo = UserPrefs.cycle(u.cullDistantGeo, UserPrefs.CULL_GEO_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(cullMinIdxBtn, d -> { UserPrefs u = prefsFile(); u.cullMinIndices = UserPrefs.cycle(u.cullMinIndices, UserPrefs.CULL_MIN_IDX_OPTIONS, d); saveUserPrefs(); });
+        cyclers.put(cullOccBtn, d -> { UserPrefs u = prefsFile(); u.cullOcclusionMode = UserPrefs.cycle(u.cullOcclusionMode, UserPrefs.CULL_OCC_OPTIONS, d); saveUserPrefs(); });
 
         // Focus order, exactly the rows above. Disabled/hidden rows
         // (empty cache, no custom driver) are skipped live.
@@ -2248,7 +2317,7 @@ public class Launcher extends Activity {
                 touchBtn, camModeBtn, exploreSensBtn, aimSensBtn, camSmoothBtn, pitchScaleBtn,
                 camDzBtn, tpAccelBtn, gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn)));
         List<Button> optionRows = new ArrayList<>(java.util.Arrays.asList(
-                langBtn, openExpBtn, importBtn, manualPathBtn, unlinkFolderBtn, packBtn, importDrvBtn, removeDrvBtn));
+                langBtn, openExpBtn, openCullBtn, importBtn, manualPathBtn, unlinkFolderBtn, packBtn, importDrvBtn, removeDrvBtn));
         if (clearJitBtn != null) optionRows.add(clearJitBtn);
         optionRows.add(exportLogBtn);
         optionRows.add(copyLogBtn);
@@ -2256,6 +2325,8 @@ public class Launcher extends Activity {
         pageButtons.add(optionRows);
         pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
                 expEnabledBtn, expTuAlgoBtn, expMesaCacheBtn, expChunkBtn, expTsoBtn, expCpuGpuSyncBtn, expMaxLatBtn, expResetBtn)));
+        pageButtons.add(new ArrayList<>(java.util.Arrays.asList(
+                cullBindBtn, cullShadowBtn, cullGeoBtn, cullMinIdxBtn, cullOccBtn, cullResetBtn)));
 
         // Settings panel: same ice-glass slot as the menu, cyan header +
         // touch close (the pad uses B). Hidden until a section is opened.
@@ -2314,7 +2385,7 @@ public class Launcher extends Activity {
         headerHost.addView(closeBtn, closeLp);
         contentPanel.addView(headerHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, px(118)));
-        catPages = new View[]{pageGfx, pageControls, pageOptions, pageExp};
+        catPages = new View[]{pageGfx, pageControls, pageOptions, pageExp, pageCull};
         FrameLayout pageHost = new FrameLayout(this);
         for (View page : catPages) {
             ScrollView pageScroll = new ScrollView(this);

@@ -58,6 +58,7 @@ enum { NK_GENERIC = 1, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, N
        NK_SC_VS_CB1, NK_SC_PS_CB1, NK_SC_CS_CB1,
        NK_SC_GS_CB1, NK_SC_HS_CB1, NK_SC_DS_CB1,
        NK_SC_CS_UAV,
+       NK_SC_DII, NK_SC_PRED,
        NK_SC_LAST };
 enum { D_ADAPTER, D_ADAPTER1, D_ADAPTER2, D_ADAPTER3, D_OUTPUT, D_OUTPUT1 };
 
@@ -466,9 +467,28 @@ struct State {
     bool               ia_vb_valid[kVbSlots] = { };
     // Sparse telemetry (printed every 10 s when w64_log_enabled())
     uint64_t cb_tot = 0, cb_hit = 0, def_hit = 0, def_flush = 0, ia_tot = 0, ia_hit = 0;
+    uint64_t cull_draw_skip = 0, cull_pred_skip = 0;
+    int      opts_init = 0;
+    int      bind_dedup = 1;
+    uint32_t cull_min_idx = 0;
+    int      cull_skip_pred = 0;
 };
 static State g;
 static thread_local int32_t t_tid = 0;
+
+static inline void ensure_opts() {
+    if (__builtin_expect(g.opts_init, 1)) return;
+    g.opts_init = 1;
+    const char* bd = std::getenv("ROTTR_CULL_BIND_DEDUP");
+    if (bd && bd[0] == '0') g.bind_dedup = 0;
+    const char* mi = std::getenv("ROTTR_CULL_MIN_IDX");
+    if (mi && *mi) {
+        int v = std::atoi(mi);
+        if (v > 6 && v <= 10000) g.cull_min_idx = (uint32_t)v;
+    }
+    const char* oc = std::getenv("ROTTR_CULL_OCC");
+    if (oc && !std::strcmp(oc, "skip_pred")) g.cull_skip_pred = 1;
+}
 
 static inline int32_t cur_tid() {
 #ifdef __ANDROID__
@@ -551,12 +571,14 @@ static bool is_imm(void* self) {
 
 static void log_report_if_due() {
     if (!w64_log_enabled()) return;
-    if (g.cb_tot == 0 && g.ia_tot == 0) return;
-    w64_log_error("[com-cache] cb-skip=%llu/%llu (def-skip=%llu def-flush=%llu) ia-skip=%llu/%llu",
+    if (g.cb_tot == 0 && g.ia_tot == 0 && g.cull_draw_skip == 0 && g.cull_pred_skip == 0) return;
+    w64_log_error("[com-cache] cb-skip=%llu/%llu (def-skip=%llu def-flush=%llu) ia-skip=%llu/%llu draw-cull=%llu pred-skip=%llu",
                   (unsigned long long)g.cb_hit, (unsigned long long)g.cb_tot,
                   (unsigned long long)g.def_hit, (unsigned long long)g.def_flush,
-                  (unsigned long long)g.ia_hit, (unsigned long long)g.ia_tot);
+                  (unsigned long long)g.ia_hit, (unsigned long long)g.ia_tot,
+                  (unsigned long long)g.cull_draw_skip, (unsigned long long)g.cull_pred_skip);
     g.cb_tot = g.cb_hit = g.def_hit = g.def_flush = g.ia_tot = g.ia_hit = 0;
+    g.cull_draw_skip = g.cull_pred_skip = 0;
 }
 } // namespace sc
 
@@ -565,7 +587,22 @@ extern "C" void hp_sc_call(int kind, void* self, uint64_t fn,
     using Fn4 = void (*)(void*, uint64_t, uint64_t, uint64_t);
     using Fn6 = void (*)(void*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
     using Fn1 = void (*)(void*);
-    if (__builtin_expect(!self || !sc::is_imm(self), 0)) {
+    sc::ensure_opts();
+    if (kind == NK_SC_DII) {
+        uint32_t idx_cnt = (uint32_t)a1, inst_cnt = (uint32_t)a2;
+        if (sc::g.cull_min_idx > 0 && inst_cnt == 1 && idx_cnt > 6 && idx_cnt < sc::g.cull_min_idx) {
+            sc::g.cull_draw_skip++;
+            return;
+        }
+        reinterpret_cast<Fn6>(fn)(self, a1, a2, a3, a4, a5);
+        return;
+    }
+    if (kind == NK_SC_PRED) {
+        if (sc::g.cull_skip_pred) { sc::g.cull_pred_skip++; return; }
+        reinterpret_cast<Fn4>(fn)(self, a1, a2, a3);
+        return;
+    }
+    if (__builtin_expect(!sc::g.bind_dedup || !self || !sc::is_imm(self), 0)) {
         if (kind == NK_SC_IA_VB || kind >= NK_SC_VS_CB1)
             reinterpret_cast<Fn6>(fn)(self, a1, a2, a3, a4, a5);
         else if (kind == NK_SC_CLEAR)
@@ -866,12 +903,12 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext::ClearUnorderedAccessViewFloat), NK_REG4 },
         { vidx(&ID3D11DeviceContext::GenerateMips), NK_REG4 },
         { vidx(&ID3D11DeviceContext::ClearState), NK_SC_CLEAR },
-        { vidx(&ID3D11DeviceContext::SetPredication), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::SetPredication), NK_SC_PRED },
         { vidx(&ID3D11DeviceContext::SOSetTargets), NK_REG4 },
         { vidx(&ID3D11DeviceContext::CopyStructureCount), NK_REG4 },
         { vidx(&ID3D11DeviceContext::Map), NK_REG8 },
         { vidx(&ID3D11DeviceContext::IASetVertexBuffers), NK_SC_IA_VB },
-        { vidx(&ID3D11DeviceContext::DrawIndexedInstanced), NK_REG8 },
+        { vidx(&ID3D11DeviceContext::DrawIndexedInstanced), NK_SC_DII },
         { vidx(&ID3D11DeviceContext::DrawInstanced), NK_REG8 },
         { vidx(&ID3D11DeviceContext::UpdateSubresource), NK_REG8 },
         { vidx(&ID3D11DeviceContext1::UpdateSubresource1), NK_REG8 },

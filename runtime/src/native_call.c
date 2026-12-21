@@ -30,7 +30,7 @@ int32_t hp_dxgi_create_factory(uint32_t flags, const void *riid, void **out);
 void hp_swapchain_desc_log(void *sc, const char *when);                /* gfx/hp_d3d11.cpp */
 
 enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16,
-       NK_SC_FIRST = 60, NK_SC_IA_VB = 71, NK_SC_VS_CB1 = 74, NK_SC_CS_UAV = 80, NK_SC_LAST = 81 };
+       NK_SC_FIRST = 60, NK_SC_IA_VB = 71, NK_SC_VS_CB1 = 74, NK_SC_CS_UAV = 80, NK_SC_DII = 81, NK_SC_PRED = 82, NK_SC_LAST = 83 };
 
 /* ---- the native images: code ranges (call targets), whole ranges (vtables) ----
  * dxvk-modern-v2 (CI #36 device crash): this used to register ONLY

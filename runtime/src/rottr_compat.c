@@ -163,6 +163,31 @@ void rottr_apply_gfx_preset(const char *preset, int sw, int sh)
         mf = fopen(cmarker, "wb");
         if (mf) { fputs(cwant, mf); fclose(mf); }
     }
+    /* cull-tab-v1: engine-safe shadow-atlas and distant-geometry/foliage caps.
+     * Writes through ROTTR's real registry keys so UVs/cascades stay valid,
+     * and restores the active preset values cleanly when reset to "off". */
+    const char *cs = getenv("ROTTR_CULL_SHADOW_CAP");
+    const char *cg = getenv("ROTTR_CULL_DISTANT_GEO");
+    if (!cs || (strcmp(cs, "medium") && strcmp(cs, "low"))) cs = "off";
+    if (!cg || (strcmp(cg, "foliage") && strcmp(cg, "lod") && strcmp(cg, "both"))) cg = "off";
+    char umarker[1400], uwant[96], uhave[96] = "";
+    snprintf(umarker, sizeof umarker, "%s/.gfx_cull_v1", w64_userdir);
+    snprintf(uwant, sizeof uwant, "gfx-cull-v1:sh=%s,geo=%s\n", cs, cg);
+    mf = fopen(umarker, "rb");
+    if (mf) { size_t n = fread(uhave, 1, sizeof uhave - 1, mf); uhave[n] = 0; fclose(mf); }
+    if (applied || strcmp(uhave, uwant) != 0) {
+        uint32_t sh_q = t[3].v[col], sh_s = t[4].v[col], fol = t[5].v[col], lod = t[2].v[col];
+        if (!strcmp(cs, "medium")) { if (sh_q > 1) sh_q = 1; sh_s = 0; }
+        else if (!strcmp(cs, "low")) { sh_q = 0; sh_s = 0; }
+        if (!strcmp(cg, "foliage") || !strcmp(cg, "both")) fol = 0;
+        if (!strcmp(cg, "lod") || !strcmp(cg, "both")) lod = 0;
+        w64_reg_force(k, "ShadowQuality", 4, &sh_q, 4);
+        w64_reg_force(k, "SoftShadowQuality", 4, &sh_s, 4);
+        w64_reg_force(k, "DynamicFoliage", 4, &fol, 4);
+        w64_reg_force(k, "LevelOfDetail", 4, &lod, 4);
+        mf = fopen(umarker, "wb");
+        if (mf) { fputs(uwant, mf); fclose(mf); }
+    }
     uint32_t w = (uint32_t)sw, h = (uint32_t)sh, mod = 1000;
     w64_reg_force(k, "FullscreenWidth", 4, &w, 4);
     w64_reg_force(k, "FullscreenHeight", 4, &h, 4);

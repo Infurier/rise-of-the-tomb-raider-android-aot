@@ -844,6 +844,11 @@ public class RottrActivity extends SDLActivity {
         /* CPU/GPU clock sync + ADPF + dxgi.maxFrameLatency (strictly opt-in under ExperimentalEnabled=1). */
         nativeSetenv("ROTTR_CPU_GPU_SYNC", (up.experimentalEnabled && up.cpuGpuSync) ? "1" : "0");
         nativeSetenv("ROTTR_MAX_FRAME_LATENCY", up.maxFrameLatency);
+        nativeSetenv("ROTTR_CULL_BIND_DEDUP", up.cullBindDedup ? "1" : "0");
+        nativeSetenv("ROTTR_CULL_SHADOW_CAP", up.cullShadowCap);
+        nativeSetenv("ROTTR_CULL_DISTANT_GEO", up.cullDistantGeo);
+        nativeSetenv("ROTTR_CULL_MIN_IDX", "off".equals(up.cullMinIndices) ? "0" : up.cullMinIndices);
+        nativeSetenv("ROTTR_CULL_OCC", up.cullOcclusionMode);
         /* dual-dxvk-v1: each backend keeps its own cache location and env
          * name; 1.9 uses the same paths as the main branch. */
         File dxvkCache;

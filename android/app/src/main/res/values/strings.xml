@@ -201,6 +201,20 @@
     <string name="desc_exp_cpu_gpu_sync">Enables zero-spin sleep for frame caps, ANativeWindow_setFrameRate display cadence hints, and Android ADPF (APerformanceHintSession) frame deadlines. Helps hold locked 30/40/60 FPS with cooler, steadier clocks.</string>
     <string name="label_exp_max_lat">Max Frame Latency</string>
     <string name="desc_exp_max_lat">Sets dxgi.maxFrameLatency (frames queued ahead of the GPU). Auto: DXVK default. 1: lowest input lag and coolest at locked FPS caps. 2: overlaps CPU frame N+1 with GPU frame N for higher uncapped FPS.</string>
+    <string name="menu_culling">Culling</string>
+    <string name="btn_open_culling">Culling</string>
+    <string name="label_cull_bind">Bind Deduplication</string>
+    <string name="desc_cull_bind">High ROI (safe default On). Shadow-caches identical D3D11 constant-buffer and IA binds and defers GS/HS/DS constant buffers while those stages are NULL. Cuts redundant DXVK COM calls in heavy hubs.</string>
+    <string name="label_cull_shadow">Shadow Atlas Cap</string>
+    <string name="desc_cull_shadow">Engine-safe shadow cap via ROTTR registry (updates UVs and cascades cleanly). off: preset default. medium: caps ShadowQuality=1 and SoftShadowQuality=0. low: ShadowQuality=0 and SoftShadowQuality=0.</string>
+    <string name="label_cull_geo">Distant Geometry Cap</string>
+    <string name="desc_cull_geo">Engine-safe distant caster and foliage culling via ROTTR registry (zero broken silhouettes). off: preset default. foliage: DynamicFoliage=0. lod: LevelOfDetail=0. both: sets both to 0.</string>
+    <string name="label_cull_min_idx">Small-Draw Culling</string>
+    <string name="desc_cull_min_idx">Opt-in heuristic (risky). Skips single-instance DrawIndexedInstanced calls with 7 to N-1 indices (fullscreen 3/6-index quads are always kept). Higher values may drop tiny props, fences, or decals.</string>
+    <string name="label_cull_occ">Occlusion Throttle</string>
+    <string name="desc_cull_occ">Opt-in query throttle. off: normal D3D11 predication. skip_pred: ignores SetPredication conditional-render stalls (may draw slightly more occluded geometry).</string>
+    <string name="btn_cull_reset">Reset Culling Defaults</string>
+    <string name="cull_reset_done">Culling defaults restored.</string>
     <string name="label_cam_mode">Camera Look Mode</string>
     <string name="cam_mode_stick">Virtual Stick</string>
     <string name="cam_mode_trackpad">Mouse Trackpad</string>
