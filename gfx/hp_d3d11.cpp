@@ -100,6 +100,7 @@ static unsigned long g_frame;
 static unsigned g_draw_no;
 /* HUD frame stats: real (non-TEST) presents, EMA frame interval, last present time. */
 static std::atomic<uint64_t> g_hud_frames{0}, g_hud_interval_us{0}, g_hud_last_ns{0};
+static std::atomic<uint64_t> g_hud_cpu_us{0}, g_hud_dxvk_us{0}, g_hud_max_us{0};
 static int g_tr_first = -1, g_tr_last = -1;
 static bool trace_on() {
     static int on = -1;
@@ -906,6 +907,18 @@ extern "C" void hp_frame_stats(uint64_t* frames, uint64_t* interval_us, int64_t*
     uint64_t last = g_hud_last_ns.load(std::memory_order_relaxed);
     *age_ms = last ? (int64_t)((mono_ns() - last) / 1000000ull) : -1;
 }
+/* Extended HUD telemetry (always-on, zero per-frame alloc/lock): EMA cpu-record
+ * & dxvk-present wait (us), peak frame time since last poll (us, reset on read),
+ * and cumulative COM/HLE call counters. */
+extern "C" void hp_frame_stats_ext(uint64_t* cpu_us, uint64_t* dxvk_us, uint64_t* max_us,
+                                   uint64_t* com_total, uint64_t* hle_total) {
+    *cpu_us = g_hud_cpu_us.load(std::memory_order_relaxed);
+    *dxvk_us = g_hud_dxvk_us.load(std::memory_order_relaxed);
+    *max_us = g_hud_max_us.exchange(0, std::memory_order_relaxed);
+    *com_total = (uint64_t)(__atomic_load_n(&g_perf_com_fast, __ATOMIC_RELAXED)
+                          + __atomic_load_n(&g_perf_com_generic, __ATOMIC_RELAXED));
+    *hle_total = (uint64_t)__atomic_load_n(&g_perf_hle, __ATOMIC_RELAXED);
+}
 extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t sync, uint32_t flags, const void* params) {
     static int sync_ovr = -2;
     if (sync_ovr == -2) { const char* e = getenv("HP_SYNC_INTERVAL"); sync_ovr = e && *e ? atoi(e) : -1; }
@@ -931,11 +944,26 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     if (!(flags & DXGI_PRESENT_TEST)) {
         static uint64_t adpf_prev3 = 0;
         uint64_t gate_ns = pf1 - pf0;
+        uint64_t dxvk_ns = pf2 - pf1;
         uint64_t pace_ns = pf3 - pf2;
         if (adpf_prev3 && pf3 > adpf_prev3 && gate_ns <= 50000000ull) {
             uint64_t total_ns = pf3 - adpf_prev3;
             if (total_ns <= 250000000ull && total_ns > gate_ns + pace_ns) {
                 adpf_report_frame(adpf_prev3, total_ns, total_ns - gate_ns - pace_ns);
+            }
+            if (total_ns < 2000000000ull) {
+                uint64_t dx_us = dxvk_ns / 1000ull;
+                uint64_t cp_us = (total_ns > gate_ns + dxvk_ns + pace_ns)
+                    ? (total_ns - gate_ns - dxvk_ns - pace_ns) / 1000ull : 0;
+                uint64_t prev_dx = g_hud_dxvk_us.load(std::memory_order_relaxed);
+                uint64_t prev_cp = g_hud_cpu_us.load(std::memory_order_relaxed);
+                g_hud_dxvk_us.store(prev_dx ? (uint64_t)((int64_t)prev_dx + ((int64_t)dx_us - (int64_t)prev_dx) / 8) : dx_us,
+                                    std::memory_order_relaxed);
+                g_hud_cpu_us.store(prev_cp ? (uint64_t)((int64_t)prev_cp + ((int64_t)cp_us - (int64_t)prev_cp) / 8) : cp_us,
+                                   std::memory_order_relaxed);
+                uint64_t ft_us = total_ns / 1000ull;
+                uint64_t cur_mx = g_hud_max_us.load(std::memory_order_relaxed);
+                while (ft_us > cur_mx && !g_hud_max_us.compare_exchange_weak(cur_mx, ft_us, std::memory_order_relaxed)) {}
             }
         }
         adpf_prev3 = pf3;

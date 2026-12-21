@@ -514,6 +514,8 @@ JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativeTap(JNIEnv *en
 extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out) __attribute__((weak));
 extern uint64_t hp_native_present_count(void) __attribute__((weak));
 extern void hp_frame_stats(uint64_t *frames, uint64_t *interval_us, int64_t *age_ms) __attribute__((weak));
+extern void hp_frame_stats_ext(uint64_t *cpu_us, uint64_t *dxvk_us, uint64_t *max_us,
+                               uint64_t *com_total, uint64_t *hle_total) __attribute__((weak));
 
 JNIEXPORT jlongArray JNICALL Java_com_rottr_android_RottrActivity_nativeBootStats(JNIEnv *env, jclass cls)
 {
@@ -616,19 +618,25 @@ static int gpu_busy_percent(void)
 
 extern void rottr_winfg_stats(uint64_t *input, uint64_t *output, int *state);
 /* HUD stats: {frames, EMA frame interval us, age of last present ms, GPU busy % (-1 = n/a),
- * winfg-v1 measured input presents, measured output presents, FG state 0/1/2} */
+ * winfg-v1 measured input presents, measured output presents, FG state 0/1/2,
+ * cpu-record EMA us, dxvk-present wait EMA us, peak frame us since last poll,
+ * cumulative COM calls, cumulative HLE calls} */
 JNIEXPORT jlongArray JNICALL Java_com_rottr_android_RottrActivity_nativeHudStats(JNIEnv *env, jclass cls)
 {
     (void)cls;
     uint64_t frames = 0, interval_us = 0;
     int64_t age_ms = -1;
     if (hp_frame_stats) hp_frame_stats(&frames, &interval_us, &age_ms);
+    uint64_t cpu_us = 0, dxvk_us = 0, max_us = 0, com_total = 0, hle_total = 0;
+    if (hp_frame_stats_ext) hp_frame_stats_ext(&cpu_us, &dxvk_us, &max_us, &com_total, &hle_total);
     uint64_t fg_in = 0, fg_out = 0; int fg_state = 0;
     rottr_winfg_stats(&fg_in, &fg_out, &fg_state);
-    jlong vals[7] = { (jlong)frames, (jlong)interval_us, (jlong)age_ms, (jlong)gpu_busy_percent(),
-                      (jlong)fg_in, (jlong)fg_out, (jlong)fg_state };
-    jlongArray out = (*env)->NewLongArray(env, 7);
-    if (out) (*env)->SetLongArrayRegion(env, out, 0, 7, vals);
+    jlong vals[12] = { (jlong)frames, (jlong)interval_us, (jlong)age_ms, (jlong)gpu_busy_percent(),
+                       (jlong)fg_in, (jlong)fg_out, (jlong)fg_state,
+                       (jlong)cpu_us, (jlong)dxvk_us, (jlong)max_us,
+                       (jlong)com_total, (jlong)hle_total };
+    jlongArray out = (*env)->NewLongArray(env, 12);
+    if (out) (*env)->SetLongArrayRegion(env, out, 0, 12, vals);
     return out;
 }
 
