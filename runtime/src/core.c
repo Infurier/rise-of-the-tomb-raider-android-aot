@@ -1044,6 +1044,7 @@ static void *watchdog(void *arg)
                 (unsigned long long)((now - t0) / 1000000000ull), now_p, rd, mb, dat, ab,
                 ex, miss, ciok, cird, svrd, rdms, nullwaits, invalid);
             hle_top_report(now_p != 0);
+            { extern void w64_com_top_report(void); w64_com_top_report(); }
             if (nullwaits != last_nullwaits) {
                 last_nullwaits = nullwaits;
                 w64_log_error("[wait] fix-v1 NULL-handle waits=%llu by caller: %s", nullwaits, callers);

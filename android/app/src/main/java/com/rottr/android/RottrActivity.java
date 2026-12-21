@@ -813,6 +813,7 @@ public class RottrActivity extends SDLActivity {
         UserPrefs up = UserPrefs.fromIntent(in, UserPrefs.fileIn(user));
         nativeSetenv("ROTTR_EXP_ENABLED", up.experimentalEnabled ? "1" : "0");
         nativeSetenv("ROTTR_TU_AUTOTUNE", up.tuAutotuneAlgo);
+        nativeSetenv("ROTTR_MESA_CACHE_MB", up.mesaShaderCacheMB);
         nativeSetenv("ROTTR_CHUNK_MB", up.dxvkChunkSizeMB);
         /* CPU track: SE64_JIT_TSO defaults safely to 3; cache.rs isolates -t{tso} cache files. */
         nativeSetenv("SE64_JIT_TSO", up.experimentalEnabled ? up.tsoMode : "3");

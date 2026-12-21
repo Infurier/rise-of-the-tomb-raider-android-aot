@@ -14,7 +14,8 @@ import java.nio.charset.StandardCharsets;
  *
  * Kept experimental keys (all other legacy keys are ignored on load and stripped on save):
  *   ExperimentalEnabled   = 0 | 1                              (default 0)
- *   TuAutotuneAlgo        = bandwidth | profiled | prefer_gmem (default bandwidth -> TU_AUTOTUNE_ALGO)
+ *   TuAutotuneAlgo        = profiled | prefer_sysmem | bandwidth (default profiled -> TU_AUTOTUNE_ALGO)
+ *   MesaShaderCacheMB     = 512 | 1024 | 2048                  (default 512 -> MESA_SHADER_CACHE_MAX_SIZE)
  *   DxvkChunkSizeMB       = auto | 32 | 64                     (default auto -> HP_DXVK_CHUNK_MB)
  *   TsoMode               = 3 | 2 | 1                          (default 3 safe -> SE64_JIT_TSO; separate -t{n} cache)
  *   CpuGpuSync            = 0 | 1                              (default 0 -> zero-spin sleep, setFrameRate, ADPF)
@@ -39,12 +40,13 @@ import java.nio.charset.StandardCharsets;
  *   TapAnywhereInteract   = 0 | 1                              (default 1)
  *
  * Safe RAM-auto defaults (VRAM, shared memory, compiler threads, pipeline lifetime,
- * 512 MB Mesa shader cache, Tessellation=0, TressFX=0) are baked permanently in native.
+ * Tessellation=0, TressFX=0) are baked permanently in native.
  */
 final class UserPrefs {
     static final String FILE_NAME = "preferences.txt";
 
-    static final String[] TU_ALGO_OPTIONS = {"bandwidth", "profiled", "prefer_gmem"};
+    static final String[] TU_ALGO_OPTIONS = {"profiled", "prefer_sysmem", "bandwidth"};
+    static final String[] MESA_CACHE_OPTIONS = {"512", "1024", "2048"};
     static final String[] CHUNK_OPTIONS = {"auto", "32", "64"};
     static final String[] TSO_OPTIONS = {"3", "2", "1"};
     static final String[] LATENCY_OPTIONS = {"auto", "1", "2"};
@@ -60,7 +62,8 @@ final class UserPrefs {
     static final float[] HAPTIC_OPTIONS = {0.0f, 0.25f, 0.50f, 0.75f};
 
     boolean experimentalEnabled = false;
-    String tuAutotuneAlgo = "bandwidth";
+    String tuAutotuneAlgo = "profiled";
+    String mesaShaderCacheMB = "512";
     String dxvkChunkSizeMB = "auto";
     String tsoMode = "3";
     boolean cpuGpuSync = false;
@@ -165,7 +168,10 @@ final class UserPrefs {
                 experimentalEnabled = parseBool(value, false);
                 break;
             case "TuAutotuneAlgo":
-                tuAutotuneAlgo = pick(value, TU_ALGO_OPTIONS, "bandwidth");
+                tuAutotuneAlgo = pick(value, TU_ALGO_OPTIONS, "profiled");
+                break;
+            case "MesaShaderCacheMB":
+                mesaShaderCacheMB = pick(value, MESA_CACHE_OPTIONS, "512");
                 break;
             case "DxvkChunkSizeMB":
                 dxvkChunkSizeMB = pick(value, CHUNK_OPTIONS, "auto");
@@ -238,8 +244,10 @@ final class UserPrefs {
              + "# When ExperimentalEnabled=0, safe RAM-auto defaults are used.\n\n"
              + "# Master switch: 0 = safe RAM-auto baseline, 1 = apply overrides below\n"
              + "ExperimentalEnabled=" + (experimentalEnabled ? "1" : "0") + "\n\n"
-             + "# Turnip GMEM autotuner (overrides prefer_sysmem): bandwidth | profiled | prefer_gmem\n"
+             + "# Turnip GMEM autotuner: profiled (default) | prefer_sysmem | bandwidth\n"
              + "TuAutotuneAlgo=" + tuAutotuneAlgo + "\n\n"
+             + "# Mesa Turnip disk shader cache cap (MB): 512 | 1024 | 2048\n"
+             + "MesaShaderCacheMB=" + mesaShaderCacheMB + "\n\n"
              + "# DXVK max memory chunk size (MB): auto | 32 | 64 (auto: 32 on 6gb, 64 on 8gb)\n"
              + "DxvkChunkSizeMB=" + dxvkChunkSizeMB + "\n\n"
              + "# AOT memory ordering (3 = full strict default, 2 = store-release only, 1 = smart TSO; separate -t{n} cache)\n"
@@ -301,6 +309,7 @@ final class UserPrefs {
     void writeToIntent(Intent i) {
         i.putExtra("exp_enabled", experimentalEnabled);
         i.putExtra("exp_tu_algo", tuAutotuneAlgo);
+        i.putExtra("exp_mesa_cache_mb", mesaShaderCacheMB);
         i.putExtra("exp_chunk_mb", dxvkChunkSizeMB);
         i.putExtra("exp_tso_mode", tsoMode);
         i.putExtra("exp_cpu_gpu_sync", cpuGpuSync);
@@ -328,6 +337,7 @@ final class UserPrefs {
         if (in == null) return p;
         if (in.hasExtra("exp_enabled")) p.experimentalEnabled = in.getBooleanExtra("exp_enabled", p.experimentalEnabled);
         if (in.hasExtra("exp_tu_algo")) p.tuAutotuneAlgo = pick(in.getStringExtra("exp_tu_algo"), TU_ALGO_OPTIONS, p.tuAutotuneAlgo);
+        if (in.hasExtra("exp_mesa_cache_mb")) p.mesaShaderCacheMB = pick(in.getStringExtra("exp_mesa_cache_mb"), MESA_CACHE_OPTIONS, p.mesaShaderCacheMB);
         if (in.hasExtra("exp_chunk_mb")) p.dxvkChunkSizeMB = pick(in.getStringExtra("exp_chunk_mb"), CHUNK_OPTIONS, p.dxvkChunkSizeMB);
         if (in.hasExtra("exp_tso_mode")) p.tsoMode = pick(in.getStringExtra("exp_tso_mode"), TSO_OPTIONS, p.tsoMode);
         if (in.hasExtra("exp_cpu_gpu_sync")) p.cpuGpuSync = in.getBooleanExtra("exp_cpu_gpu_sync", p.cpuGpuSync);
@@ -354,6 +364,7 @@ final class UserPrefs {
     @Override public String toString() {
         return "UserPrefs{exp=" + experimentalEnabled
                 + ", tu=" + tuAutotuneAlgo
+                + ", mesaMB=" + mesaShaderCacheMB
                 + ", chunk=" + dxvkChunkSizeMB
                 + ", tso=" + tsoMode
                 + ", sync=" + cpuGpuSync + "/lat=" + maxFrameLatency

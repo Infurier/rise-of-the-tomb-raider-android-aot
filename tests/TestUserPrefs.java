@@ -8,8 +8,8 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 // Unit tests for trimmed UserPrefs: verifies defaults, graceful ignoring of
-// all 19 removed legacy keys on load, stripping on save, exact key set
-// (5 experimental + 16 control keys), and safe fallback/clamping.
+// removed legacy keys on load, stripping on save, exact key set
+// (7 experimental + 16 control keys), and safe fallback/clamping.
 //
 // Compile & run with android.jar on the classpath:
 //   javac -cp <android.jar> -d /tmp/upt android/app/src/main/java/com/rottr/android/UserPrefs.java tests/TestUserPrefs.java
@@ -86,6 +86,7 @@ public class TestUserPrefs {
             UserPrefs p = UserPrefs.load(f);
             check(p.experimentalEnabled, "ExperimentalEnabled=1 loaded");
             check("profiled".equals(p.tuAutotuneAlgo), "TuAutotuneAlgo=profiled loaded, got " + p.tuAutotuneAlgo);
+            check("512".equals(p.mesaShaderCacheMB), "legacy MesaShaderCacheMB=128 falls back to 512, got " + p.mesaShaderCacheMB);
             check("auto".equals(p.dxvkChunkSizeMB), "legacy DxvkChunkSizeMB=128 falls back to auto, got " + p.dxvkChunkSizeMB);
             check("1".equals(p.tsoMode), "TsoMode=1 loaded");
             check(p.cpuGpuSync, "CpuGpuSync=1 loaded");
@@ -114,7 +115,7 @@ public class TestUserPrefs {
             check(p.save(f), "save() succeeded");
             String saved = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             Set<String> expected = new LinkedHashSet<>(Arrays.asList(
-                    "ExperimentalEnabled", "TuAutotuneAlgo", "DxvkChunkSizeMB", "TsoMode", "CpuGpuSync", "MaxFrameLatency",
+                    "ExperimentalEnabled", "TuAutotuneAlgo", "MesaShaderCacheMB", "DxvkChunkSizeMB", "TsoMode", "CpuGpuSync", "MaxFrameLatency",
                     "CameraMode", "ExploreSensitivity", "AimSensitivity", "CameraSmooth",
                     "CameraPitchScale", "CameraDeadzoneDp", "TrackpadAccel",
                     "GyroMode", "GyroSensX", "GyroSensY", "GyroDeadzone",
@@ -127,10 +128,18 @@ public class TestUserPrefs {
             // 3. Reload saved file and check valid chunk size + invalid fallbacks.
             UserPrefs r = UserPrefs.load(f);
             check("32".equals(r.dxvkChunkSizeMB), "DxvkChunkSizeMB=32 round-tripped");
-            r.applyKey("TuAutotuneAlgo", "prefer_gmem");
-            check("prefer_gmem".equals(r.tuAutotuneAlgo), "TuAutotuneAlgo=prefer_gmem accepted");
             r.applyKey("TuAutotuneAlgo", "prefer_sysmem");
-            check("bandwidth".equals(r.tuAutotuneAlgo), "prefer_sysmem rejected back to bandwidth");
+            check("prefer_sysmem".equals(r.tuAutotuneAlgo), "TuAutotuneAlgo=prefer_sysmem accepted");
+            r.applyKey("TuAutotuneAlgo", "bandwidth");
+            check("bandwidth".equals(r.tuAutotuneAlgo), "TuAutotuneAlgo=bandwidth accepted");
+            r.applyKey("TuAutotuneAlgo", "prefer_gmem");
+            check("profiled".equals(r.tuAutotuneAlgo), "removed prefer_gmem falls back to profiled");
+            r.applyKey("MesaShaderCacheMB", "1024");
+            check("1024".equals(r.mesaShaderCacheMB), "MesaShaderCacheMB=1024 accepted");
+            r.applyKey("MesaShaderCacheMB", "2048");
+            check("2048".equals(r.mesaShaderCacheMB), "MesaShaderCacheMB=2048 accepted");
+            r.applyKey("MesaShaderCacheMB", "4096");
+            check("512".equals(r.mesaShaderCacheMB), "invalid MesaShaderCacheMB=4096 falls back to 512");
             r.applyKey("DxvkChunkSizeMB", "64");
             check("64".equals(r.dxvkChunkSizeMB), "DxvkChunkSizeMB=64 accepted");
             r.applyKey("TsoMode", "9");
@@ -141,7 +150,8 @@ public class TestUserPrefs {
             // 4. Defaults check.
             UserPrefs d = UserPrefs.defaults();
             check(!d.experimentalEnabled, "default ExperimentalEnabled=false");
-            check("bandwidth".equals(d.tuAutotuneAlgo), "default TuAutotuneAlgo=bandwidth");
+            check("profiled".equals(d.tuAutotuneAlgo), "default TuAutotuneAlgo=profiled");
+            check("512".equals(d.mesaShaderCacheMB), "default MesaShaderCacheMB=512");
             check("auto".equals(d.dxvkChunkSizeMB), "default DxvkChunkSizeMB=auto");
             check("3".equals(d.tsoMode), "default TsoMode=3");
             check(!d.cpuGpuSync, "default CpuGpuSync=false");
@@ -154,6 +164,6 @@ public class TestUserPrefs {
             System.out.println(fails + " FAILURES");
             System.exit(1);
         }
-        System.out.println("UserPrefs OK (6 experimental + 16 control keys, 18 legacy keys stripped)");
+        System.out.println("UserPrefs OK (7 experimental + 16 control keys, 17 legacy keys stripped)");
     }
 }

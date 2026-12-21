@@ -97,6 +97,7 @@ static int phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
                                    clo, chi, lo, hi, name, is_dxvk);
     return 0;
 }
+static void com_top_init(void);
 static void range_init_once(void)
 {
     dl_iterate_phdr(phdr_cb, NULL);
@@ -122,6 +123,7 @@ static void range_init_once(void)
         w64_log_error("[dxvk] dxvk-modern-v2 FAILED com range registration: %d/2 DXVK libraries found; "
                       "guest COM calls into the missing library will not be recognised", dxvk);
 #endif
+    com_top_init();
     __atomic_store_n(&g_ranges_ready, 1, __ATOMIC_RELEASE);
 }
 static void range_init(void) { pthread_once(&g_ranges_once, range_init_once); }
@@ -150,6 +152,118 @@ unsigned long long g_perf_com_fast, g_perf_com_generic;
  * atomic RMW on one cacheline per D3D11 call; NK_REG8 was not counted at
  * all in CI #30, so com-fast/f will read higher for the same work. */
 static __thread uint32_t t_com_pending;
+static int g_com_top = -1;
+#define COM_TOP_CAP 512
+static struct { uint64_t fn; uint64_t vtbl; unsigned long long count; } g_com_top_tbl[COM_TOP_CAP];
+static __thread uint32_t t_ct_tick;
+
+static void com_top_init(void)
+{
+    const char *e = getenv("W64_COM_TOP");
+    __atomic_store_n(&g_com_top, (e && e[0] == '1') ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+static void com_top_hit(uint64_t fn, uint64_t self)
+{
+    if ((++t_ct_tick & 31u) != 0) return;
+    uint32_t h = (uint32_t)((fn * 0x9E3779B97F4A7C15ull) >> 55) & (COM_TOP_CAP - 1);
+    for (uint32_t k = 0; k < COM_TOP_CAP; k++, h = (h + 1) & (COM_TOP_CAP - 1)) {
+        uint64_t cur = __atomic_load_n(&g_com_top_tbl[h].fn, __ATOMIC_ACQUIRE);
+        if (cur == fn) {
+            __atomic_fetch_add(&g_com_top_tbl[h].count, 32, __ATOMIC_RELAXED);
+            return;
+        }
+        if (!cur) {
+            uint64_t zero = 0;
+            if (__atomic_compare_exchange_n(&g_com_top_tbl[h].fn, &zero, fn, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                uint64_t vt = (self > 0x10000 && w64_native_image(rd64(self))) ? rd64(self) : 0;
+                __atomic_store_n(&g_com_top_tbl[h].vtbl, vt, __ATOMIC_RELEASE);
+                __atomic_fetch_add(&g_com_top_tbl[h].count, 32, __ATOMIC_RELAXED);
+                return;
+            }
+            if (zero == fn) {
+                __atomic_fetch_add(&g_com_top_tbl[h].count, 32, __ATOMIC_RELAXED);
+                return;
+            }
+        }
+    }
+}
+
+static int com_top_vtbl_slot(uint64_t vtbl, uint64_t fn)
+{
+    if (!vtbl) return -1;
+    uint64_t img_hi = 0;
+    for (int i = 0; i < g_nranges; i++) {
+        if (vtbl >= g_ranges[i].img_lo && vtbl < g_ranges[i].img_hi) {
+            img_hi = g_ranges[i].img_hi;
+            break;
+        }
+    }
+    if (!img_hi) return -1;
+    for (int s = 0; s < 160; s++) {
+        uint64_t addr = vtbl + (uint64_t)s * 8u;
+        if (addr + 8u > img_hi) break;
+        if (rd64(addr) == fn) return s;
+    }
+    return -1;
+}
+
+void w64_com_top_report(void)
+{
+    if (__atomic_load_n(&g_com_top, __ATOMIC_ACQUIRE) < 0) com_top_init();
+    if (__atomic_load_n(&g_com_top, __ATOMIC_RELAXED) <= 0) return;
+    struct { uint64_t fn, vtbl; unsigned long long c; } top[12];
+    memset(top, 0, sizeof top);
+    unsigned long long total = 0;
+    for (uint32_t i = 0; i < COM_TOP_CAP; i++) {
+        unsigned long long c = __atomic_exchange_n(&g_com_top_tbl[i].count, 0, __ATOMIC_RELAXED);
+        if (!c) continue;
+        uint64_t fn = __atomic_load_n(&g_com_top_tbl[i].fn, __ATOMIC_ACQUIRE);
+        uint64_t vt = __atomic_load_n(&g_com_top_tbl[i].vtbl, __ATOMIC_ACQUIRE);
+        total += c;
+        int pos = -1;
+        for (int j = 0; j < 12; j++) {
+            if (c > top[j].c) { pos = j; break; }
+        }
+        if (pos >= 0) {
+            for (int j = 11; j > pos; j--) top[j] = top[j - 1];
+            top[pos].fn = fn; top[pos].vtbl = vt; top[pos].c = c;
+        }
+    }
+    if (!total) return;
+    char line[1024];
+    int n = snprintf(line, sizeof line, "[com-top] est calls/window (1/32 sampled, total ~%lluk):",
+                     (total + 500) / 1000);
+    for (int j = 0; j < 12 && top[j].c && n < (int)sizeof(line) - 96; j++) {
+        Dl_info dl;
+        memset(&dl, 0, sizeof dl);
+        const char *lib = "?";
+        unsigned long long off = (unsigned long long)top[j].fn;
+        const char *sym = NULL;
+        if (dladdr((void *)(uintptr_t)top[j].fn, &dl) && dl.dli_fname) {
+            const char *sl = strrchr(dl.dli_fname, '/');
+            lib = sl ? sl + 1 : dl.dli_fname;
+            off = (unsigned long long)((uintptr_t)top[j].fn - (uintptr_t)dl.dli_fbase);
+            sym = dl.dli_sname;
+        }
+        int slot = com_top_vtbl_slot(top[j].vtbl, top[j].fn);
+        if (sym && slot >= 0)
+            n += snprintf(line + n, sizeof line - (size_t)n, " %s+0x%llx(s%d:%.40s)~%lluk",
+                          lib, off, slot, sym, (top[j].c + 500) / 1000);
+        else if (sym)
+            n += snprintf(line + n, sizeof line - (size_t)n, " %s+0x%llx(%.40s)~%lluk",
+                          lib, off, sym, (top[j].c + 500) / 1000);
+        else if (slot >= 0)
+            n += snprintf(line + n, sizeof line - (size_t)n, " %s+0x%llx(s%d)~%lluk",
+                          lib, off, slot, (top[j].c + 500) / 1000);
+        else
+            n += snprintf(line + n, sizeof line - (size_t)n, " %s+0x%llx~%lluk",
+                          lib, off, (top[j].c + 500) / 1000);
+    }
+    w64_log_always("%s", line);
+}
+
 static inline void com_fast_count(void)
 {
     if (++t_com_pending >= 512) {
@@ -216,12 +330,16 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
     }
     if (__builtin_expect(kind == NK_REG4, 1)) {
         com_fast_count();
+        if (__builtin_expect(__atomic_load_n(&g_com_top, __ATOMIC_RELAXED) > 0, 0))
+            com_top_hit(fn, r[1]);
         r[0] = ((ncall4_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9]);
         r[4] += 8;
         return 1;
     }
     if (__builtin_expect(kind == NK_REG8, 0)) {
         com_fast_count();
+        if (__builtin_expect(__atomic_load_n(&g_com_top, __ATOMIC_RELAXED) > 0, 0))
+            com_top_hit(fn, r[1]);
         uint64_t sp = r[4];
         r[0] = ((ncall8_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9],
                                          rd64(sp + 0x28), rd64(sp + 0x30), rd64(sp + 0x38), rd64(sp + 0x40));
@@ -234,6 +352,8 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
 void w64_native_call(CPU *c, uint64_t fn)
 {
     __atomic_fetch_add(&g_perf_com_generic, 1, __ATOMIC_RELAXED);
+    if (__builtin_expect(__atomic_load_n(&g_com_top, __ATOMIC_RELAXED) > 0, 0))
+        com_top_hit(fn, c->rcx);
     int kind = kind_of(c, fn);
     if (__builtin_expect(kind == NK_REG4, 1)) {
         c->rax = ((ncall4_t)(uintptr_t)fn)(c->rcx, c->rdx, c->r8, c->r9);
