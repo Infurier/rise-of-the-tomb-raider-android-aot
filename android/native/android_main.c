@@ -154,10 +154,15 @@ static void env_from_property(void)
     w64_log_refresh();
 }
 
+extern void rottr_shader_prewarm(const char *gamedir, const char *userdir, const char *drv_summary) __attribute__((weak));
+extern void rottr_shader_prewarm_stats(uint64_t *out6) __attribute__((weak));
+extern void rottr_shader_prewarm_cancel(void) __attribute__((weak));
 static int g_rc = -1;
 static void *game_thread(void *arg)
 {
     (void)arg;
+    if (rottr_shader_prewarm)
+        rottr_shader_prewarm(w64_gamedir, w64_userdir, rottrGetVulkanDriverSummary());
     if (w64_load(w64_gamedir)) { w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
     g_rc = w64_run_entry();
     w64_log("[android] game returned %d", g_rc);
@@ -516,6 +521,24 @@ extern uint64_t hp_native_present_count(void) __attribute__((weak));
 extern void hp_frame_stats(uint64_t *frames, uint64_t *interval_us, int64_t *age_ms) __attribute__((weak));
 extern void hp_frame_stats_ext(uint64_t *cpu_us, uint64_t *dxvk_us, uint64_t *max_us,
                                uint64_t *com_total, uint64_t *hle_total) __attribute__((weak));
+
+JNIEXPORT jlongArray JNICALL Java_com_rottr_android_RottrActivity_nativePrewarmStats(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    uint64_t v[6] = {0, 0, 0, 0, 0, 0};
+    if (rottr_shader_prewarm_stats) rottr_shader_prewarm_stats(v);
+    jlong jv[6];
+    for (int i = 0; i < 6; i++) jv[i] = (jlong)v[i];
+    jlongArray out = (*env)->NewLongArray(env, 6);
+    if (out) (*env)->SetLongArrayRegion(env, out, 0, 6, jv);
+    return out;
+}
+
+JNIEXPORT void JNICALL Java_com_rottr_android_RottrActivity_nativePrewarmSkip(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    if (rottr_shader_prewarm_cancel) rottr_shader_prewarm_cancel();
+}
 
 JNIEXPORT jlongArray JNICALL Java_com_rottr_android_RottrActivity_nativeBootStats(JNIEnv *env, jclass cls)
 {

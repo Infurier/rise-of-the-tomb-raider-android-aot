@@ -66,12 +66,12 @@ function(rottr_game_library name)
   set_target_properties(${name} PROPERTIES LINKER_LANGUAGE CXX)
 endfunction()
 
-rottr_game_library(main ${ROOT}/gfx/dxvk_modern/hp_platform.cpp)
+rottr_game_library(main ${ROOT}/gfx/dxvk_modern/hp_platform.cpp ${CMAKE_CURRENT_SOURCE_DIR}/shader_prewarm.cpp)
 target_include_directories(main PRIVATE ${ROOT}/gfx/dxvk_modern
     ${DXVK32_SOURCE}/include ${DXVK32_SOURCE}/include/native
     ${DXVK32_SOURCE}/include/native/windows ${DXVK32_SOURCE}/include/native/directx)
 target_compile_definitions(main PRIVATE NOMINMAX VK_USE_PLATFORM_ANDROID_KHR)
-target_link_libraries(main PRIVATE dxvk_d3d11 dxvk_dxgi)
+target_link_libraries(main PRIVATE dxvk_d3d11 dxvk_dxgi z)
 
 rottr_game_library(main19)
 target_compile_definitions(main19 PRIVATE ROTTR_DXVK19=1)

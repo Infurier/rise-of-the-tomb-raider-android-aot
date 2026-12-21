@@ -127,6 +127,28 @@ public class RottrActivity extends SDLActivity {
     private final Runnable bootPoll = new Runnable() {
         @Override public void run() {
             if (bootOverlay == null) return;
+            try {
+                long[] pw = nativePrewarmStats();
+                if (pw != null && pw.length >= 6 && pw[0] > 0) {
+                    long fd = pw[1], ft = pw[2], uniq = pw[3], comp = pw[4], ms = pw[5];
+                    String eta = "";
+                    if (fd > 0 && ft > fd && ms > 500) {
+                        long remS = Math.max(1, (ms * (ft - fd)) / (fd * 1000L));
+                        eta = " · ~" + remS + "s left";
+                    }
+                    bootTitleView.setText("Compiling Shaders: " + comp + " / " + uniq);
+                    bootSubView.setText("Scanning archives " + fd + " / " + ft + eta + " · Tap to skip");
+                    bootOverlay.setClickable(true);
+                    bootOverlay.setOnClickListener(v -> {
+                        try { nativePrewarmSkip(); } catch (Throwable ignored2) { }
+                        bootSubView.setText("Skipping shader precompile…");
+                    });
+                    bootHandler.postDelayed(this, 250);
+                    return;
+                }
+            } catch (Throwable ignored) { }
+            bootOverlay.setClickable(false);
+            bootTitleView.setText(R.string.boot_jit_title);
             long[] st = null;
             try { st = nativeBootStats(); } catch (Throwable ignored) { }
             if (st != null && st.length >= 3) {
@@ -262,6 +284,8 @@ public class RottrActivity extends SDLActivity {
     static native void nativeKey(int vk, boolean down);
     static native void nativeMouseDelta(int dx, int dy);
     static native long[] nativeBootStats();
+    static native long[] nativePrewarmStats();
+    static native void nativePrewarmSkip();
     static native long[] nativeHudStats();
     static native int nativeRumbleAmplitude();
     static native void nativeRumbleInit(int present, int amplitude, int sdk);
