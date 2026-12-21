@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <sys/stat.h>
 #ifdef __ANDROID__
+#include <dirent.h>
 #include <dlfcn.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -31,6 +32,7 @@ void w64_log(const char* fmt, ...);
 void w64_log_error(const char* fmt, ...);
 void w64_log_always(const char* fmt, ...);
 int w64_log_enabled(void);
+void w64_com_top_report(void);
 void* hp_wsi_host_open(uint32_t w, uint32_t h);
 void* hp_wsi_window_handle(void);
 void hp_wsi_present_begin(void);
@@ -808,11 +810,18 @@ struct AdpfState {
     bool init_done = false;
     bool use_v2 = false;
     bool v2_checked = false;
+    bool threads_rescanned = false;
+    uint64_t init_ns = 0;
+    int32_t main_tid = 0;
+    int32_t render_tid = 0;
+    int32_t last_tids[6] = { };
+    size_t last_ntids = 0;
     void* lib = nullptr;
     void* session = nullptr;
     void* work_dur = nullptr;
     int (*report_v1)(void*, int64_t) = nullptr;
     int (*report_v2)(void*, void*) = nullptr;
+    int (*set_threads)(void*, const int32_t*, size_t) = nullptr;
     void (*close_sess)(void*) = nullptr;
     void (*wd_release)(void*) = nullptr;
     void (*wd_set_start)(void*, int64_t) = nullptr;
@@ -821,8 +830,51 @@ struct AdpfState {
     void (*wd_set_gpu)(void*, int64_t) = nullptr;
 };
 static AdpfState g_adpf;
+static std::atomic<int32_t> g_adpf_main_tid{0};
 static std::atomic<bool> g_adpf_closing{false};
 static std::mutex g_adpf_mu;
+extern "C" void hp_adpf_register_main_tid(int32_t tid) {
+    if (tid > 0) g_adpf_main_tid.store(tid, std::memory_order_release);
+}
+static size_t adpf_collect_tids(int32_t render_tid, int32_t* out, size_t max_out, bool* found_dxvk) {
+    size_t n = 0;
+    auto push = [&](int32_t t) {
+        if (t <= 0 || n >= max_out) return;
+        for (size_t i = 0; i < n; i++) if (out[i] == t) return;
+        out[n++] = t;
+    };
+    push(render_tid);
+    push(g_adpf_main_tid.load(std::memory_order_acquire));
+    bool got_cs = false, got_sub = false;
+    DIR* d = opendir("/proc/self/task");
+    if (d) {
+        while (dirent* e = readdir(d)) {
+            if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+            int32_t t = (int32_t)std::atoi(e->d_name);
+            if (t <= 0) continue;
+            char path[64], comm[64];
+            std::snprintf(path, sizeof(path), "/proc/self/task/%s/comm", e->d_name);
+            FILE* f = std::fopen(path, "r");
+            if (!f) continue;
+            size_t r = std::fread(comm, 1, sizeof(comm) - 1, f);
+            std::fclose(f);
+            comm[r] = '\0';
+            while (r > 0 && (comm[r - 1] == '\n' || comm[r - 1] == '\r')) comm[--r] = '\0';
+            // Strictly match persistent DXVK pipeline threads, never short-lived compiler workers.
+            if (!std::strcmp(comm, "dxvk-cs")) { push(t); got_cs = true; }
+            else if (!std::strcmp(comm, "dxvk-submit")) { push(t); got_sub = true; }
+        }
+        closedir(d);
+    }
+    if (found_dxvk) *found_dxvk = (got_cs && got_sub);
+    return n;
+}
+static void adpf_format_tids(const int32_t* tids, size_t n, char* buf, size_t bsz) {
+    size_t o = 0;
+    buf[0] = '\0';
+    for (size_t i = 0; i < n && o + 14 < bsz; i++)
+        o += (size_t)std::snprintf(buf + o, bsz - o, "%s%d", i ? "," : "", (int)tids[i]);
+}
 static void adpf_teardown() {
     g_adpf_closing.store(true, std::memory_order_release);
     std::lock_guard<std::mutex> lk(g_adpf_mu);
@@ -835,6 +887,7 @@ static void adpf_report_frame(uint64_t start_ns, uint64_t total_ns, uint64_t act
     if (g_adpf_closing.load(std::memory_order_acquire)) return;
     if (!g_adpf.init_done) {
         g_adpf.init_done = true;
+        g_adpf.init_ns = mono_ns();
         int cap = read_fps_cap();
         if (cap != 30 && cap != 40 && cap != 60 && cap != 90 && cap != 120) {
             w64_log_always("[adpf] session=skipped reason=uncapped cap=%d", cap);
@@ -842,6 +895,8 @@ static void adpf_report_frame(uint64_t start_ns, uint64_t total_ns, uint64_t act
         }
         int64_t target_ns = 1000000000LL / (int64_t)cap;
         int32_t tid = (int32_t)syscall(__NR_gettid);
+        g_adpf.render_tid = tid;
+        g_adpf.main_tid = g_adpf_main_tid.load(std::memory_order_acquire);
         g_adpf.lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
         if (!g_adpf.lib) { w64_log_always("[adpf] session=unavail reason=dlopen"); return; }
         using GetMgrFn = void* (*)();
@@ -849,6 +904,7 @@ static void adpf_report_frame(uint64_t start_ns, uint64_t total_ns, uint64_t act
         auto get_mgr = reinterpret_cast<GetMgrFn>(dlsym(g_adpf.lib, "APerformanceHint_getManager"));
         auto create_sess = reinterpret_cast<CreateFn>(dlsym(g_adpf.lib, "APerformanceHint_createSession"));
         g_adpf.report_v1 = reinterpret_cast<int (*)(void*, int64_t)>(dlsym(g_adpf.lib, "APerformanceHint_reportActualWorkDuration"));
+        g_adpf.set_threads = reinterpret_cast<int (*)(void*, const int32_t*, size_t)>(dlsym(g_adpf.lib, "APerformanceHint_setThreads"));
         g_adpf.close_sess = reinterpret_cast<void (*)(void*)>(dlsym(g_adpf.lib, "APerformanceHint_closeSession"));
         if (!get_mgr || !create_sess || !g_adpf.report_v1 || !g_adpf.close_sess) {
             w64_log_always("[adpf] session=unavail reason=symbols-api33");
@@ -856,9 +912,14 @@ static void adpf_report_frame(uint64_t start_ns, uint64_t total_ns, uint64_t act
         }
         void* mgr = get_mgr();
         if (!mgr) { w64_log_always("[adpf] session=unavail reason=no-manager"); return; }
-        int32_t tids[1] = { tid };
-        g_adpf.session = create_sess(mgr, tids, 1, target_ns);
+        int32_t tids[6];
+        bool found_dxvk = false;
+        size_t ntids = adpf_collect_tids(tid, tids, 6, &found_dxvk);
+        g_adpf.session = create_sess(mgr, tids, ntids, target_ns);
         if (!g_adpf.session) { w64_log_always("[adpf] session=unavail reason=create-failed tid=%d", tid); return; }
+        std::memcpy(g_adpf.last_tids, tids, ntids * sizeof(int32_t));
+        g_adpf.last_ntids = ntids;
+        g_adpf.threads_rescanned = found_dxvk;
         using WdCreateFn = void* (*)();
         auto wd_create = reinterpret_cast<WdCreateFn>(dlsym(g_adpf.lib, "AWorkDuration_create"));
         g_adpf.wd_release = reinterpret_cast<void (*)(void*)>(dlsym(g_adpf.lib, "AWorkDuration_release"));
@@ -873,9 +934,31 @@ static void adpf_report_frame(uint64_t start_ns, uint64_t total_ns, uint64_t act
             if (g_adpf.work_dur) g_adpf.use_v2 = true;
         }
         std::atexit(adpf_teardown);
-        w64_log_always("[adpf] session=ok tid=%d cap=%d target-ns=%lld api=%d", tid, cap, (long long)target_ns, g_adpf.use_v2 ? 35 : 33);
+        char tbuf[96];
+        adpf_format_tids(tids, ntids, tbuf, sizeof(tbuf));
+        w64_log_always("[adpf] session=ok tids=%zu (%s) cap=%d target-ns=%lld api=%d setThreads=%d",
+                       ntids, tbuf, cap, (long long)target_ns, g_adpf.use_v2 ? 35 : 33, g_adpf.set_threads ? 1 : 0);
     }
     if (!g_adpf.session || start_ns == 0 || active_ns == 0 || total_ns == 0) return;
+    // One-time rescan after 5 s if dxvk-cs/dxvk-submit were not yet created at first Present.
+    if (!g_adpf.threads_rescanned && g_adpf.set_threads && (mono_ns() - g_adpf.init_ns >= 5000000000ull)) {
+        g_adpf.threads_rescanned = true;
+        int32_t tids[6];
+        bool found_dxvk = false;
+        size_t ntids = adpf_collect_tids(g_adpf.render_tid, tids, 6, &found_dxvk);
+        bool changed = (ntids != g_adpf.last_ntids) ||
+                       std::memcmp(tids, g_adpf.last_tids, ntids * sizeof(int32_t)) != 0;
+        if (changed && ntids > 0) {
+            int rc = g_adpf.set_threads(g_adpf.session, tids, ntids);
+            char tbuf[96];
+            adpf_format_tids(tids, ntids, tbuf, sizeof(tbuf));
+            if (rc == 0) {
+                std::memcpy(g_adpf.last_tids, tids, ntids * sizeof(int32_t));
+                g_adpf.last_ntids = ntids;
+            }
+            w64_log_always("[adpf] setThreads rc=%d tids=%zu (%s)", rc, ntids, tbuf);
+        }
+    }
     if (g_adpf.use_v2 && g_adpf.work_dur) {
         g_adpf.wd_set_start(g_adpf.work_dur, (int64_t)start_ns);
         g_adpf.wd_set_total(g_adpf.work_dur, (int64_t)active_ns);
@@ -967,6 +1050,18 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
             }
         }
         adpf_prev3 = pf3;
+    }
+    {
+        static int com_top_env = -1;
+        static uint64_t com_top_last = 0;
+        if (com_top_env < 0) {
+            const char* e = getenv("W64_COM_TOP");
+            com_top_env = (e && e[0] == '1') ? 1 : 0;
+        }
+        if (__builtin_expect(com_top_env > 0, 0) && pf3 - com_top_last >= 10000000000ull) {
+            com_top_last = pf3;
+            w64_com_top_report();
+        }
     }
     if (w64_log_enabled() && !(flags & DXGI_PRESENT_TEST)) { /* loggers-off-v1: no perf aggregation */
         static uint64_t prev3, win0, s_int, s_gate, s_dxvk, s_pace, m_int, m_dxvk;

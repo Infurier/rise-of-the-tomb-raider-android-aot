@@ -13,6 +13,7 @@
 #include <unistd.h>
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <sys/syscall.h>
 #endif
 
 int64_t g_image_delta;
@@ -1148,6 +1149,10 @@ int w64_run_entry(void)
     w64_log_error("[cpu] cpu-perf-v3 fast-hle=time+critsec+srw-try/release+memcpy/memset/memcmp/strchr+sinf/cosf/tanf/floorf/ceilf/sqrtf/expf/logf/powf/atan2f/fmodf/fabs hle-sample=1/32 batched-counters=1 (graphics untouched, TSO mode unchanged)");
     CPU *c = calloc(1, sizeof(CPU));
     w64_thread_attach(c);
+#ifdef __ANDROID__
+    { extern void hp_adpf_register_main_tid(int32_t tid) __attribute__((weak));
+      if (hp_adpf_register_main_tid) hp_adpf_register_main_tid((int32_t)syscall(__NR_gettid)); }
+#endif
     if (w64_module_attach(&g_mods[0])) w64_fatal(c, "module initialisation failed");
     w64_log("[run] entry %#llx", (unsigned long long)w64_entry);
     uint64_t r = w64_call(c, w64_entry, 0);

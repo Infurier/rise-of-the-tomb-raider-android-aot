@@ -97,7 +97,8 @@ static void K32GetProcessMemoryInfo_(CPU *c)
     long pages = 0;
     FILE *f = fopen("/proc/self/statm", "r");
     if (f) { long a, b; if (fscanf(f, "%ld %ld", &a, &b) == 2) pages = b; fclose(f); }
-    uint64_t rss = (uint64_t)pages * 4096;
+    long ps = sysconf(_SC_PAGESIZE);
+    uint64_t rss = (uint64_t)pages * (uint64_t)(ps > 0 ? ps : 4096L);
     if (cb >= 24) { memcpy(p + 8, &rss, 8); memcpy(p + 16, &rss, 8); }
     if (cb >= 72) { memcpy(p + 56, &rss, 8); memcpy(p + 64, &rss, 8); }
     if (cb >= 80) memcpy(p + 72, &rss, 8);                /* PrivateUsage (..._EX) */
