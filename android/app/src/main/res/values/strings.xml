@@ -192,7 +192,7 @@
     <string name="label_exp_tu_algo">Turnip Autotune</string>
     <string name="desc_exp_tu_algo">Adreno GMEM tile vs. SYSMEM mode. profiled (default): times each pass dynamically (~5 s warmup) and beat bandwidth by 10.7 ms in heavy scenes. prefer_sysmem: driver-default zero-warmup SYSMEM bias (great for A/B). bandwidth: static transfer-cost estimator (can over-bin ~1000-draw passes).</string>
     <string name="label_exp_mesa_cache">Mesa Shader Cache</string>
-    <string name="desc_exp_mesa_cache">Max size of Turnip&apos;s app-private disk shader cache (MESA_SHADER_CACHE_MAX_SIZE): 512, 1024, or 2048 MB. Raise if revisiting areas triggers shader-compile stutters after eviction.</string>
+    <string name="desc_exp_mesa_cache">Max size of the Turnip app-private disk shader cache (MESA_SHADER_CACHE_MAX_SIZE): 512, 1024, or 2048 MB. Raise if revisiting areas triggers shader-compile stutters after eviction.</string>
     <string name="label_exp_chunk">DXVK Chunk Size</string>
     <string name="desc_exp_chunk">Max Vulkan memory slab size allocated per DXVK pool. Smaller slabs cut wasted RAM and zRAM swap pressure on 6/8 GB phones (Auto: 32 MB on ≤6.5 GB, 64 MB on 8 GB).</string>
     <string name="label_exp_tso">AOT TSO Mode</string>
