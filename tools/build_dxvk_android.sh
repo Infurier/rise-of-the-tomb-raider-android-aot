@@ -467,7 +467,235 @@ patch("src/dxvk/dxvk_memory.cpp",
       "  }\n\n\n"
       "  uint32_t DxvkMemoryAllocator::determineSparseMemoryTypes(")
 
-print("DXVK 3.2.1 Android patches applied")
+# ---- Ph42oN dxvk-gplasync v3.2.1-1 (ported verbatim to 83247ae anchors,
+#      with std::atomic<bool> m_async to avoid a CS/worker data race) -----
+patch("src/dxvk/dxvk_options.h",
+      "    /// Enables pipeline lifetime tracking\n"
+      "    Tristate trackPipelineLifetime = Tristate::Auto;",
+      "    /// Enables pipeline lifetime tracking\n"
+      "    Tristate trackPipelineLifetime = Tristate::Auto;\n\n"
+      "    /// Enable async pipelines (dxvk-gplasync-v3.2.1-1)\n"
+      "    bool enableAsync = true;")
+
+patch("src/dxvk/dxvk_options.cpp",
+      "  DxvkOptions::DxvkOptions(const Config& config) {\n"
+      "    enableDebugUtils      = config.getOption<bool>    (\"dxvk.enableDebugUtils\",       false);",
+      "  DxvkOptions::DxvkOptions(const Config& config) {\n"
+      "    enableAsync           = config.getOption<bool>    (\"dxvk.enableAsync\",            true);\n"
+      "    enableDebugUtils      = config.getOption<bool>    (\"dxvk.enableDebugUtils\",       false);")
+
+patch("src/dxvk/dxvk_image.h",
+      "          && this->info().format   == view->info().format;\n"
+      "    }\n\n"
+      "    /**",
+      "          && this->info().format   == view->info().format;\n"
+      "    }\n\n"
+      "    void setRtBindingFrameId(const uint32_t frameId) {\n"
+      "      if (frameId != m_rtBindingFrameId) {\n"
+      "        if (frameId == m_rtBindingFrameId + 1)\n"
+      "          m_rtBindingFrameCount += 1;\n"
+      "        else\n"
+      "          m_rtBindingFrameCount = 0;\n"
+      "        m_rtBindingFrameId = frameId;\n"
+      "      }\n"
+      "    }\n\n"
+      "    [[nodiscard]] bool getRtBindingAsyncCompilationCompat() const {\n"
+      "      return m_rtBindingFrameCount >= 5;\n"
+      "    }\n\n"
+      "    /**")
+
+patch("src/dxvk/dxvk_image.h",
+      "    std::array<const DxvkDescriptor*, ViewCount> m_views = { };\n\n"
+      "    const DxvkDescriptor* createView(VkImageViewType type) const;",
+      "    std::array<const DxvkDescriptor*, ViewCount> m_views = { };\n\n"
+      "    uint32_t m_rtBindingFrameId    = 0;\n"
+      "    uint32_t m_rtBindingFrameCount = 0;\n\n"
+      "    const DxvkDescriptor* createView(VkImageViewType type) const;")
+
+patch("src/dxvk/dxvk_context.h",
+      "    void updateRenderTargets();",
+      "    void updateRenderTargets(bool isDraw = false);")
+
+patch("src/dxvk/dxvk_context.h",
+      "    DxvkGraphicsPipeline* lookupGraphicsPipeline(",
+      "    [[nodiscard]] bool checkAsyncCompilationCompat() const;\n\n"
+      "    DxvkGraphicsPipeline* lookupGraphicsPipeline(")
+
+patch("src/dxvk/dxvk_context.cpp",
+      "    // Retrieve and bind actual Vulkan pipeline handle\n"
+      "    auto pipelineInfo = m_state.gp.pipeline->getPipelineHandle(m_state.gp.state);",
+      "    // Retrieve and bind actual Vulkan pipeline handle\n"
+      "    auto pipelineInfo = m_state.gp.pipeline->getPipelineHandle(m_state.gp.state,\n"
+      "      this->checkAsyncCompilationCompat());")
+
+patch("src/dxvk/dxvk_context.cpp",
+      "  void DxvkContext::updateRenderTargets() {",
+      "  void DxvkContext::updateRenderTargets(bool isDraw) {")
+
+patch("src/dxvk/dxvk_context.cpp",
+      "      m_state.om.framebufferInfo = std::move(fbInfo);\n\n"
+      "      m_flags.set(DxvkContextFlag::GpDirtyPipelineState);\n"
+      "    } else if (m_flags.test(DxvkContextFlag::GpRenderPassNeedsFlush)) {\n"
+      "      // End render pass to flush pending resolves\n"
+      "      this->endCurrentPass(true);\n"
+      "    }\n"
+      "  }",
+      "      m_state.om.framebufferInfo = std::move(fbInfo);\n\n"
+      "      if (isDraw) {\n"
+      "        for (uint32_t i = 0; i < fbInfo.numAttachments(); i++)\n"
+      "          fbInfo.getAttachment(i).view->setRtBindingFrameId(m_device->getCurrentFrameId());\n"
+      "      }\n\n"
+      "      m_flags.set(DxvkContextFlag::GpDirtyPipelineState);\n"
+      "    } else if (m_flags.test(DxvkContextFlag::GpRenderPassNeedsFlush)) {\n"
+      "      // End render pass to flush pending resolves\n"
+      "      this->endCurrentPass(true);\n"
+      "    }\n"
+      "  }\n\n"
+      "  bool DxvkContext::checkAsyncCompilationCompat() const {\n"
+      "    for (uint32_t i = 0; i < m_state.om.framebufferInfo.numAttachments(); i++) {\n"
+      "      const auto& view = m_state.om.framebufferInfo.getAttachment(i).view;\n"
+      "      if (!view->getRtBindingAsyncCompilationCompat())\n"
+      "        return false;\n"
+      "    }\n"
+      "    return true;\n"
+      "  }")
+
+patch("src/dxvk/dxvk_context.cpp",
+      "    if (m_flags.any(DxvkContextFlag::GpDirtyRenderTargets,\n"
+      "                    DxvkContextFlag::GpRenderPassNeedsFlush))\n"
+      "      this->updateRenderTargets();",
+      "    if (m_flags.any(DxvkContextFlag::GpDirtyRenderTargets,\n"
+      "                    DxvkContextFlag::GpRenderPassNeedsFlush))\n"
+      "      this->updateRenderTargets(true);")
+
+patch("src/dxvk/dxvk_graphics.h",
+      "    DxvkGraphicsPipelineHandle getPipelineHandle(\n"
+      "      const DxvkGraphicsPipelineStateInfo&    state);",
+      "    DxvkGraphicsPipelineHandle getPipelineHandle(\n"
+      "      const DxvkGraphicsPipelineStateInfo&    state,\n"
+      "            bool                              async);")
+
+patch("src/dxvk/dxvk_graphics.h",
+      "    alignas(CACHE_LINE_SIZE)\n"
+      "    dxvk::mutex                                   m_mutex;\n"
+      "    DxvkPipelineVariantTable<",
+      "    alignas(CACHE_LINE_SIZE)\n"
+      "    dxvk::mutex                                   m_mutex;\n"
+      "    alignas(CACHE_LINE_SIZE)\n"
+      "    dxvk::mutex                                   m_asyncMutex;\n\n"
+      "    std::atomic<bool>                             m_async = { false };\n"
+      "    DxvkPipelineVariantTable<")
+
+patch("src/dxvk/dxvk_graphics.cpp",
+      "#include \"../util/util_time.h\"",
+      "#include \"../util/log/log.h\"\n#include \"../util/util_env.h\"\n#include \"../util/util_time.h\"")
+
+patch("src/dxvk/dxvk_graphics.cpp",
+      "  DxvkGraphicsPipelineHandle DxvkGraphicsPipeline::getPipelineHandle(\n"
+      "    const DxvkGraphicsPipelineStateInfo& state) {\n"
+      "    DxvkGraphicsPipelineInstance* instance = this->findInstance(state);\n\n"
+      "    if (unlikely(!instance)) {\n"
+      "      // Exit early if the state vector is invalid\n"
+      "      if (!this->validatePipelineState(state, true))\n"
+      "        return DxvkGraphicsPipelineHandle();\n\n"
+      "      // Prevent other threads from adding new instances and check again\n"
+      "      std::unique_lock<dxvk::mutex> lock(m_mutex);\n"
+      "      instance = this->findInstance(state);\n\n"
+      "      if (!instance) {",
+      "  DxvkGraphicsPipelineHandle DxvkGraphicsPipeline::getPipelineHandle(\n"
+      "    const DxvkGraphicsPipelineStateInfo& state,\n"
+      "    const bool                           async) {\n"
+      "    DxvkGraphicsPipelineInstance* instance = this->findInstance(state);\n\n"
+      "    if (unlikely(!instance)) {\n"
+      "      // Exit early if the state vector is invalid\n"
+      "      if (!this->validatePipelineState(state, true))\n"
+      "        return DxvkGraphicsPipelineHandle();\n\n"
+      "      static const bool s_envAsync = env::getEnvVar(\"DXVK_ASYNC\") != \"0\";\n"
+      "      const bool useAsync = async && m_device->config().enableAsync && s_envAsync;\n"
+      "      static std::atomic<bool> s_loggedAsync{false};\n"
+      "      if (useAsync && !s_loggedAsync.exchange(true, std::memory_order_relaxed))\n"
+      "        Logger::info(\"dxvk-gplasync-v3.2.1-1 async-enabled\");\n\n"
+      "      // Prevent other threads from adding new instances and check again\n"
+      "      std::unique_lock<dxvk::mutex> lock(useAsync ? m_asyncMutex : m_mutex);\n"
+      "      instance = this->findInstance(state);\n\n"
+      "      if (!instance) {\n"
+      "        if (useAsync) {\n"
+      "          m_async.store(true, std::memory_order_release);\n"
+      "          lock.unlock();\n\n"
+      "          m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::High);\n\n"
+      "          return DxvkGraphicsPipelineHandle();\n"
+      "        }\n")
+
+patch("src/dxvk/dxvk_graphics.cpp",
+      "      // Do not compile if this pipeline can be fast linked. This essentially\n"
+      "      // disables the state cache for pipelines that do not benefit from it.\n"
+      "      if (this->canCreateBasePipeline(state))\n"
+      "        return;",
+      "      // Do not compile if this pipeline can be fast linked. This essentially\n"
+      "      // disables the state cache for pipelines that do not benefit from it.\n"
+      "      if (!m_async.load(std::memory_order_acquire) && this->canCreateBasePipeline(state))\n"
+      "        return;")
+
+patch("src/dxvk/dxvk_graphics.cpp",
+      "      entry.first->second.pipeline = handle;\n"
+      "      entry.first->second.status.store(status);\n\n"
+      "      return handle;",
+      "      entry.first->second.pipeline = handle;\n"
+      "      entry.first->second.status.store(status, std::memory_order_release);\n"
+      "      m_async.store(false, std::memory_order_release);\n\n"
+      "      return handle;")
+
+# ---- [spirv-cache] hit/miss/load_ms telemetry on DXVK 3.2.1's real
+#      DxvkShaderCache (deduplicated persistent IR/SPIR-V disk cache) ------
+patch("src/dxvk/dxvk_shader_cache.cpp",
+      "#include \"../util/util_time.h\"",
+      "#include <atomic>\n#include <chrono>\n#include <cstdio>\n"
+      "#include \"../util/rottr_dxvk_host.h\"\n#include \"../util/util_time.h\"\n\n"
+      "namespace {\n"
+      "  std::atomic<uint64_t> g_sc_hits{0}, g_sc_misses{0}, g_sc_load_us{0};\n"
+      "  void rottr_sc_log(bool force) {\n"
+      "    uint64_t h = g_sc_hits.load(std::memory_order_relaxed);\n"
+      "    uint64_t m = g_sc_misses.load(std::memory_order_relaxed);\n"
+      "    uint64_t t = h + m;\n"
+      "    if (!force && (t == 0 || (t & 63u) != 0)) return;\n"
+      "    uint64_t us = g_sc_load_us.load(std::memory_order_relaxed);\n"
+      "    char buf[160];\n"
+      "    std::snprintf(buf, sizeof(buf),\n"
+      "      \"[spirv-cache] spirv-cache-telemetry-v1 hits=%llu misses=%llu load_ms=%.2f\",\n"
+      "      (unsigned long long)h, (unsigned long long)m, double(us) / 1000.0);\n"
+      "    if (const RottrDxvkHost* hp = rottr_dxvk_host(); hp && hp->runtime_log)\n"
+      "      hp->runtime_log(buf);\n"
+      "  }\n"
+      "}")
+
+patch("src/dxvk/dxvk_shader_cache.cpp",
+      "    if (entry == m_lut.end()) {\n"
+      "      if (Logger::logLevel() <= LogLevel::Debug)\n"
+      "        Logger::debug(str::format(\"Shader cache miss: \", name));\n\n"
+      "      return nullptr;\n"
+      "    }",
+      "    if (entry == m_lut.end()) {\n"
+      "      g_sc_misses.fetch_add(1, std::memory_order_relaxed);\n"
+      "      rottr_sc_log(false);\n"
+      "      if (Logger::logLevel() <= LogLevel::Debug)\n"
+      "        Logger::debug(str::format(\"Shader cache miss: \", name));\n\n"
+      "      return nullptr;\n"
+      "    }")
+
+patch("src/dxvk/dxvk_shader_cache.cpp",
+      "    std::unique_lock lock(m_fileMutex);\n"
+      "    auto shader = loadCachedShaderLocked(entry->first, entry->second);",
+      "    auto sc_t0 = std::chrono::steady_clock::now();\n"
+      "    std::unique_lock lock(m_fileMutex);\n"
+      "    auto shader = loadCachedShaderLocked(entry->first, entry->second);\n"
+      "    auto sc_us = std::chrono::duration_cast<std::chrono::microseconds>(\n"
+      "      std::chrono::steady_clock::now() - sc_t0).count();\n"
+      "    g_sc_load_us.fetch_add(uint64_t(sc_us > 0 ? sc_us : 0), std::memory_order_relaxed);\n"
+      "    if (shader) g_sc_hits.fetch_add(1, std::memory_order_relaxed);\n"
+      "    else        g_sc_misses.fetch_add(1, std::memory_order_relaxed);\n"
+      "    rottr_sc_log(false);")
+
+print("DXVK 3.2.1 Android patches applied (+ dxvk-gplasync v3.2.1-1 + spirv-cache telemetry)")
 PY
 
 # --- Meson cross file for NDK clang ---------------------------------

@@ -15,7 +15,7 @@ import java.nio.charset.StandardCharsets;
  * Kept experimental keys (all other legacy keys are ignored on load and stripped on save):
  *   ExperimentalEnabled   = 0 | 1                              (default 0)
  *   TuAutotuneAlgo        = profiled | prefer_sysmem | bandwidth (default profiled -> TU_AUTOTUNE_ALGO)
- *   MesaShaderCacheMB     = 512 | 1024 | 2048                  (default 512 -> MESA_SHADER_CACHE_MAX_SIZE)
+ *   MesaShaderCacheMB     = 512 | 1024 | 2048                  (default 2048 -> MESA_SHADER_CACHE_MAX_SIZE)
  *   DxvkChunkSizeMB       = auto | 32 | 64                     (default auto -> HP_DXVK_CHUNK_MB)
  *   TsoMode               = 3 | 2 | 1                          (default 3 safe -> SE64_JIT_TSO; separate -t{n} cache)
  *   CpuGpuSync            = 0 | 1                              (default 0 -> zero-spin sleep, setFrameRate, ADPF)
@@ -63,7 +63,7 @@ final class UserPrefs {
 
     boolean experimentalEnabled = false;
     String tuAutotuneAlgo = "profiled";
-    String mesaShaderCacheMB = "512";
+    String mesaShaderCacheMB = "2048";
     String dxvkChunkSizeMB = "auto";
     String tsoMode = "3";
     boolean cpuGpuSync = false;
@@ -171,7 +171,7 @@ final class UserPrefs {
                 tuAutotuneAlgo = pick(value, TU_ALGO_OPTIONS, "profiled");
                 break;
             case "MesaShaderCacheMB":
-                mesaShaderCacheMB = pick(value, MESA_CACHE_OPTIONS, "512");
+                mesaShaderCacheMB = pick(value, MESA_CACHE_OPTIONS, "2048");
                 break;
             case "DxvkChunkSizeMB":
                 dxvkChunkSizeMB = pick(value, CHUNK_OPTIONS, "auto");
@@ -246,7 +246,7 @@ final class UserPrefs {
              + "ExperimentalEnabled=" + (experimentalEnabled ? "1" : "0") + "\n\n"
              + "# Turnip GMEM autotuner: profiled (default) | prefer_sysmem | bandwidth\n"
              + "TuAutotuneAlgo=" + tuAutotuneAlgo + "\n\n"
-             + "# Mesa Turnip disk shader cache cap (MB): 512 | 1024 | 2048\n"
+             + "# Mesa Turnip disk shader cache cap (MB): 512 | 1024 | 2048 (default 2048)\n"
              + "MesaShaderCacheMB=" + mesaShaderCacheMB + "\n\n"
              + "# DXVK max memory chunk size (MB): auto | 32 | 64 (auto: 32 on 6gb, 64 on 8gb)\n"
              + "DxvkChunkSizeMB=" + dxvkChunkSizeMB + "\n\n"

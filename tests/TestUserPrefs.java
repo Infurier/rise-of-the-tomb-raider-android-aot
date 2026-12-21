@@ -86,7 +86,7 @@ public class TestUserPrefs {
             UserPrefs p = UserPrefs.load(f);
             check(p.experimentalEnabled, "ExperimentalEnabled=1 loaded");
             check("profiled".equals(p.tuAutotuneAlgo), "TuAutotuneAlgo=profiled loaded, got " + p.tuAutotuneAlgo);
-            check("512".equals(p.mesaShaderCacheMB), "legacy MesaShaderCacheMB=128 falls back to 512, got " + p.mesaShaderCacheMB);
+            check("2048".equals(p.mesaShaderCacheMB), "legacy MesaShaderCacheMB=128 falls back to 2048, got " + p.mesaShaderCacheMB);
             check("auto".equals(p.dxvkChunkSizeMB), "legacy DxvkChunkSizeMB=128 falls back to auto, got " + p.dxvkChunkSizeMB);
             check("1".equals(p.tsoMode), "TsoMode=1 loaded");
             check(p.cpuGpuSync, "CpuGpuSync=1 loaded");
@@ -139,7 +139,7 @@ public class TestUserPrefs {
             r.applyKey("MesaShaderCacheMB", "2048");
             check("2048".equals(r.mesaShaderCacheMB), "MesaShaderCacheMB=2048 accepted");
             r.applyKey("MesaShaderCacheMB", "4096");
-            check("512".equals(r.mesaShaderCacheMB), "invalid MesaShaderCacheMB=4096 falls back to 512");
+            check("2048".equals(r.mesaShaderCacheMB), "invalid MesaShaderCacheMB=4096 falls back to 2048");
             r.applyKey("DxvkChunkSizeMB", "64");
             check("64".equals(r.dxvkChunkSizeMB), "DxvkChunkSizeMB=64 accepted");
             r.applyKey("TsoMode", "9");
@@ -151,7 +151,7 @@ public class TestUserPrefs {
             UserPrefs d = UserPrefs.defaults();
             check(!d.experimentalEnabled, "default ExperimentalEnabled=false");
             check("profiled".equals(d.tuAutotuneAlgo), "default TuAutotuneAlgo=profiled");
-            check("512".equals(d.mesaShaderCacheMB), "default MesaShaderCacheMB=512");
+            check("2048".equals(d.mesaShaderCacheMB), "default MesaShaderCacheMB=2048");
             check("auto".equals(d.dxvkChunkSizeMB), "default DxvkChunkSizeMB=auto");
             check("3".equals(d.tsoMode), "default TsoMode=3");
             check(!d.cpuGpuSync, "default CpuGpuSync=false");

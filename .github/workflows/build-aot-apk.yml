@@ -239,6 +239,8 @@ jobs:
           grep -m1 -F 'dxvk-modern-v3 shared Vulkan device created call=' /tmp/dxvk_d3d11.strings
           grep -m1 -F 'dxvk-modern-v4 float-controls=sz-off-qualcomm driverID=' /tmp/dxvk_d3d11.strings
           grep -m1 -F 'dxvk-modern-v5 present-alpha=forced-1 swapchain-format=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-gplasync-v3.2.1-1 async-enabled' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'spirv-cache-telemetry-v1' /tmp/dxvk_d3d11.strings
           # dual-dxvk-v1: the 1.9 backend ships beside 3.2.1 and must not
           # depend on the 3.2.1 libraries.
           grep -q -F 'lib/arm64-v8a/libmain19.so' /tmp/apk-list.txt

@@ -783,12 +783,13 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             tu_algo = ta;
     }
     setenv("TU_AUTOTUNE_ALGO", tu_algo, 0);
-    const char *mesa_cache_mb = "512";
+    const char *mesa_cache_mb = "2048";
     if (exp_on) {
         const char *mc = getenv("ROTTR_MESA_CACHE_MB");
         if (mc && (!strcmp(mc, "512") || !strcmp(mc, "1024") || !strcmp(mc, "2048")))
             mesa_cache_mb = mc;
     }
+    setenv("DXVK_ASYNC", "1", 0);
     {
         const char *mcache_env = getenv("ROTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -892,6 +893,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 if (vram_mb > 0) fprintf(cf, "dxgi.maxDeviceMemory = %d\n", vram_mb);
                 if (shared_mb > 0) fprintf(cf, "dxgi.maxSharedMemory = %d\n", shared_mb);
                 if (comp_threads > 0) fprintf(cf, "dxvk.numCompilerThreads = %d\n", comp_threads);
+                fprintf(cf, "dxvk.enableAsync = True\n");
                 if (track_pipe) fprintf(cf, "dxvk.trackPipelineLifetime = True\n");
                 if (strcmp(max_lat, "auto"))
                     fprintf(cf, "dxgi.maxFrameLatency = %s\n", max_lat);
@@ -899,7 +901,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 setenv("DXVK_CONFIG_FILE", confp, 0);
             }
         }
-        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=%s tu-algo=%s chunk-mb=%d tso=%s lat=%s adpf=%d",
+        w64_log_always("[mem] ram-mb=%llu tier=%s exp=%d vram-mb=%d shared-mb=%d compiler-threads=%d track-pipe=%d mesa-cache-mb=%s async=1 tu-algo=%s chunk-mb=%d tso=%s lat=%s adpf=%d",
                        ram_mb, tier, exp_on, vram_mb, shared_mb, comp_threads, track_pipe, mesa_cache_mb, tu_algo, chunk_mb, tso_mode, max_lat, cpu_gpu_sync);
     }
 

@@ -188,7 +188,7 @@
     <string name="menu_experimental">Experimental</string>
     <string name="btn_open_experimental">Experimental (Phase 1)</string>
     <string name="label_exp_enabled">Experimental Overrides</string>
-    <string name="desc_exp_enabled">Master switch. When Off, safe defaults run: RAM-auto VRAM/threads, 512 MB Mesa cache, profiled GMEM autotune, t3 strict AOT, and ADPF Off. Turning On applies the overrides below.</string>
+    <string name="desc_exp_enabled">Master switch. When Off, safe defaults run: RAM-auto VRAM/threads, 2048 MB Mesa cache, profiled GMEM autotune, dxvk-gplasync On, t3 strict AOT, and ADPF Off. Turning On applies the overrides below.</string>
     <string name="label_exp_tu_algo">Turnip Autotune</string>
     <string name="desc_exp_tu_algo">Adreno GMEM tile vs. SYSMEM mode. profiled (default): times each pass dynamically (~5 s warmup) and beat bandwidth by 10.7 ms in heavy scenes. prefer_sysmem: driver-default zero-warmup SYSMEM bias (great for A/B). bandwidth: static transfer-cost estimator (can over-bin ~1000-draw passes).</string>
     <string name="label_exp_mesa_cache">Mesa Shader Cache</string>
