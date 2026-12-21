@@ -19,6 +19,8 @@
 #include <pthread.h>
 
 int hp_native_classify(void *self, uint64_t fn);                       /* gfx/hp_d3d11.cpp */
+void hp_sc_call(int kind, void *self, uint64_t fn,
+                uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 int32_t hp_native_desc_call(int kind, void *self, uint64_t fn, void *out);
 uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t *a);
 int32_t hp_native_present(int kind, void *self, uint64_t fn, uint32_t sync, uint32_t flags, const void *params);
@@ -27,7 +29,8 @@ int32_t hp_d3d11_create_device(void *adapter, uint32_t driver, uint32_t flags, c
 int32_t hp_dxgi_create_factory(uint32_t flags, const void *riid, void **out);
 void hp_swapchain_desc_log(void *sc, const char *when);                /* gfx/hp_d3d11.cpp */
 
-enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16 };
+enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16,
+       NK_SC_FIRST = 60, NK_SC_IA_VB = 71, NK_SC_VS_CB1 = 74, NK_SC_CS_UAV = 80, NK_SC_LAST = 81 };
 
 /* ---- the native images: code ranges (call targets), whole ranges (vtables) ----
  * dxvk-modern-v2 (CI #36 device crash): this used to register ONLY
@@ -336,6 +339,17 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
         r[4] += 8;
         return 1;
     }
+    if (__builtin_expect(kind >= NK_SC_FIRST && kind < NK_SC_LAST, 0)) {
+        com_fast_count();
+        if (__builtin_expect(__atomic_load_n(&g_com_top, __ATOMIC_RELAXED) > 0, 0))
+            com_top_hit(fn, r[1]);
+        uint64_t sp = r[4];
+        uint64_t a4 = (kind == NK_SC_IA_VB || kind >= NK_SC_VS_CB1) ? rd64(sp + 0x28) : 0;
+        uint64_t a5 = (kind == NK_SC_IA_VB || kind >= NK_SC_VS_CB1) ? rd64(sp + 0x30) : 0;
+        hp_sc_call(kind, (void *)(uintptr_t)r[1], fn, r[2], r[8], r[9], a4, a5);
+        r[4] += 8;
+        return 1;
+    }
     if (__builtin_expect(kind == NK_REG8, 0)) {
         com_fast_count();
         if (__builtin_expect(__atomic_load_n(&g_com_top, __ATOMIC_RELAXED) > 0, 0))
@@ -357,6 +371,14 @@ void w64_native_call(CPU *c, uint64_t fn)
     int kind = kind_of(c, fn);
     if (__builtin_expect(kind == NK_REG4, 1)) {
         c->rax = ((ncall4_t)(uintptr_t)fn)(c->rcx, c->rdx, c->r8, c->r9);
+        c->rsp += 8;
+        return;
+    }
+    if (__builtin_expect(kind >= NK_SC_FIRST && kind < NK_SC_LAST, 0)) {
+        uint64_t sp = c->rsp;
+        uint64_t a4 = (kind == NK_SC_IA_VB || kind >= NK_SC_VS_CB1) ? rd64(sp + 0x28) : 0;
+        uint64_t a5 = (kind == NK_SC_IA_VB || kind >= NK_SC_VS_CB1) ? rd64(sp + 0x30) : 0;
+        hp_sc_call(kind, (void *)(uintptr_t)c->rcx, fn, c->rdx, c->r8, c->r9, a4, a5);
         c->rsp += 8;
         return;
     }

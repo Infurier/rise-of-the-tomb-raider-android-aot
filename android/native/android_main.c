@@ -894,7 +894,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         int is_8gb = !strcmp(tier, "8gb");
         int vram_mb = is_panvk ? 1536 : is_6gb ? 1536 : is_8gb ? 2048 : 0;
         int shared_mb = vram_mb;
-        int comp_threads = is_6gb ? 2 : 3;
+        int comp_threads = (is_6gb || is_8gb) ? 2 : 3;
         int track_pipe = (is_6gb || is_8gb) ? 1 : 0;
         int chunk_mb = is_6gb ? 32 : is_8gb ? 64 : 0;
         const char *max_lat = "auto";

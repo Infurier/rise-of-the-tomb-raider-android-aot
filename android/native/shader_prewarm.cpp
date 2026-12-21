@@ -44,7 +44,7 @@ constexpr const char* kDxvkTag = "dxvk-3.2.1-83247ae-gplasync-v1";
 constexpr size_t kChunkBytes = 16u << 20;      // 16 MiB streaming read buffer
 constexpr size_t kMaxCdrmUncomp = 16u << 20;   // 16 MiB safety cap per CDRM
 constexpr size_t kMaxDxbcBytes = 4u << 20;     // 4 MiB safety cap per DXBC
-constexpr uint32_t kHashBits = 15;             // 32,768 unique DXBC slots
+constexpr uint32_t kHashBits = 17;             // 131,072 unique DXBC slots
 constexpr uint32_t kHashCap = 1u << kHashBits;
 
 std::atomic<int>      g_pw_active{0};

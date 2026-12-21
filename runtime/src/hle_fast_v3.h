@@ -105,6 +105,39 @@ static inline void hf_retf(uint8_t (*xmm)[16], float v)
     memcpy(xmm[0] + 8, &hi, 8);
 }
 
+/* Double-precision range-reduced minimax/Taylor for |x| <= 16.0f (~1 ULP in float32,
+ * avoids Bionic libm PLT + errno/Payne-Hanek path on 4.4M sinf+cosf calls per 10 s). */
+static inline float hf_fast_sin_quad(int q, double y)
+{
+    double z = y * y;
+    double s = ((q & 1) == 0)
+        ? y * (1.0 + z * (-0.16666666666631655886 + z * (0.00833333331649011352 + z * (-0.00019841266006591714 + z * 0.00000275569011491737))))
+        :      1.0 + z * (-0.50000000000000000000 + z * (0.04166666666662205917 + z * (-0.00138888888880227494 + z * (0.00002480158728947673 + z * -0.00000027557319223986))));
+    return (float)((q & 2) ? -s : s);
+}
+static inline float hf_fast_sinf(float x)
+{
+    if (__builtin_expect(__builtin_fabsf(x) <= 16.0f, 1)) {
+        double xd = (double)x;
+        double kd = __builtin_roundeven(xd * 0.63661977236758134308);
+        int q = (int)kd;
+        double y = xd - kd * 1.57079632679489661923;
+        return hf_fast_sin_quad(q, y);
+    }
+    return sinf(x);
+}
+static inline float hf_fast_cosf(float x)
+{
+    if (__builtin_expect(__builtin_fabsf(x) <= 16.0f, 1)) {
+        double xd = (double)x;
+        double kd = __builtin_roundeven(xd * 0.63661977236758134308);
+        int q = (int)kd + 1;
+        double y = xd - kd * 1.57079632679489661923;
+        return hf_fast_sin_quad(q, y);
+    }
+    return cosf(x);
+}
+
 /* CRT/math half of the fast path. Returns 1 when `f` was one of these
  * (rsp already popped), 0 when core.c owns it. */
 static inline int hle_fast_crt(uint8_t f, uint64_t *r, uint8_t (*xmm)[16])
@@ -127,8 +160,8 @@ static inline int hle_fast_crt(uint8_t f, uint64_t *r, uint8_t (*xmm)[16])
     case HF_STRCHR:
         r[0] = r[1] ? (uint64_t)(uintptr_t)strchr((const char *)(uintptr_t)r[1], (int32_t)r[2]) : 0;
         break;
-    case HF_SINF:   hf_retf(xmm, sinf(hf_argf(xmm, 0))); break;
-    case HF_COSF:   hf_retf(xmm, cosf(hf_argf(xmm, 0))); break;
+    case HF_SINF:   hf_retf(xmm, hf_fast_sinf(hf_argf(xmm, 0))); break;
+    case HF_COSF:   hf_retf(xmm, hf_fast_cosf(hf_argf(xmm, 0))); break;
     case HF_TANF:   hf_retf(xmm, tanf(hf_argf(xmm, 0))); break;
     case HF_FLOORF: hf_retf(xmm, __builtin_floorf(hf_argf(xmm, 0))); break;
     case HF_CEILF:  hf_retf(xmm, __builtin_ceilf(hf_argf(xmm, 0))); break;

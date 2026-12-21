@@ -48,7 +48,17 @@ extern "C" HRESULT WINAPI CreateDXGIFactory1(REFIID, void**);
 
 namespace {
 enum { NK_GENERIC = 1, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16, NK_ENUM_ADAPTER = 30, NK_ENUM_OUTPUT = 31,
-       NK_TR_MAP = 40, NK_TR_UPD, NK_TR_UPD1, NK_TR_DI, NK_TR_D, NK_TR_DII, NK_TR_DIN, NK_TEX2D, NK_TEX1D, NK_TEX3D, NK_BUF };
+       NK_TR_MAP = 40, NK_TR_UPD, NK_TR_UPD1, NK_TR_DI, NK_TR_D, NK_TR_DII, NK_TR_DIN, NK_TEX2D, NK_TEX1D, NK_TEX3D, NK_BUF,
+       NK_SC_FIRST = 60,
+       NK_SC_VS_CB = 60, NK_SC_PS_CB, NK_SC_CS_CB,
+       NK_SC_GS_CB, NK_SC_HS_CB, NK_SC_DS_CB,
+       NK_SC_GS_SH, NK_SC_HS_SH, NK_SC_DS_SH,
+       NK_SC_IA_LAYOUT, NK_SC_IA_IB, NK_SC_IA_VB,
+       NK_SC_CLEAR, NK_SC_EXEC_CL,
+       NK_SC_VS_CB1, NK_SC_PS_CB1, NK_SC_CS_CB1,
+       NK_SC_GS_CB1, NK_SC_HS_CB1, NK_SC_DS_CB1,
+       NK_SC_CS_UAV,
+       NK_SC_LAST };
 enum { D_ADAPTER, D_ADAPTER1, D_ADAPTER2, D_ADAPTER3, D_OUTPUT, D_OUTPUT1 };
 
 // vtable index of a virtual method from its pointer-to-member (Itanium C++ ABI; AArch64 uses the
@@ -423,6 +433,320 @@ extern "C" uint64_t hp_native_trace(int kind, uint64_t fn, const uint64_t* a) {
     return call();
 }
 
+// ---- Immediate-context D3D11 state shadow-cache + lazy GS/HS/DS CB deferral ---------
+// [com-top] proved 49.4% of COM calls are *SetConstantBuffers (21.3% to GS/HS/DS
+// stages that stay NULL with Tessellation=0) and 10.4% are IA binds.
+// Scoped strictly to D3D11_DEVICE_CONTEXT_IMMEDIATE on its single render thread.
+namespace sc {
+static constexpr int kCbSlots = 14;
+static constexpr int kVbSlots = 32;
+enum { ST_VS = 0, ST_PS = 1, ST_CS = 2, ST_GS = 3, ST_HS = 4, ST_DS = 5, ST_N = 6 };
+struct CbStage {
+    ID3D11Buffer* buf[kCbSlots] = { };
+    bool          valid[kCbSlots] = { };
+    ID3D11Buffer* def_ref[kCbSlots] = { };  // AddRef'd while deferred (GS/HS/DS == NULL)
+    bool          dirty[kCbSlots] = { };
+    bool          shader_on = false;        // GS/HS/DS only
+};
+struct State {
+    void*              imm_ctx = nullptr;
+    int32_t            owner_tid = 0;
+    void*              skip_ctx[8] = { };   // known deferred contexts
+    int                skip_n = 0;
+    CbStage            cb[ST_N];
+    uint64_t           orig_set_cb[3] = { }; // GS, HS, DS SetConstantBuffers fn ptrs
+    ID3D11InputLayout* ia_layout = nullptr;
+    bool               ia_layout_valid = false;
+    ID3D11Buffer*      ia_ib = nullptr;
+    uint32_t           ia_ib_fmt = 0, ia_ib_off = 0;
+    bool               ia_ib_valid = false;
+    ID3D11Buffer*      ia_vb[kVbSlots] = { };
+    uint32_t           ia_vb_stride[kVbSlots] = { };
+    uint32_t           ia_vb_off[kVbSlots] = { };
+    bool               ia_vb_valid[kVbSlots] = { };
+    // Sparse telemetry (printed every 10 s when w64_log_enabled())
+    uint64_t cb_tot = 0, cb_hit = 0, def_hit = 0, def_flush = 0, ia_tot = 0, ia_hit = 0;
+};
+static State g;
+static thread_local int32_t t_tid = 0;
+
+static inline int32_t cur_tid() {
+#ifdef __ANDROID__
+    if (__builtin_expect(!t_tid, 0)) t_tid = (int32_t)syscall(__NR_gettid);
+    return t_tid;
+#else
+    return 1;
+#endif
+}
+
+static inline void release_stage_refs(CbStage& s) {
+    for (int i = 0; i < kCbSlots; i++) {
+        if (s.def_ref[i]) { s.def_ref[i]->Release(); s.def_ref[i] = nullptr; }
+        s.dirty[i] = false;
+    }
+}
+
+static void invalidate_all(bool clear_shaders) {
+    for (int k = 0; k < ST_N; k++) {
+        release_stage_refs(g.cb[k]);
+        std::memset(g.cb[k].buf, 0, sizeof(g.cb[k].buf));
+        std::memset(g.cb[k].valid, 0, sizeof(g.cb[k].valid));
+        if (clear_shaders) g.cb[k].shader_on = false;
+    }
+    g.ia_layout = nullptr; g.ia_layout_valid = false;
+    g.ia_ib = nullptr; g.ia_ib_fmt = 0; g.ia_ib_off = 0; g.ia_ib_valid = false;
+    std::memset(g.ia_vb, 0, sizeof(g.ia_vb));
+    std::memset(g.ia_vb_stride, 0, sizeof(g.ia_vb_stride));
+    std::memset(g.ia_vb_off, 0, sizeof(g.ia_vb_off));
+    std::memset(g.ia_vb_valid, 0, sizeof(g.ia_vb_valid));
+}
+
+static void flush_deferred_stage(void* self, int st_idx) {
+    int def_i = st_idx - ST_GS;
+    if (def_i < 0 || def_i >= 3) return;
+    CbStage& s = g.cb[st_idx];
+    uint64_t fn = g.orig_set_cb[def_i];
+    if (!fn) { release_stage_refs(s); return; }
+    using SetCbFn = void (*)(void*, uint32_t, uint32_t, ID3D11Buffer* const*);
+    auto call_cb = reinterpret_cast<SetCbFn>(fn);
+    int i = 0;
+    while (i < kCbSlots) {
+        if (!s.dirty[i]) { i++; continue; }
+        int start = i;
+        ID3D11Buffer* tmp[kCbSlots];
+        int len = 0;
+        while (i < kCbSlots && s.dirty[i]) {
+            tmp[len++] = s.buf[i];
+            i++;
+        }
+        call_cb(self, (uint32_t)start, (uint32_t)len, tmp);
+        g.def_flush++;
+    }
+    release_stage_refs(s);
+}
+
+static bool is_imm(void* self) {
+    if (__builtin_expect(self == g.imm_ctx && cur_tid() == g.owner_tid, 1)) return true;
+    for (int i = 0; i < g.skip_n; i++) if (g.skip_ctx[i] == self) return false;
+    auto* ctx = static_cast<ID3D11DeviceContext*>(self);
+    if (ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+        if (g.skip_n < 8) g.skip_ctx[g.skip_n++] = self;
+        return false;
+    }
+    if (!g.imm_ctx) {
+        g.imm_ctx = self;
+        g.owner_tid = cur_tid();
+        return true;
+    }
+    if (g.imm_ctx != self) {
+        // New immediate context created (e.g. teardown/recreate): reset safely.
+        invalidate_all(true);
+        g.imm_ctx = self;
+        g.owner_tid = cur_tid();
+        return true;
+    }
+    // Different thread touched immediate context: bypass shadow cache safely.
+    return false;
+}
+
+static void log_report_if_due() {
+    if (!w64_log_enabled()) return;
+    if (g.cb_tot == 0 && g.ia_tot == 0) return;
+    w64_log_error("[com-cache] cb-skip=%llu/%llu (def-skip=%llu def-flush=%llu) ia-skip=%llu/%llu",
+                  (unsigned long long)g.cb_hit, (unsigned long long)g.cb_tot,
+                  (unsigned long long)g.def_hit, (unsigned long long)g.def_flush,
+                  (unsigned long long)g.ia_hit, (unsigned long long)g.ia_tot);
+    g.cb_tot = g.cb_hit = g.def_hit = g.def_flush = g.ia_tot = g.ia_hit = 0;
+}
+} // namespace sc
+
+extern "C" void hp_sc_call(int kind, void* self, uint64_t fn,
+                           uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    using Fn4 = void (*)(void*, uint64_t, uint64_t, uint64_t);
+    using Fn6 = void (*)(void*, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+    using Fn1 = void (*)(void*);
+    if (__builtin_expect(!self || !sc::is_imm(self), 0)) {
+        if (kind == NK_SC_IA_VB || kind >= NK_SC_VS_CB1)
+            reinterpret_cast<Fn6>(fn)(self, a1, a2, a3, a4, a5);
+        else if (kind == NK_SC_CLEAR)
+            reinterpret_cast<Fn1>(fn)(self);
+        else
+            reinterpret_cast<Fn4>(fn)(self, a1, a2, a3);
+        return;
+    }
+    switch (kind) {
+    case NK_SC_VS_CB:
+    case NK_SC_PS_CB:
+    case NK_SC_CS_CB: {
+        int st_idx = kind - NK_SC_VS_CB;
+        uint32_t start = (uint32_t)a1, num = (uint32_t)a2;
+        auto* const* pp = reinterpret_cast<ID3D11Buffer* const*>(a3);
+        if (!num) return;
+        sc::g.cb_tot++;
+        if (pp && start < sc::kCbSlots && num <= sc::kCbSlots - start) {
+            sc::CbStage& s = sc::g.cb[st_idx];
+            bool same = true;
+            for (uint32_t i = 0; i < num; i++) {
+                uint32_t sl = start + i;
+                if (!s.valid[sl] || s.buf[sl] != pp[i]) { same = false; break; }
+            }
+            if (same) { sc::g.cb_hit++; return; }
+            for (uint32_t i = 0; i < num; i++) {
+                s.buf[start + i] = pp[i];
+                s.valid[start + i] = true;
+            }
+        }
+        reinterpret_cast<Fn4>(fn)(self, a1, a2, a3);
+        return;
+    }
+    case NK_SC_GS_CB:
+    case NK_SC_HS_CB:
+    case NK_SC_DS_CB: {
+        int st_idx = sc::ST_GS + (kind - NK_SC_GS_CB);
+        int def_i = kind - NK_SC_GS_CB;
+        if (!sc::g.orig_set_cb[def_i]) sc::g.orig_set_cb[def_i] = fn;
+        uint32_t start = (uint32_t)a1, num = (uint32_t)a2;
+        auto* const* pp = reinterpret_cast<ID3D11Buffer* const*>(a3);
+        if (!num) return;
+        sc::g.cb_tot++;
+        if (!pp || start >= sc::kCbSlots || num > sc::kCbSlots - start) {
+            sc::flush_deferred_stage(self, st_idx);
+            reinterpret_cast<Fn4>(fn)(self, a1, a2, a3);
+            return;
+        }
+        sc::CbStage& s = sc::g.cb[st_idx];
+        bool same = true;
+        for (uint32_t i = 0; i < num; i++) {
+            uint32_t sl = start + i;
+            if (!s.valid[sl] || s.buf[sl] != pp[i]) { same = false; break; }
+        }
+        if (same) { sc::g.cb_hit++; return; }
+        if (!s.shader_on) {
+            for (uint32_t i = 0; i < num; i++) {
+                uint32_t sl = start + i;
+                ID3D11Buffer* nb = pp[i];
+                if (s.valid[sl] && s.buf[sl] == nb) continue;
+                if (nb) nb->AddRef();
+                if (s.def_ref[sl]) s.def_ref[sl]->Release();
+                s.def_ref[sl] = nb;
+                s.buf[sl] = nb;
+                s.valid[sl] = true;
+                s.dirty[sl] = true;
+            }
+            sc::g.cb_hit++;
+            sc::g.def_hit++;
+            return;
+        }
+        for (uint32_t i = 0; i < num; i++) {
+            uint32_t sl = start + i;
+            s.buf[sl] = pp[i];
+            s.valid[sl] = true;
+            s.dirty[sl] = false;
+        }
+        reinterpret_cast<Fn4>(fn)(self, a1, a2, a3);
+        return;
+    }
+    case NK_SC_GS_SH:
+    case NK_SC_HS_SH:
+    case NK_SC_DS_SH: {
+        int st_idx = sc::ST_GS + (kind - NK_SC_GS_SH);
+        sc::CbStage& s = sc::g.cb[st_idx];
+        if (a1 != 0) {
+            if (!s.shader_on) sc::flush_deferred_stage(self, st_idx);
+            s.shader_on = true;
+        } else {
+            s.shader_on = false;
+        }
+        reinterpret_cast<Fn4>(fn)(self, a1, a2, a3);
+        return;
+    }
+    case NK_SC_IA_LAYOUT: {
+        auto* lay = reinterpret_cast<ID3D11InputLayout*>(a1);
+        sc::g.ia_tot++;
+        if (sc::g.ia_layout_valid && sc::g.ia_layout == lay) { sc::g.ia_hit++; return; }
+        sc::g.ia_layout = lay;
+        sc::g.ia_layout_valid = true;
+        reinterpret_cast<Fn4>(fn)(self, a1, a2, a3);
+        return;
+    }
+    case NK_SC_IA_IB: {
+        auto* buf = reinterpret_cast<ID3D11Buffer*>(a1);
+        uint32_t fmt = (uint32_t)a2, off = (uint32_t)a3;
+        sc::g.ia_tot++;
+        if (sc::g.ia_ib_valid && sc::g.ia_ib == buf && sc::g.ia_ib_fmt == fmt && sc::g.ia_ib_off == off) {
+            sc::g.ia_hit++;
+            return;
+        }
+        sc::g.ia_ib = buf; sc::g.ia_ib_fmt = fmt; sc::g.ia_ib_off = off; sc::g.ia_ib_valid = true;
+        reinterpret_cast<Fn4>(fn)(self, a1, a2, a3);
+        return;
+    }
+    case NK_SC_IA_VB: {
+        uint32_t start = (uint32_t)a1, num = (uint32_t)a2;
+        auto* const* pp = reinterpret_cast<ID3D11Buffer* const*>(a3);
+        auto* const ps = reinterpret_cast<const uint32_t*>(a4);
+        auto* const po = reinterpret_cast<const uint32_t*>(a5);
+        if (!num) return;
+        sc::g.ia_tot++;
+        if (pp && ps && po && start < sc::kVbSlots && num <= sc::kVbSlots - start) {
+            bool same = true;
+            for (uint32_t i = 0; i < num; i++) {
+                uint32_t sl = start + i;
+                if (!sc::g.ia_vb_valid[sl] || sc::g.ia_vb[sl] != pp[i]
+                        || sc::g.ia_vb_stride[sl] != ps[i] || sc::g.ia_vb_off[sl] != po[i]) {
+                    same = false; break;
+                }
+            }
+            if (same) { sc::g.ia_hit++; return; }
+            for (uint32_t i = 0; i < num; i++) {
+                uint32_t sl = start + i;
+                sc::g.ia_vb[sl] = pp[i];
+                sc::g.ia_vb_stride[sl] = ps[i];
+                sc::g.ia_vb_off[sl] = po[i];
+                sc::g.ia_vb_valid[sl] = true;
+            }
+        }
+        reinterpret_cast<Fn6>(fn)(self, a1, a2, a3, a4, a5);
+        return;
+    }
+    case NK_SC_CLEAR:
+        sc::invalidate_all(true);
+        reinterpret_cast<Fn1>(fn)(self);
+        return;
+    case NK_SC_EXEC_CL:
+        sc::invalidate_all(true);
+        reinterpret_cast<Fn4>(fn)(self, a1, a2, a3);
+        return;
+    case NK_SC_VS_CB1:
+    case NK_SC_PS_CB1:
+    case NK_SC_CS_CB1:
+    case NK_SC_GS_CB1:
+    case NK_SC_HS_CB1:
+    case NK_SC_DS_CB1: {
+        int st_idx = kind - NK_SC_VS_CB1;
+        uint32_t start = (uint32_t)a1, num = (uint32_t)a2;
+        if (st_idx >= sc::ST_GS) sc::flush_deferred_stage(self, st_idx);
+        sc::CbStage& s = sc::g.cb[st_idx];
+        for (uint32_t i = 0; i < num && start + i < sc::kCbSlots; i++)
+            s.valid[start + i] = false;
+        reinterpret_cast<Fn6>(fn)(self, a1, a2, a3, a4, a5);
+        return;
+    }
+    case NK_SC_CS_UAV: {
+        // Compute-written buffers bound as UAVs can be auto-unbound from IA VB/IB slots by D3D11/DXVK.
+        uint32_t num = (uint32_t)a2;
+        if (num > 0 && a3 != 0) {
+            std::memset(sc::g.ia_vb_valid, 0, sizeof(sc::g.ia_vb_valid));
+            sc::g.ia_ib_valid = false;
+        }
+        reinterpret_cast<Fn6>(fn)(self, a1, a2, a3, a4, a5);
+        return;
+    }
+    default:
+        return;
+    }
+}
+
 extern "C" int hp_native_classify(void* self, uint64_t fn) {
     static const Slot ctx[] = {
         { vidx(&ID3D11DeviceContext::ClearDepthStencilView), NK_CLEAR_DSV },
@@ -489,7 +813,7 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
     if ((k = probe<IDXGIFactory>(self, fn, factory, 3))) return k;
     // Fast register-only dispatch for hot ID3D11DeviceContext1 methods (avoids 10 guest stack reads/call)
     static const Slot ctx_fast[] = {
-        { vidx(&ID3D11DeviceContext::VSSetConstantBuffers), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::VSSetConstantBuffers), NK_SC_VS_CB },
         { vidx(&ID3D11DeviceContext::PSSetShaderResources), NK_REG4 },
         { vidx(&ID3D11DeviceContext::PSSetShader), NK_REG4 },
         { vidx(&ID3D11DeviceContext::PSSetSamplers), NK_REG4 },
@@ -497,11 +821,11 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext::DrawIndexed), NK_REG4 },
         { vidx(&ID3D11DeviceContext::Draw), NK_REG4 },
         { vidx(&ID3D11DeviceContext::Unmap), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::PSSetConstantBuffers), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::IASetInputLayout), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::IASetIndexBuffer), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::GSSetConstantBuffers), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::GSSetShader), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::PSSetConstantBuffers), NK_SC_PS_CB },
+        { vidx(&ID3D11DeviceContext::IASetInputLayout), NK_SC_IA_LAYOUT },
+        { vidx(&ID3D11DeviceContext::IASetIndexBuffer), NK_SC_IA_IB },
+        { vidx(&ID3D11DeviceContext::GSSetConstantBuffers), NK_SC_GS_CB },
+        { vidx(&ID3D11DeviceContext::GSSetShader), NK_SC_GS_SH },
         { vidx(&ID3D11DeviceContext::IASetPrimitiveTopology), NK_REG4 },
         { vidx(&ID3D11DeviceContext::VSSetShaderResources), NK_REG4 },
         { vidx(&ID3D11DeviceContext::VSSetSamplers), NK_REG4 },
@@ -517,23 +841,23 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext::Flush), NK_REG4 },
         { vidx(&ID3D11DeviceContext::CSSetShader), NK_REG4 },
         { vidx(&ID3D11DeviceContext::CSSetShaderResources), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::CSSetConstantBuffers), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::CSSetConstantBuffers), NK_SC_CS_CB },
         { vidx(&ID3D11DeviceContext::CSSetSamplers), NK_REG4 },
         { vidx(&ID3D11DeviceContext::GSSetShaderResources), NK_REG4 },
         { vidx(&ID3D11DeviceContext::GSSetSamplers), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::HSSetShader), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::HSSetShader), NK_SC_HS_SH },
         { vidx(&ID3D11DeviceContext::HSSetShaderResources), NK_REG4 },
         { vidx(&ID3D11DeviceContext::HSSetSamplers), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::HSSetConstantBuffers), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::DSSetShader), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::HSSetConstantBuffers), NK_SC_HS_CB },
+        { vidx(&ID3D11DeviceContext::DSSetShader), NK_SC_DS_SH },
         { vidx(&ID3D11DeviceContext::DSSetShaderResources), NK_REG4 },
         { vidx(&ID3D11DeviceContext::DSSetSamplers), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::DSSetConstantBuffers), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::DSSetConstantBuffers), NK_SC_DS_CB },
         { vidx(&ID3D11DeviceContext::DrawIndexedInstancedIndirect), NK_REG4 },
         { vidx(&ID3D11DeviceContext::DrawInstancedIndirect), NK_REG4 },
         { vidx(&ID3D11DeviceContext::DispatchIndirect), NK_REG4 },
         { vidx(&ID3D11DeviceContext::FinishCommandList), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::ExecuteCommandList), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::ExecuteCommandList), NK_SC_EXEC_CL },
         { vidx(&ID3D11DeviceContext1::DiscardView), NK_REG4 },
         { vidx(&ID3D11DeviceContext1::DiscardResource), NK_REG4 },
         { vidx(&ID3D11DeviceContext::Begin), NK_REG4 },
@@ -541,23 +865,23 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext::ClearUnorderedAccessViewUint), NK_REG4 },
         { vidx(&ID3D11DeviceContext::ClearUnorderedAccessViewFloat), NK_REG4 },
         { vidx(&ID3D11DeviceContext::GenerateMips), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::ClearState), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::ClearState), NK_SC_CLEAR },
         { vidx(&ID3D11DeviceContext::SetPredication), NK_REG4 },
         { vidx(&ID3D11DeviceContext::SOSetTargets), NK_REG4 },
         { vidx(&ID3D11DeviceContext::CopyStructureCount), NK_REG4 },
         { vidx(&ID3D11DeviceContext::Map), NK_REG8 },
-        { vidx(&ID3D11DeviceContext::IASetVertexBuffers), NK_REG8 },
+        { vidx(&ID3D11DeviceContext::IASetVertexBuffers), NK_SC_IA_VB },
         { vidx(&ID3D11DeviceContext::DrawIndexedInstanced), NK_REG8 },
         { vidx(&ID3D11DeviceContext::DrawInstanced), NK_REG8 },
         { vidx(&ID3D11DeviceContext::UpdateSubresource), NK_REG8 },
         { vidx(&ID3D11DeviceContext1::UpdateSubresource1), NK_REG8 },
-        { vidx(&ID3D11DeviceContext1::VSSetConstantBuffers1), NK_REG8 },
-        { vidx(&ID3D11DeviceContext1::PSSetConstantBuffers1), NK_REG8 },
-        { vidx(&ID3D11DeviceContext1::CSSetConstantBuffers1), NK_REG8 },
-        { vidx(&ID3D11DeviceContext1::GSSetConstantBuffers1), NK_REG8 },
-        { vidx(&ID3D11DeviceContext1::HSSetConstantBuffers1), NK_REG8 },
-        { vidx(&ID3D11DeviceContext1::DSSetConstantBuffers1), NK_REG8 },
-        { vidx(&ID3D11DeviceContext::CSSetUnorderedAccessViews), NK_REG8 },
+        { vidx(&ID3D11DeviceContext1::VSSetConstantBuffers1), NK_SC_VS_CB1 },
+        { vidx(&ID3D11DeviceContext1::PSSetConstantBuffers1), NK_SC_PS_CB1 },
+        { vidx(&ID3D11DeviceContext1::CSSetConstantBuffers1), NK_SC_CS_CB1 },
+        { vidx(&ID3D11DeviceContext1::GSSetConstantBuffers1), NK_SC_GS_CB1 },
+        { vidx(&ID3D11DeviceContext1::HSSetConstantBuffers1), NK_SC_HS_CB1 },
+        { vidx(&ID3D11DeviceContext1::DSSetConstantBuffers1), NK_SC_DS_CB1 },
+        { vidx(&ID3D11DeviceContext::CSSetUnorderedAccessViews), NK_SC_CS_UAV },
         { vidx(&ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews), NK_REG8 },
         { vidx(&ID3D11DeviceContext::GetData), NK_REG8 },
         { vidx(&ID3D11DeviceContext::ResolveSubresource), NK_REG8 },
@@ -1093,6 +1417,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
                                   (__atomic_load_n(&g_perf_hle, __ATOMIC_RELAXED) - c_hle) / f,
                                   (__atomic_load_n(&g_perf_com_fast, __ATOMIC_RELAXED) - c_fast) / f,
                                   (__atomic_load_n(&g_perf_com_generic, __ATOMIC_RELAXED) - c_gen) / f, sync);
+                    sc::log_report_if_due();
                     win0 = 0; s_int = s_gate = s_dxvk = s_pace = m_int = m_dxvk = 0; frames = 0;
                 }
             }
